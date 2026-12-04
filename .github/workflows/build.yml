@@ -1,0 +1,39 @@
+# Builds the C core with GCC and runs the tests on every push and pull request.
+# (Tesseract, liblouis and the OCR languages are not downloaded here, so the tests that
+# need them are skipped.)
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-gcc
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the C core and the Python environment
+        shell: cmd
+        env:
+          SHARADA_NOPAUSE: "1"
+        run: |
+          for /f "delims=" %%M in ('msys2 -c "cygpath -w /mingw64/bin"') do set "PATH=%%M;%PATH%"
+          call build.cmd
+
+      - name: Tests
+        shell: cmd
+        env:
+          SHARADA_NOPAUSE: "1"
+        run: |
+          for /f "delims=" %%M in ('msys2 -c "cygpath -w /mingw64/bin"') do set "PATH=%%M;%PATH%"
+          call test.cmd

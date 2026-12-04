@@ -1,0 +1,1861 @@
+"""Dialogs. Every input control is created right after its label so Windows
+screen readers (NVDA, JAWS, Narrator) announce the label with the control."""
+from __future__ import annotations
+
+import logging
+import os
+import subprocess
+import threading
+import webbrowser
+from dataclasses import dataclass, field
+from typing import Callable
+
+import wx
+
+from . import ocr as ocr_pkg
+from pathlib import Path
+
+from .config import APP_NAME, data_dirs, tessdata_dir
+from .editor import THEMES
+from .ocr import chrome_ocr, google_vision, tesseract
+from .ocr.indic import INDIC
+from .ocr.tesseract import TesseractEngine
+
+log = logging.getLogger(__name__)
+
+
+# ----------------------------------------------------------------------
+# helpers
+# ----------------------------------------------------------------------
+def add_field(parent, sizer, label: str, make: Callable[[], wx.Window], expand=True):
+    st = wx.StaticText(parent, label=label)
+    ctrl = make()
+    sizer.Add(st, 0, wx.LEFT | wx.RIGHT | wx.TOP, 6)
+    sizer.Add(ctrl, 0, (wx.EXPAND if expand else 0) | wx.ALL, 6)
+    return ctrl
+
+
+class ProgressWindow(wx.Dialog):
+    """Progress that screen readers can follow without being flooded: the text changes at
+    most every 2 seconds (and only when it says something new), the bar moves in steps of
+    5 %, and the focus is on a Stop button (Escape also stops).
+    on_stop() is called once when the user stops."""
+
+    QUIET_SECONDS = 2.0
+
+    def __init__(self, parent, title: str, message: str, on_stop=None,
+                 stop_label: str = "&Stop", on_background=None):
+        super().__init__(parent, title=title,
+                         style=wx.DEFAULT_DIALOG_STYLE & ~wx.CLOSE_BOX | wx.CAPTION)
+        self.on_stop = on_stop
+        self.on_background = on_background
+        self.stopped = False
+        self._last_text = message
+        self._last_time = 0.0
+        self._last_pct = -100
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.text = wx.StaticText(self, label=message, size=(460, -1))
+        s.Add(self.text, 0, wx.EXPAND | wx.ALL, 10)
+        self.gauge = wx.Gauge(self, range=100, size=(460, -1))
+        self.gauge.SetName("Progress")
+        s.Add(self.gauge, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        if on_background:
+            bg = wx.Button(self, label="Continue in the &background")
+            bg.SetToolTip("Close this window and keep reading while the pages are recognised")
+            bg.Bind(wx.EVT_BUTTON, lambda e: self.on_background())
+            row.Add(bg, 0, wx.RIGHT, 8)
+        self.stop = wx.Button(self, wx.ID_CANCEL, stop_label)
+        self.stop.Bind(wx.EVT_BUTTON, self._on_stop)
+        row.Add(self.stop, 0)
+        s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 10)
+        self.SetSizerAndFit(s)
+        self.SetEscapeId(wx.ID_CANCEL)
+        self.Bind(wx.EVT_CLOSE, self._on_stop)
+        self.CentreOnParent()
+        self.stop.SetFocus()
+
+    def _on_stop(self, evt=None):
+        if self.stopped:
+            return
+        self.stopped = True
+        self.stop.Disable()
+        self.text.SetLabel("Stopping, please wait...")
+        if self.on_stop:
+            self.on_stop()
+
+    def update(self, done: int, total: int, message: str | None = None):
+        """Show progress; cheap to call often."""
+        import time
+        if self.stopped:
+            return
+        pct = int(done * 100 / total) if total else 0
+        if total and abs(pct - self._last_pct) >= 5:
+            self.gauge.SetValue(max(0, min(100, pct)))
+            self._last_pct = pct
+        elif not total:
+            self.gauge.Pulse()
+        now = time.monotonic()
+        if message and message != self._last_text and now - self._last_time >= self.QUIET_SECONDS:
+            self._last_text, self._last_time = message, now
+            self.text.SetLabel(message)
+
+
+def run_with_progress(parent, title: str, message: str, work, stop_label: str = "&Stop"):
+    """Run work(progress, cancel) in a thread while a ProgressWindow is shown; the user can
+    stop it. Raises what work raised (OcrCancelled when stopped)."""
+    cancel = threading.Event()
+    state = {"done": 0, "total": 0, "result": None, "error": None, "msg": message}
+
+    def progress(done, total, msg=None):
+        state["done"], state["total"] = done, total
+        if msg:
+            state["msg"] = msg
+
+    def runner():
+        try:
+            state["result"] = work(progress, cancel)
+        except BaseException as exc:  # noqa: BLE001 - reported to the user
+            state["error"] = exc
+
+    t = threading.Thread(target=runner, daemon=True)
+    dlg = ProgressWindow(parent, title, message, cancel.set, stop_label)
+    timer = wx.Timer(dlg)
+
+    def tick(evt):
+        if not t.is_alive():
+            timer.Stop()
+            dlg.EndModal(wx.ID_OK)
+            return
+        msg = state["msg"]
+        if state["total"] > 10000:
+            msg += f" ({state['done'] // 1048576} of {state['total'] // 1048576} MB)"
+        elif state["total"]:
+            msg += f" ({state['done']} of {state['total']})"
+        dlg.update(state["done"], state["total"], msg)
+
+    dlg.Bind(wx.EVT_TIMER, tick, timer)
+    t.start()
+    timer.Start(250)
+    try:
+        dlg.ShowModal()                 # ends when the work has finished (or was stopped)
+    finally:
+        timer.Stop()
+        dlg.Destroy()
+    t.join()
+    if state["error"]:
+        raise state["error"]                    # OcrCancelled when the work noticed the stop
+    return state["result"]
+
+def std_buttons(dlg, sizer, flags=wx.OK | wx.CANCEL):
+    sizer.Add(dlg.CreateSeparatedButtonSizer(flags), 0, wx.EXPAND | wx.ALL, 8)
+
+
+class TextInfoDialog(wx.Dialog):
+    """Read-only, focusable text so screen reader users can review it line by line."""
+
+    def __init__(self, parent, title: str, text: str, size=(620, 460)):
+        super().__init__(parent, title=title, size=size,
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.text = add_field(self, s, title + ":", lambda: wx.TextCtrl(
+            self, value=text, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_RICH2))
+        s.GetItem(self.text).SetProportion(1)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        copy = wx.Button(self, label="&Copy to clipboard")
+        close = wx.Button(self, wx.ID_CLOSE, "&Close")
+        row.Add(copy, 0, wx.ALL, 4)
+        row.Add(close, 0, wx.ALL, 4)
+        s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 6)
+        self.SetSizer(s)
+        copy.Bind(wx.EVT_BUTTON, lambda e: _to_clipboard(text))
+        close.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CLOSE))
+        self.SetEscapeId(wx.ID_CLOSE)
+        self.text.SetFocus()
+        self.CentreOnParent()
+
+
+def _to_clipboard(text: str) -> bool:
+    if wx.TheClipboard.Open():
+        try:
+            wx.TheClipboard.SetData(wx.TextDataObject(text))
+            return True
+        finally:
+            wx.TheClipboard.Close()
+    return False
+
+
+# ----------------------------------------------------------------------
+# find / replace
+# ----------------------------------------------------------------------
+@dataclass
+class FindState:
+    text: str = ""
+    replace: str = ""
+    history: list = field(default_factory=list)
+    match_case: bool = False
+    whole_word: bool = False
+    wildcard: bool = False
+    regex: bool = False
+    no_diacritics: bool = False
+    all_pages: bool = True
+    backward: bool = False
+
+
+FIND_NEXT, FIND_ALL, REPLACE, REPLACE_ALL = 1001, 1002, 1003, 1004
+
+
+class FindDialog(wx.Dialog):
+    def __init__(self, parent, state: FindState, replace_mode=False):
+        super().__init__(parent, title="Replace" if replace_mode else "Find")
+        self.state = state
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.find = add_field(self, s, "Fi&nd what:", lambda: wx.ComboBox(
+            self, value=state.text, choices=state.history, size=(380, -1)))
+        self.repl = None
+        if replace_mode:
+            self.repl = add_field(self, s, "Re&place with:", lambda: wx.TextCtrl(
+                self, value=state.replace))
+        opts = wx.StaticBoxSizer(wx.VERTICAL, self, "Options")
+        box = opts.GetStaticBox()
+        self.case = wx.CheckBox(box, label="Match &case")
+        self.word = wx.CheckBox(box, label="&Whole words only")
+        self.wild = wx.CheckBox(box, label="Use wil&dcards (* any text, ? one character)")
+        self.regex = wx.CheckBox(box, label="Regular e&xpression")
+        self.diac = wx.CheckBox(box, label="&Ignore accents (cafe finds café)")
+        self.allp = wx.CheckBox(box, label="Search &all pages")
+        self.back = wx.CheckBox(box, label="Search &backward")
+        for cb, val in ((self.case, state.match_case), (self.word, state.whole_word),
+                        (self.wild, state.wildcard), (self.regex, state.regex),
+                        (self.diac, state.no_diacritics), (self.allp, state.all_pages),
+                        (self.back, state.backward)):
+            cb.SetValue(val)
+            opts.Add(cb, 0, wx.ALL, 3)
+        s.Add(opts, 0, wx.EXPAND | wx.ALL, 6)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        buttons = [(FIND_NEXT, "&Find next"), (FIND_ALL, "Find a&ll")]
+        if replace_mode:
+            buttons += [(REPLACE, "&Replace"), (REPLACE_ALL, "R&eplace all")]
+        for bid, label in buttons:
+            b = wx.Button(self, bid, label)
+            row.Add(b, 0, wx.ALL, 3)
+            b.Bind(wx.EVT_BUTTON, self._done)
+        cancel = wx.Button(self, wx.ID_CANCEL, "Close")
+        row.Add(cancel, 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 6)
+        self.SetSizerAndFit(s)
+        self.FindWindowById(FIND_NEXT).SetDefault()
+        self.find.SetFocus()
+        self.find.SelectAll()
+        self.CentreOnParent()
+
+    def _done(self, evt):
+        st = self.state
+        st.text = self.find.GetValue()
+        if not st.text:
+            wx.Bell()
+            self.find.SetFocus()
+            return
+        if st.text in st.history:
+            st.history.remove(st.text)
+        st.history.insert(0, st.text)
+        del st.history[20:]
+        if self.repl is not None:
+            st.replace = self.repl.GetValue()
+        st.match_case, st.whole_word = self.case.GetValue(), self.word.GetValue()
+        st.wildcard, st.regex = self.wild.GetValue(), self.regex.GetValue()
+        st.no_diacritics, st.all_pages = self.diac.GetValue(), self.allp.GetValue()
+        st.backward = self.back.GetValue()
+        self.EndModal(evt.GetId())
+
+
+class ChoiceListDialog(wx.Dialog):
+    """A list of items (find results, bookmarks...) - Enter opens the item."""
+
+    def __init__(self, parent, title: str, label: str, items: list[str], delete_cb=None):
+        super().__init__(parent, title=title, size=(640, 440),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.items = items
+        self.list = add_field(self, s, label, lambda: wx.ListBox(self, choices=items))
+        s.GetItem(self.list).SetProportion(1)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        go = wx.Button(self, wx.ID_OK, "&Go to")
+        row.Add(go, 0, wx.ALL, 3)
+        if delete_cb:
+            dl = wx.Button(self, label="&Delete")
+            row.Add(dl, 0, wx.ALL, 3)
+
+            def on_delete(e):
+                i = self.list.GetSelection()
+                if i != wx.NOT_FOUND:
+                    delete_cb(i)
+                    self.list.Delete(i)
+                    if self.list.GetCount():
+                        self.list.SetSelection(min(i, self.list.GetCount() - 1))
+            dl.Bind(wx.EVT_BUTTON, on_delete)
+        row.Add(wx.Button(self, wx.ID_CANCEL, "Close"), 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 6)
+        self.SetSizer(s)
+        go.SetDefault()
+        if items:
+            self.list.SetSelection(0)
+        self.list.Bind(wx.EVT_LISTBOX_DCLICK, lambda e: self.EndModal(wx.ID_OK))
+        self.list.SetFocus()
+        self.CentreOnParent()
+
+    @property
+    def selection(self) -> int:
+        return self.list.GetSelection()
+
+
+# ----------------------------------------------------------------------
+# elements list (headings, tables, lists, paragraphs, bookmarks)
+# ----------------------------------------------------------------------
+ELEMENT_TYPES = [("H", "&Headings"), ("T", "&Tables"), ("L", "&List items"),
+                 ("P", "&Paragraphs"), ("K", "&Bookmarks")]
+
+
+class ElementsDialog(wx.Dialog):
+    """provider(kind, whole_document) -> list[(label, target)]"""
+
+    def __init__(self, parent, provider, kind="H"):
+        super().__init__(parent, title="Elements list", size=(680, 520),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self.provider = provider
+        self.entries: list = []
+        self.shown: list = []
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.kind = wx.RadioBox(self, label="Type", choices=[l for _, l in ELEMENT_TYPES],
+                                majorDimension=5, style=wx.RA_SPECIFY_COLS)
+        self.kind.SetSelection(next((i for i, (k, _) in enumerate(ELEMENT_TYPES) if k == kind), 0))
+        s.Add(self.kind, 0, wx.EXPAND | wx.ALL, 6)
+        self.whole = wx.CheckBox(self, label="Whole &document (all pages)")
+        self.whole.SetValue(True)
+        s.Add(self.whole, 0, wx.ALL, 6)
+        self.filter = add_field(self, s, "&Filter by:", lambda: wx.TextCtrl(self))
+        self.list = add_field(self, s, "&Elements:", lambda: wx.ListBox(self))
+        s.GetItem(self.list).SetProportion(1)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        go = wx.Button(self, wx.ID_OK, "&Go to")
+        row.Add(go, 0, wx.ALL, 3)
+        row.Add(wx.Button(self, wx.ID_CANCEL, "Close"), 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 6)
+        self.SetSizer(s)
+        go.SetDefault()
+        self.kind.Bind(wx.EVT_RADIOBOX, lambda e: self.reload())
+        self.whole.Bind(wx.EVT_CHECKBOX, lambda e: self.reload())
+        self.filter.Bind(wx.EVT_TEXT, lambda e: self.apply_filter())
+        self.list.Bind(wx.EVT_LISTBOX_DCLICK, lambda e: self.EndModal(wx.ID_OK))
+        self.reload()
+        self.list.SetFocus()
+        self.CentreOnParent()
+
+    def reload(self):
+        k = ELEMENT_TYPES[self.kind.GetSelection()][0]
+        with wx.BusyCursor():
+            self.entries = self.provider(k, self.whole.GetValue())
+        self.apply_filter()
+
+    def apply_filter(self):
+        f = self.filter.GetValue().strip().lower()
+        self.shown = [e for e in self.entries if f in e[0].lower()]
+        self.list.Set([e[0] for e in self.shown] or ["(none found)"])
+        if self.shown:
+            self.list.SetSelection(0)
+
+    @property
+    def target(self):
+        i = self.list.GetSelection()
+        if i == wx.NOT_FOUND or i >= len(self.shown):
+            return None
+        return self.shown[i][1]
+
+
+# ----------------------------------------------------------------------
+# OCR page selection
+# ----------------------------------------------------------------------
+class OcrPagesDialog(wx.Dialog):
+    def __init__(self, parent, page_count: int, current: int, engine_title: str,
+                 background: bool = True):
+        super().__init__(parent, title="Recognise text (OCR)")
+        s = wx.BoxSizer(wx.VERTICAL)
+        s.Add(wx.StaticText(self, label=f"Engine: {engine_title}"), 0, wx.ALL, 8)
+        self.mode = wx.RadioBox(self, label="Pages to recognise", majorDimension=1, choices=[
+            "Pages &without readable text only (scanned or old-font pages)", "&All pages", "&Current page", "Page &range"])
+        s.Add(self.mode, 0, wx.EXPAND | wx.ALL, 6)
+        # From / To appear only for "Page range"
+        self.range_row = row = wx.BoxSizer(wx.HORIZONTAL)
+        row.Add(wx.StaticText(self, label="&From page:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.ALL, 4)
+        self.start = wx.SpinCtrl(self, min=1, max=page_count, initial=current + 1)
+        row.Add(self.start, 0, wx.ALL, 4)
+        row.Add(wx.StaticText(self, label="&To page:"), 0, wx.ALIGN_CENTER_VERTICAL | wx.ALL, 4)
+        self.end = wx.SpinCtrl(self, min=1, max=page_count, initial=page_count)
+        row.Add(self.end, 0, wx.ALL, 4)
+        s.Add(row, 0, wx.ALL, 4)
+        self.replace = wx.CheckBox(self, label="Also recognise pages that have their own e&xisting "
+                                               "text (replace it)")
+        s.Add(self.replace, 0, wx.ALL, 6)
+        self.background = wx.CheckBox(self, label="Recognise in the &background (keep reading)")
+        self.background.SetValue(background)
+        s.Add(self.background, 0, wx.ALL, 6)
+        std_buttons(self, s)
+        self.SetSizer(s)
+        self.mode.Bind(wx.EVT_RADIOBOX, lambda e: self._show_fields())
+        self._show_fields()
+        self.mode.SetFocus()
+        self.CentreOnParent()
+
+    def _show_fields(self):
+        mode = self.mode.GetSelection()
+        self.GetSizer().Show(self.range_row, mode == 3, recursive=True)
+        self.replace.Show(mode in (1, 3))
+        self.background.Show(mode != 2)
+        self.GetSizer().Layout()
+        self.Fit()
+
+
+# ----------------------------------------------------------------------
+# OCR configuration
+# ----------------------------------------------------------------------
+class OcrConfigDialog(wx.Dialog):
+    def __init__(self, parent, config):
+        super().__init__(parent, title="OCR settings", size=(680, 600),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self.config = config
+        self.o = dict(config["ocr"])
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.nb = wx.Notebook(self)
+        self.nb.AddPage(self._general(self.nb), "General")
+        self.nb.AddPage(self._tesseract(self.nb), "Tesseract")     # with its languages
+        self.nb.AddPage(self._performance(self.nb), "Performance")
+        self.nb.AddPage(self._chrome(self.nb), "Chrome")
+        self.nb.AddPage(self._gemini(self.nb), "Gemini")
+        self.nb.AddPage(self._sarvam(self.nb), "Sarvam AI")
+        self.nb.AddPage(self._google(self.nb), "Google Vision")
+        self._t_refresh()
+        s.Add(self.nb, 1, wx.EXPAND | wx.ALL, 6)
+        std_buttons(self, s)
+        self.SetSizer(s)
+        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+        self.CentreOnParent()
+
+    # ---- general ------------------------------------------------------
+    def _general(self, nb):
+        p = wx.ScrolledWindow(nb, style=wx.VSCROLL | wx.TAB_TRAVERSAL)
+        p.SetScrollRate(0, 20)
+        s = wx.BoxSizer(wx.VERTICAL)
+        keys = list(ocr_pkg.ENGINE_TITLES)
+        self.engine = wx.RadioBox(p, label="Default OCR &engine", majorDimension=1,
+                                  choices=[ocr_pkg.ENGINE_TITLES[k] for k in keys])
+        self.engine.SetSelection(keys.index(self.o.get("engine", "tesseract"))
+                                 if self.o.get("engine") in keys else 0)
+        self._engine_keys = keys
+        s.Add(self.engine, 0, wx.EXPAND | wx.ALL, 6)
+        self._accuracies = ["recommended", "fast", "custom"]
+        self.accuracy = add_field(p, s, "OCR accurac&y:", lambda: wx.Choice(p, choices=[
+            "Recommended: best accuracy (pages that read badly are read a second time)",
+            "Fast: quicker, a little less accurate",
+            "Custom: the settings below"]))
+        a = self.o.get("accuracy", "recommended")
+        self.accuracy.SetSelection(self._accuracies.index(a) if a in self._accuracies else 0)
+        self.accuracy.Bind(wx.EVT_CHOICE, lambda e: self._a_update())
+        self.dpi = add_field(p, s, "Page image &resolution (DPI, 300 is best):",
+                             lambda: wx.SpinCtrl(p, min=100, max=600,
+                                                 initial=int(self.o.get("dpi", 300))), False)
+        box = wx.StaticBoxSizer(wx.VERTICAL, p, "Image preparation")
+        sb = box.GetStaticBox()
+        self.pre = {}
+        for key, label in (("contrast", "Improve &contrast"),
+                           ("auto_invert", "Light text on dark &background"),
+                           ("deskew", "Straighten tilted pages (&deskew)"),
+                           ("denoise", "Remove &noise"),
+                           ("sharpen", "Sharpen blurry &text"),
+                           ("binarize", "Black and &white")):
+            cb = wx.CheckBox(sb, label=label)
+            cb.SetValue(bool(self.o.get(key)))
+            box.Add(cb, 0, wx.ALL, 3)
+            self.pre[key] = cb
+        s.Add(box, 0, wx.EXPAND | wx.ALL, 6)
+        self.auto = wx.CheckBox(p, label="Recognise PDF pages without text &automatically")
+        self.auto.SetValue(bool(self.config["general"].get("auto_ocr_empty_pages", True)))
+        s.Add(self.auto, 0, wx.ALL, 6)
+        self.ahead = wx.CheckBox(p, label="Recognise the ne&xt page in advance while you read")
+        self.ahead.SetValue(bool(self.o.get("ocr_next_page", True)))
+        s.Add(self.ahead, 0, wx.ALL, 6)
+        self.on_scroll = wx.CheckBox(p, label="Recognise pages reached by &mouse scrolling")
+        self.on_scroll.SetValue(bool(self.o.get("ocr_on_scroll", True)))
+        s.Add(self.on_scroll, 0, wx.ALL, 6)
+        self.clean = wx.CheckBox(p, label="C&lean up recognised text")
+        self.clean.SetValue(bool(self.config["general"].get("clean_ocr_text", True)))
+        s.Add(self.clean, 0, wx.ALL, 6)
+        self.no_numbers = wx.CheckBox(p, label="Leave out &page numbers")
+        self.no_numbers.SetValue(bool(self.o.get("remove_page_numbers", True)))
+        s.Add(self.no_numbers, 0, wx.ALL, 6)
+        self.no_headers = wx.CheckBox(p, label="Leave out running &headers and footers")
+        self.no_headers.SetValue(bool(self.o.get("remove_page_headers", True)))
+        s.Add(self.no_headers, 0, wx.ALL, 6)
+        st = wx.Button(p, label="Engine &status")
+        st.Bind(wx.EVT_BUTTON, lambda e: show_engine_status(self, self._apply_to_copy()))
+        s.Add(st, 0, wx.ALL, 6)
+        p.SetSizer(s)
+        self._a_update()
+        return p
+
+    def _a_update(self):
+        custom = self.accuracy.GetSelection() == 2      # presets decide the image settings
+        self.dpi.Enable(custom)
+        for cb in self.pre.values():
+            cb.Enable(custom)
+
+    # ---- performance ------------------------------------------------------
+    PRIORITIES = ["auto", "low", "below_normal", "normal"]
+
+    def _performance(self, nb):
+        from .ocr import base as B
+        p = wx.Panel(nb)
+        s = wx.BoxSizer(wx.VERTICAL)
+        cores, gb = B.computer()
+        rec_p, rec_t = B.recommended()
+        info = (f"This computer has {cores} processor cores" +
+                (f" and {gb:.0f} GB of memory" if gb else "") +
+                f". Recommended: {B.PRIORITY_NAMES[rec_p].lower()} priority and {rec_t} "
+                f"core{'s' if rec_t != 1 else ''} for OCR and training, so the screen reader "
+                "stays smooth.")
+        st = wx.TextCtrl(p, value=info, style=wx.TE_READONLY | wx.TE_MULTILINE | wx.BORDER_NONE,
+                         size=(-1, 60))
+        st.SetName("Recommendation")
+        s.Add(st, 0, wx.EXPAND | wx.ALL, 6)
+        labels = {"auto": "Automatic (always the recommended settings)",
+                  "low": "Low: slowest OCR, the screen reader is always smooth",
+                  "below_normal": "Below normal: good balance",
+                  "normal": "Normal: fastest OCR, the screen reader may slow down"}
+        names = [labels[k] + (" - recommended" if k == rec_p else "") for k in self.PRIORITIES]
+        self.p_priority = add_field(p, s, "OCR and training &priority:", lambda: wx.Choice(
+            p, choices=names))
+        pr = self.o.get("priority", "auto")
+        self.p_priority.SetSelection(self.PRIORITIES.index(pr) if pr in self.PRIORITIES else 0)
+        self.p_threads = add_field(
+            p, s, f"Processor &cores to use (0 = recommended, {rec_t}; this computer has {cores}):",
+            lambda: wx.SpinCtrl(p, min=0, max=cores, initial=int(self.o.get("threads", 0) or 0)),
+            False)
+        rec = wx.Button(p, label="Use &recommended settings")
+        rec.Bind(wx.EVT_BUTTON, self._p_recommended)
+        s.Add(rec, 0, wx.ALL, 6)
+        p.SetSizer(s)
+        return p
+
+    def _p_recommended(self, evt):
+        self.p_priority.SetSelection(0)
+        self.p_threads.SetValue(0)
+        parent = self.GetParent()
+        if hasattr(parent, "announce"):
+            parent.announce("Recommended settings chosen")
+
+    # ---- languages (part of the Tesseract page) -------------------------
+    AUTO, CHOSEN = 0, 1                       # first two entries of the language list
+
+    def _languages(self, p, s):
+        self._lang_codes = [c for c in tesseract.LANGUAGES if c not in ("auto", "osd")]
+        names = ["Auto detected (the script of every page is detected)",
+                 "User selected languages (recommended for Indian languages)"] + \
+            [tesseract.LANGUAGES[c] for c in self._lang_codes]
+        self.l_main = add_field(p, s, "Document &language:", lambda: wx.Choice(p, choices=names))
+        self._deva = ["auto", "hin", "san", "mar", "nep"]
+        self.l_deva_label = wx.StaticText(p, label="&Devanagari pages are in:")
+        self.l_deva = wx.Choice(p, choices=["Sanskrit, Hindi or Marathi (detect)"] +
+                                [f"{INDIC[c].english} ({INDIC[c].native})" for c in self._deva[1:]])
+        s.Add(self.l_deva_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 6)
+        s.Add(self.l_deva, 0, wx.ALL, 6)
+        dv = self.o.get("devanagari_language", "auto")
+        self.l_deva.SetSelection(self._deva.index(dv) if dv in self._deva else 0)
+        self.l_several_label = wx.StaticText(p, label="Languages to &use (tick one or more):")
+        self.l_several = wx.CheckListBox(p, size=(-1, 150),
+                                         choices=[tesseract.LANGUAGES[c] for c in self._lang_codes])
+        s.Add(self.l_several_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 6)
+        s.Add(self.l_several, 0, wx.EXPAND | wx.ALL, 6)
+        self.l_status = wx.TextCtrl(p, style=wx.TE_READONLY | wx.TE_MULTILINE | wx.BORDER_NONE,
+                                    size=(-1, 46))
+        self.l_status.SetName("Language data")
+        s.Add(self.l_status, 0, wx.EXPAND | wx.ALL, 6)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        self.l_get = wx.Button(p, label="Download missin&g data")
+        self.l_get.Bind(wx.EVT_BUTTON, self._l_download_missing)
+        manage = wx.Button(p, label="&Manage languages...")
+        manage.Bind(wx.EVT_BUTTON, self._l_manage)
+        row.Add(self.l_get, 0, wx.ALL, 3)
+        row.Add(manage, 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALL, 3)
+        for ctrl, ev in ((self.l_main, wx.EVT_CHOICE), (self.l_several, wx.EVT_CHECKLISTBOX)):
+            ctrl.Bind(ev, lambda e: self._l_update())
+
+    def _l_show(self, langs: list[str]):
+        langs = [l for l in langs if l != "osd"] or ["auto"]
+        if langs == ["auto"]:
+            self.l_main.SetSelection(self.AUTO)
+        elif len(langs) == 1 and langs[0] in self._lang_codes:
+            self.l_main.SetSelection(2 + self._lang_codes.index(langs[0]))
+        else:
+            self.l_main.SetSelection(self.CHOSEN)
+        self.l_several.SetCheckedItems([self._lang_codes.index(c) for c in langs
+                                        if c in self._lang_codes])
+        self._l_update()
+
+    def _chosen_langs(self) -> list[str]:
+        i = self.l_main.GetSelection()
+        if i == self.AUTO or i < 0:
+            return ["auto"]
+        if i == self.CHOSEN:
+            picked = [self._lang_codes[k] for k in self.l_several.GetCheckedItems()]
+            return picked or ["auto"]
+        return [self._lang_codes[i - 2]]
+
+    def _missing(self, langs=None) -> list[str]:
+        exe = self._t_exe()
+        installed = tesseract.installed_languages(exe)
+        langs = langs or self._chosen_langs()
+        if "auto" in langs:
+            if TesseractEngine._auto_probe_models(installed):
+                return []
+            return tesseract.download_list(["auto"], self.t_scripts.GetValue())
+        return [m for m in tesseract.models_for(langs, self.t_scripts.GetValue())
+                if m not in installed]
+
+    def _l_update(self):
+        i = self.l_main.GetSelection()
+        for ctrl, shown in ((self.l_deva_label, i == self.AUTO), (self.l_deva, i == self.AUTO),
+                            (self.l_several_label, i == self.CHOSEN),
+                            (self.l_several, i == self.CHOSEN)):
+            ctrl.Show(shown)                    # only what belongs to this choice is there
+        self._t_panel.Layout()
+        self._t_panel.FitInside()
+        missing = self._missing()
+        if not self._t_exe():
+            msg = "The Tesseract engine is not installed yet (see below)."
+        elif missing:
+            msg = "Missing language data: " + ", ".join(self._model_names(missing)) + "."
+        else:
+            msg = "Ready: the language data is installed."
+        self.l_status.SetValue(msg)
+        self.l_get.Enable(bool(missing))
+
+    @staticmethod
+    def _model_names(models) -> list[str]:
+        out = []
+        for m in models:
+            name = (m.replace("script/", "") + " script" if m.startswith("script/")
+                    else tesseract.LANGUAGES.get(m, m).split(" (")[0])
+            if name not in out:
+                out.append(name)
+        return out
+
+    def _quality(self) -> str:
+        return "best" if self.t_quality.GetSelection() == 1 else "fast"
+
+    def _download(self, todo: list[str]) -> bool:
+        quality = self._quality()
+
+        def work(progress, cancel):
+            for i, code in enumerate(todo):
+                progress(i, len(todo), f"Downloading {self._model_names([code])[0]}")
+                tesseract.download_language(code, quality, None, cancel)
+            progress(len(todo), len(todo))
+            return True
+
+        try:
+            run_with_progress(self, "Download languages", "Downloading", work, "&Stop download")
+            return True
+        except ocr_pkg.OcrCancelled:
+            return False
+        except Exception as exc:
+            log.exception("language download failed")
+            wx.MessageBox(f"Download failed: {exc}", "Languages", wx.ICON_ERROR, self)
+            return False
+        finally:
+            self._t_refresh()
+
+    def _l_download_missing(self, evt):
+        todo = self._missing()
+        if todo and self._download(todo):
+            wx.MessageBox("Downloaded: " + ", ".join(self._model_names(todo)), "Languages",
+                          wx.ICON_INFORMATION, self)
+
+    def _l_manage(self, evt):
+        dlg = LanguagesDialog(self, self._t_exe(), self.t_scripts.GetValue())
+        if dlg.ShowModal() == wx.ID_OK:
+            if dlg.remove:
+                for code in dlg.remove:
+                    tesseract.remove_language(code)
+            if dlg.add:
+                self._download(dlg.add)
+            self._t_refresh()
+        dlg.Destroy()
+
+    # ---- tesseract ------------------------------------------------------
+    def _tesseract(self, nb):
+        p = wx.ScrolledWindow(nb, style=wx.VSCROLL | wx.TAB_TRAVERSAL)
+        p.SetScrollRate(0, 20)
+        self._t_panel = p
+        s = wx.BoxSizer(wx.VERTICAL)
+        self._languages(p, s)
+        s.Add(wx.StaticLine(p), 0, wx.EXPAND | wx.ALL, 6)
+        self.t_status = wx.TextCtrl(p, style=wx.TE_READONLY | wx.BORDER_NONE)
+        self.t_status.SetName("Tesseract")
+        s.Add(self.t_status, 0, wx.EXPAND | wx.ALL, 6)
+        self.t_path = add_field(p, s, "Tesseract &program (empty = find automatically):",
+                                lambda: wx.TextCtrl(p, value=self.o.get("tesseract_path", "")))
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        for label, fn in (("&Browse...", self._t_browse), ("&Find", self._t_detect),
+                          ("Download &Tesseract...", self._t_download_engine)):
+            b = wx.Button(p, label=label)
+            b.Bind(wx.EVT_BUTTON, fn)
+            row.Add(b, 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALL, 3)
+        self.t_quality = add_field(p, s, "Language data &quality:", lambda: wx.Choice(
+            p, choices=["Fast (small download)",
+                        "Best (more accurate, recommended for Indian languages)"]), False)
+        self.t_quality.SetSelection(0 if self.o.get("tessdata_quality") == "fast" else 1)
+        self.t_scripts = wx.CheckBox(p, label="Use &script models for Indian languages "
+                                              "(more accurate)")
+        self.t_scripts.SetValue(bool(self.o.get("use_script_models", True)))
+        s.Add(self.t_scripts, 0, wx.ALL, 6)
+        psm_keys = list(tesseract.PSM_MODES)
+        self._psm_keys = psm_keys
+        self.t_psm = add_field(p, s, "Page la&yout:", lambda: wx.Choice(
+            p, choices=[tesseract.PSM_MODES[k] for k in psm_keys]), False)
+        psm = int(self.o.get("psm", 3))
+        self.t_psm.SetSelection(psm_keys.index(psm) if psm in psm_keys else 1)
+        folder = wx.Button(p, label="Open language data f&older")
+        folder.Bind(wx.EVT_BUTTON, lambda e: os.startfile(str(tessdata_dir())))
+        s.Add(folder, 0, wx.ALL, 6)
+        p.SetSizer(s)
+        self.t_scripts.Bind(wx.EVT_CHECKBOX, lambda e: self._t_refresh())
+        self._l_show(self.o.get("languages") or ["auto"])
+        return p
+
+    def _t_exe(self):
+        return tesseract.find_tesseract(self.t_path.GetValue().strip())
+
+    def _t_refresh(self):
+        exe = self._t_exe()
+        self.t_status.SetValue(f"Ready: {tesseract.version(exe)} ({exe})" if exe else
+                               "Tesseract is not installed. Press Download Tesseract.")
+        if hasattr(self, "l_status"):
+            self._l_update()
+
+    def _t_browse(self, evt):
+        with wx.FileDialog(self, "Select tesseract.exe", wildcard="tesseract.exe|tesseract.exe|"
+                           "Programs (*.exe)|*.exe", style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST) as d:
+            if d.ShowModal() == wx.ID_OK:
+                self.t_path.SetValue(d.GetPath())
+                self._t_refresh()
+
+    def _t_detect(self, evt):
+        exe = tesseract.find_tesseract("")
+        if exe:
+            own = any(Path(exe).parent == d / "Tesseract-OCR" for d in data_dirs())
+            self.t_path.SetValue("" if own else exe)      # Sharada Reader's own copy: found anyway
+            self._t_refresh()
+            wx.MessageBox(f"Tesseract found:\n{exe}", "Tesseract", wx.ICON_INFORMATION, self)
+        else:
+            wx.MessageBox("Tesseract was not found on this computer.", "Tesseract",
+                          wx.ICON_WARNING, self)
+
+    def _t_download_engine(self, evt):
+        if not download_tesseract(self):
+            return
+        self.t_path.SetValue("")
+        self._t_refresh()
+        if self._missing():
+            if wx.MessageBox("Tesseract is ready. Download the language data for your document "
+                             "language now?", "Tesseract", wx.YES_NO | wx.ICON_QUESTION,
+                             self) == wx.YES:
+                self._l_download_missing(None)
+        else:
+            wx.MessageBox("Tesseract is ready.", "Tesseract", wx.ICON_INFORMATION, self)
+
+    # ---- Gemini and Sarvam AI -----------------------------------------
+    def _key_page(self, nb, info, key_name, test, links):
+        from .ocr import cloud
+        p = wx.Panel(nb)
+        s = wx.BoxSizer(wx.VERTICAL)
+        t = wx.StaticText(p, label=info)
+        t.Wrap(620)
+        s.Add(t, 0, wx.ALL, 6)
+        key = add_field(p, s, "&API key:", lambda: wx.TextCtrl(
+            p, value=cloud.get_key(self.config, key_name), style=wx.TE_PASSWORD))
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        for label, fn in [("&Test key", test)] + links:
+            b = wx.Button(p, label=label)
+            b.Bind(wx.EVT_BUTTON, fn)
+            row.Add(b, 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALL, 3)
+        return p, s, key
+
+    def _gemini(self, nb):
+        from .ocr import cloud
+        p, s, self.gm_key = self._key_page(
+            nb, "Google Gemini reads the page image with an AI model: very accurate for printed "
+                "and handwritten text in Indian languages. Needs a Gemini API key from Google AI "
+                "Studio (free to start); page images are sent to Google. The key is stored "
+                "encrypted.", "gemini_api_key",
+            lambda e: self._cloud_test("gemini", self.gm_key, "Gemini"),
+            [("&Get a key (browser)", lambda e: webbrowser.open(cloud.GEMINI_KEY_URL))])
+        self.gm_model = add_field(p, s, "&Model (empty = automatic: the newest Flash model):",
+                                  lambda: wx.TextCtrl(p, value=self.o.get("gemini_model", "")))
+        b = wx.Button(p, label="&Choose a model...")
+        b.Bind(wx.EVT_BUTTON, self._gemini_choose)
+        s.Add(b, 0, wx.ALL, 6)
+        p.SetSizer(s)
+        return p
+
+    def _gemini_choose(self, evt):
+        from .ocr import cloud
+        key = self.gm_key.GetValue().strip()
+        if not key:
+            wx.MessageBox("Enter an API key first.", "Gemini", wx.ICON_WARNING, self)
+            return
+        try:
+            with wx.BusyCursor():
+                models = cloud.gemini_models(key)
+        except Exception as exc:  # noqa: BLE001
+            wx.MessageBox(str(exc), "Gemini", wx.ICON_ERROR, self)
+            return
+        if not models:
+            wx.MessageBox("This key may not use any Gemini model.", "Gemini", wx.ICON_WARNING, self)
+            return
+        choices = ["Automatic (now " + cloud.best_gemini_model(models) + ")"] + models
+        with wx.SingleChoiceDialog(self, "Gemini models this key may use, best first:",
+                                   "Choose a model", choices) as d:
+            cur = self.gm_model.GetValue().strip()
+            d.SetSelection(choices.index(cur) if cur in choices else 0)
+            if d.ShowModal() == wx.ID_OK:
+                i = d.GetSelection()
+                self.gm_model.SetValue("" if i == 0 else choices[i])
+
+    def _sarvam(self, nb):
+        from .ocr import cloud
+        p, s, self.sv_key = self._key_page(
+            nb, "Sarvam AI (India) reads 22 Indian languages and English with its Sarvam Vision "
+                "model. Needs a Sarvam AI API key; page images are sent to Sarvam AI. The "
+                "document language is taken from the Tesseract page (Document language). The key "
+                "is stored encrypted.", "sarvam_api_key",
+            lambda e: self._cloud_test("sarvam", self.sv_key, "Sarvam AI"),
+            [("&Get a key (browser)", lambda e: webbrowser.open(cloud.SARVAM_KEY_URL))])
+        p.SetSizer(s)
+        return p
+
+    def _cloud_test(self, engine_key, field, name):
+        key = field.GetValue().strip()
+        if not key:
+            wx.MessageBox("Enter an API key first.", name, wx.ICON_WARNING, self)
+            return
+        engine = ocr_pkg.ENGINES[engine_key](self._apply_to_copy())
+        img = _sample_image("Sharada Reader test 123")
+        try:
+            text = run_with_progress(self, name, "Testing the API key",
+                                     lambda prog, cancel: engine.recognize(img, api_key=key))
+            wx.MessageBox(f"The key works. Recognised text:\n{text.strip()}", name,
+                          wx.ICON_INFORMATION, self)
+        except Exception as exc:
+            wx.MessageBox(str(exc), f"{name} test failed", wx.ICON_ERROR, self)
+
+    # ---- google ------------------------------------------------------
+    def _google(self, nb):
+        p = wx.Panel(nb)
+        s = wx.BoxSizer(wx.VERTICAL)
+        info = ("Very accurate online OCR, also for Indian languages. Needs your own API key; "
+                "page images are sent to Google. The key is stored encrypted.")
+        t = wx.StaticText(p, label=info)
+        t.Wrap(620)
+        s.Add(t, 0, wx.ALL, 6)
+        key = google_vision.get_api_key(self.config)
+        self.g_key = add_field(p, s, "&API key:", lambda: wx.TextCtrl(
+            p, value=key, style=wx.TE_PASSWORD))
+        self.g_show = wx.CheckBox(p, label="&Show key")
+        s.Add(self.g_show, 0, wx.ALL, 6)
+        self.g_show.Bind(wx.EVT_CHECKBOX, self._g_toggle)
+        self.g_hints = add_field(p, s, "Language &hints (kn, sa, hi...; empty = from Languages):",
+                                 lambda: wx.TextCtrl(p, value=self.o.get("google_language_hints", "")))
+        self.g_feature = add_field(p, s, "Recognition &mode:", lambda: wx.Choice(
+            p, choices=["Documents and dense text (DOCUMENT_TEXT_DETECTION)",
+                        "Photos and signs (TEXT_DETECTION)"]), False)
+        self.g_feature.SetSelection(1 if self.o.get("google_feature") == "TEXT_DETECTION" else 0)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        for label, fn in (("&Test key", self._g_test),
+                          ("&Enable Vision API (browser)", lambda e: webbrowser.open(google_vision.CONSOLE_URL)),
+                          ("Create API &key (browser)", lambda e: webbrowser.open(google_vision.CREDENTIALS_URL))):
+            b = wx.Button(p, label=label)
+            b.Bind(wx.EVT_BUTTON, fn)
+            row.Add(b, 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALL, 3)
+        p.SetSizer(s)
+        self._g_panel = p
+        return p
+
+    def _g_toggle(self, evt):
+        val = self.g_key.GetValue()
+        style = 0 if self.g_show.GetValue() else wx.TE_PASSWORD
+        sizer = self.g_key.GetContainingSizer()
+        new = wx.TextCtrl(self._g_panel, value=val, style=style)
+        sizer.Replace(self.g_key, new)
+        self.g_key.Destroy()
+        self.g_key = new
+        self._g_panel.Layout()
+        new.MoveBeforeInTabOrder(self.g_show)      # keep the key field before the checkbox
+        self.g_show.SetFocus()
+
+    def _g_test(self, evt):
+        key = self.g_key.GetValue().strip()
+        if not key:
+            wx.MessageBox("Enter an API key first.", "Google Vision", wx.ICON_WARNING, self)
+            return
+        cfg = self._apply_to_copy()
+        engine = google_vision.GoogleVisionEngine(cfg)
+        img = _sample_image("Sharada Reader test 123")
+        try:
+            text = run_with_progress(self, "Google Vision", "Testing API key",
+                                     lambda prog, cancel: engine.recognize(img, api_key=key))
+            wx.MessageBox(f"The key works. Recognised text:\n{text.strip()}", "Google Vision",
+                          wx.ICON_INFORMATION, self)
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Google Vision test failed", wx.ICON_ERROR, self)
+
+    # ---- chrome ------------------------------------------------------
+    def _chrome(self, nb):
+        p = wx.Panel(nb)
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.c_status = wx.TextCtrl(p, style=wx.TE_READONLY | wx.TE_MULTILINE | wx.BORDER_NONE,
+                                    size=(-1, 70))
+        self.c_status.SetName("Chrome OCR")
+        s.Add(self.c_status, 0, wx.EXPAND | wx.ALL, 6)
+        get = wx.Button(p, label="&Get Chrome OCR...")
+        get.Bind(wx.EVT_BUTTON, self._c_get)
+        s.Add(get, 0, wx.ALL, 6)
+        self._c_timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, self._c_poll, self._c_timer)
+        self.Bind(wx.EVT_WINDOW_DESTROY, lambda e: (self._c_timer.Stop(), e.Skip()))
+        self._c_show()
+        self.c_path = add_field(p, s, "Chrome or Edge &program (empty = find automatically):",
+                                lambda: wx.TextCtrl(p, value=self.o.get("chrome_path", "")))
+        self.c_timeout = add_field(p, s, "&Timeout per page (seconds):", lambda: wx.SpinCtrl(
+            p, min=10, max=600, initial=int(self.o.get("chrome_timeout", 60))), False)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        for label, fn in (("&Browse...", self._c_browse), ("&Find", self._c_detect),
+                          ("Te&st", self._c_test), ("Windows OCR &languages", self._c_langs)):
+            b = wx.Button(p, label=label)
+            b.Bind(wx.EVT_BUTTON, fn)
+            row.Add(b, 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALL, 3)
+        p.SetSizer(s)
+        return p
+
+    def _c_show(self):
+        lib = chrome_ocr.find_library()
+        self.c_status.SetValue(
+            "Uses the OCR of Google Chrome (the one its PDF viewer uses): offline, fast and very "
+            "accurate, also for Indian scripts. " +
+            (f"Ready: Chrome OCR library {lib.name}." if lib else
+             "Not on this computer yet: press Get Chrome OCR. Until then the Windows OCR engine "
+             "is used, which cannot read Indian scripts."))
+
+    def _c_get(self, evt):
+        if chrome_ocr.find_library():
+            wx.MessageBox("Chrome OCR is already on this computer.", "Chrome OCR",
+                          wx.ICON_INFORMATION, self)
+            return
+        chrome = chrome_ocr.find_chrome(self.c_path.GetValue().strip())
+        if not chrome or not chrome.lower().endswith("chrome.exe"):
+            if wx.MessageBox("Chrome OCR comes with Google Chrome, which is not installed. Open "
+                             "the Google Chrome download page?", "Chrome OCR",
+                             wx.YES_NO | wx.ICON_QUESTION, self) == wx.YES:
+                webbrowser.open("https://www.google.com/chrome/")
+            return
+        msg = ("Google Chrome downloads its OCR (about 120 MB) itself; Sharada Reader then uses it.\n\n"
+               "Chrome will open its Accessibility settings. Turn on the option to extract text "
+               "from PDF files (the PDF text or OCR option), then leave Chrome open for a few "
+               "minutes. Sharada Reader tells you when Chrome OCR is ready.\n\n"
+               "If it does not arrive: in Chrome open the address chrome://components, find "
+               "'Screen AI Library' and press 'Check for update'.\n\nOpen Chrome now?")
+        if wx.MessageBox(msg, "Get Chrome OCR", wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            return
+        try:
+            subprocess.Popen([chrome, "chrome://settings/accessibility"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            wx.MessageBox(f"Chrome could not be started: {exc}", "Chrome OCR", wx.ICON_ERROR,
+                          self)
+            return
+        self._c_waited = 0
+        self._c_timer.Start(5000)
+        self.c_status.SetValue("Waiting for Chrome to download its OCR...")
+
+    def _c_poll(self, evt):
+        self._c_waited += 5
+        if chrome_ocr.find_library():
+            self._c_timer.Stop()
+            self._c_show()
+            parent = self.GetParent()
+            if hasattr(parent, "announce"):
+                parent.announce("Chrome OCR is ready.")
+            wx.MessageBox("Chrome OCR is ready. Choose it in the OCR menu, OCR engine, Chrome OCR (or "
+                          "on the General page here).", "Chrome OCR", wx.ICON_INFORMATION, self)
+        elif self._c_waited >= 20 * 60:
+            self._c_timer.Stop()
+            self._c_show()
+
+    def _c_browse(self, evt):
+        with wx.FileDialog(self, "Select chrome.exe or msedge.exe", wildcard="Programs (*.exe)|*.exe",
+                           style=wx.FD_OPEN | wx.FD_FILE_MUST_EXIST) as d:
+            if d.ShowModal() == wx.ID_OK:
+                self.c_path.SetValue(d.GetPath())
+
+    def _c_detect(self, evt):
+        path = chrome_ocr.find_chrome("")
+        if path:
+            self.c_path.SetValue(path)
+        wx.MessageBox(path or "Chrome or Edge was not found.", "Chrome OCR",
+                      wx.ICON_INFORMATION if path else wx.ICON_WARNING, self)
+
+    def _c_test(self, evt):
+        engine = chrome_ocr.ChromeOcrEngine(self._apply_to_copy())
+        img = _sample_image("Sharada Reader test 123")
+        try:
+            text = run_with_progress(self, "Chrome OCR", "Recognising a test image",
+                                     lambda prog, cancel: engine.recognize(img))
+            how = ("Chrome text detector" if chrome_ocr.ChromeOcrEngine._detector_supported
+                   else "Windows OCR engine")
+            wx.MessageBox(f"Works ({how}). Recognised text:\n{text.strip()}", "Chrome OCR",
+                          wx.ICON_INFORMATION, self)
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Chrome OCR test failed", wx.ICON_ERROR, self)
+
+    def _c_langs(self, evt):
+        try:
+            r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                                str(chrome_ocr.WINOCR_SCRIPT), "-ListLanguages"],
+                               capture_output=True, timeout=60, stdin=subprocess.DEVNULL,
+                               creationflags=chrome_ocr.bg_flags())
+            text = r.stdout.decode("utf-8", "replace").strip() or "No Windows OCR languages."
+        except Exception as exc:
+            text = str(exc)
+        text += ("\n\nAdd more in Windows Settings > Time & language > Language & region > "
+                 "Add a language (include the optical character recognition feature).")
+        TextInfoDialog(self, "Windows OCR languages", text).ShowModal()
+
+    # ---- apply ------------------------------------------------------
+    def _collect(self, o: dict):
+        o["engine"] = self._engine_keys[self.engine.GetSelection()]
+        o["dpi"] = self.dpi.GetValue()
+        for k, cb in self.pre.items():
+            o[k] = cb.GetValue()
+        o["tesseract_path"] = self.t_path.GetValue().strip()
+        o["languages"] = self._chosen_langs()
+        o["tessdata_quality"] = self._quality()
+        o["use_script_models"] = self.t_scripts.GetValue()
+        o["devanagari_language"] = self._deva[self.l_deva.GetSelection()]
+        o["remove_page_numbers"] = self.no_numbers.GetValue()
+        o["remove_page_headers"] = self.no_headers.GetValue()
+        o["ocr_next_page"] = self.ahead.GetValue()
+        o["ocr_on_scroll"] = self.on_scroll.GetValue()
+        o["accuracy"] = self._accuracies[max(0, self.accuracy.GetSelection())]
+        o["gemini_model"] = self.gm_model.GetValue().strip()
+        o["priority"] = self.PRIORITIES[max(0, self.p_priority.GetSelection())]
+        o["threads"] = self.p_threads.GetValue()
+        o["psm"] = self._psm_keys[self.t_psm.GetSelection()]
+        o["google_language_hints"] = self.g_hints.GetValue().strip()
+        o["google_feature"] = ("TEXT_DETECTION" if self.g_feature.GetSelection() == 1
+                               else "DOCUMENT_TEXT_DETECTION")
+        o["chrome_path"] = self.c_path.GetValue().strip()
+        o["chrome_timeout"] = self.c_timeout.GetValue()
+
+    def _apply_to_copy(self):
+        import copy
+
+        class _Cfg:
+            def __init__(self, data):
+                self.data = data
+
+            def __getitem__(self, k):
+                return self.data[k]
+
+        data = copy.deepcopy(self.config.data)
+        self._collect(data["ocr"])
+        google_vision.set_api_key(_Cfg(data), self.g_key.GetValue())
+        from .ocr import cloud
+        cloud.set_key(_Cfg(data), "gemini_api_key", self.gm_key.GetValue())
+        cloud.set_key(_Cfg(data), "sarvam_api_key", self.sv_key.GetValue())
+        return _Cfg(data)
+
+    def on_ok(self, evt):
+        self._collect(self.config["ocr"])
+        google_vision.set_api_key(self.config, self.g_key.GetValue())
+        from .ocr import cloud
+        cloud.set_key(self.config, "gemini_api_key", self.gm_key.GetValue())
+        cloud.set_key(self.config, "sarvam_api_key", self.sv_key.GetValue())
+        self.config["general"]["auto_ocr_empty_pages"] = self.auto.GetValue()
+        self.config["general"]["clean_ocr_text"] = self.clean.GetValue()
+        self.config.save()
+        self.EndModal(wx.ID_OK)
+
+
+class LanguagesDialog(wx.Dialog):
+    """Tick the OCR languages to keep on this computer; unticked ones are removed.
+    After OK: .add = models to download, .remove = language codes to delete."""
+
+    def __init__(self, parent, exe, use_scripts: bool):
+        super().__init__(parent, title="Manage OCR languages", size=(520, 560),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self.use_scripts = use_scripts
+        self.add: list[str] = []
+        self.remove: list[str] = []
+        self.installed = tesseract.installed_languages(exe)
+        self.removable = tesseract.languages_in(tessdata_dir())
+        self.codes = [c for c in tesseract.LANGUAGES if c not in ("auto", "osd")]
+        labels = [tesseract.LANGUAGES[c] + (" - installed" if self._have(c) else "")
+                  for c in self.codes]
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.list = add_field(self, s, "&Languages on this computer (tick to download, untick "
+                                       "to remove):",
+                              lambda: wx.CheckListBox(self, choices=labels, size=(-1, 380)))
+        self.list.SetCheckedItems([i for i, c in enumerate(self.codes) if self._have(c)])
+        std_buttons(self, s)
+        self.SetSizer(s)
+        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+        self.list.SetFocus()
+        if self.codes:
+            self.list.SetSelection(0)
+        self.CentreOnParent()
+
+    def _have(self, code: str) -> bool:
+        return code in self.installed
+
+    def on_ok(self, evt):
+        checked = {self.codes[i] for i in self.list.GetCheckedItems()}
+        want = [c for c in self.codes if c in checked]
+        self.add = [m for m in tesseract.models_for(want, self.use_scripts)
+                    if m not in self.installed]
+        self.remove = [c for c in self.codes if c not in checked and c in self.removable]
+        if self.remove:
+            names = ", ".join(tesseract.LANGUAGES[c].split(" (")[0] for c in self.remove)
+            if wx.MessageBox(f"Remove the language data for {names}?", "Manage OCR languages",
+                             wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+                return
+        self.EndModal(wx.ID_OK)
+
+
+class TrainingLinesDialog(wx.Dialog):
+    """Correct what OCR read, one line at a time; every saved line teaches Tesseract.
+    The line text is in a normal edit field, so a screen reader reads and edits it; the
+    picture of the line is shown for sighted helpers."""
+
+    def __init__(self, parent, lines, lang_name: str, save, announce):
+        super().__init__(parent, title=f"OCR training - {lang_name}", size=(760, 330),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self.lines, self.save, self.announce = lines, save, announce
+        self.index, self.saved = 0, 0
+        self.paths: dict = {}
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.label = wx.StaticText(self, label="")
+        s.Add(self.label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 8)
+        self.text = wx.TextCtrl(self, style=wx.TE_PROCESS_ENTER)
+        self.text.SetFont(wx.Font(wx.FontInfo(16).FaceName("Nirmala UI")))
+        s.Add(self.text, 0, wx.EXPAND | wx.ALL, 8)
+        self.picture = wx.StaticBitmap(self, size=(720, 90))
+        s.Add(self.picture, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 8)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        for label, fn, ident in (("&Save and next", self.on_save, wx.ID_OK),
+                                 ("S&kip line", self.on_skip, wx.ID_ANY),
+                                 ("&Previous line", self.on_back, wx.ID_ANY),
+                                 ("S&top correcting", lambda e: self.EndModal(wx.ID_CLOSE),
+                                  wx.ID_CLOSE)):
+            b = wx.Button(self, ident, label)
+            b.Bind(wx.EVT_BUTTON, fn)
+            row.Add(b, 0, wx.ALL, 4)
+        s.Add(row, 0, wx.ALL, 4)
+        self.SetSizer(s)
+        self.SetEscapeId(wx.ID_CLOSE)
+        self.text.Bind(wx.EVT_TEXT_ENTER, self.on_save)
+        self._show()
+        self.CentreOnParent()
+
+    def _show(self):
+        n = len(self.lines)
+        image, text = self.lines[self.index]
+        self.label.SetLabel(f"&Line {self.index + 1} of {n}. Correct the text, then press Enter:")
+        self.text.SetValue(text)
+        self.text.SetFocus()
+        self.text.SetInsertionPointEnd()
+        try:
+            img = image.convert("RGB")
+            img.thumbnail((720, 90))
+            bmp = wx.Bitmap.FromBuffer(img.width, img.height, img.tobytes())
+            self.picture.SetBitmap(bmp)
+        except Exception:
+            pass
+        self.Layout()
+
+    def _next(self, msg: str):
+        if self.index + 1 >= len(self.lines):
+            self.announce(f"{msg} That was the last line.")
+            self.EndModal(wx.ID_CLOSE)
+            return
+        self.index += 1
+        self._show()
+        self.announce(f"{msg} Line {self.index + 1}.", False)
+
+    def on_save(self, evt):
+        text = self.text.GetValue().strip()
+        if not text:
+            wx.Bell()
+            return
+        old = self.paths.pop(self.index, None)          # saved before: replace it
+        if old:
+            for p in (old, old.with_name(old.stem + ".gt.txt")):
+                p.unlink(missing_ok=True)
+        else:
+            self.saved += 1
+        self.paths[self.index] = self.save(self.lines[self.index][0], text)
+        self._next("Saved.")
+
+    def on_skip(self, evt):
+        self._next("Skipped.")
+
+    def on_back(self, evt):
+        if self.index > 0:
+            self.index -= 1
+            self._show()
+
+
+def download_tesseract(parent) -> bool:
+    """Download and install the Tesseract OCR engine (asks first). True when it is ready."""
+    msg = (f"{APP_NAME} will download the Tesseract OCR engine (about 50 MB, 64-bit build by "
+           "UB Mannheim, from GitHub) and install it in its own data folder.\n\nContinue?")
+    if wx.MessageBox(msg, "Download Tesseract", wx.YES_NO | wx.ICON_QUESTION, parent) != wx.YES:
+        return False
+    try:
+        done, path = run_with_progress(parent, "Download Tesseract", "Downloading Tesseract",
+                                       lambda prog, cancel: tesseract.install_portable(prog, cancel),
+                                       "&Stop download")
+    except ocr_pkg.OcrCancelled:
+        return False
+    except Exception as exc:
+        log.exception("Tesseract download failed")
+        if wx.MessageBox(f"Download failed: {exc}\n\nOpen the download page in your browser?",
+                         "Download Tesseract", wx.YES_NO | wx.ICON_ERROR, parent) == wx.YES:
+            webbrowser.open(tesseract.INSTALLER_WIKI)
+        return False
+    if not done:
+        wx.MessageBox(f"Tesseract was downloaded to\n{path}\nbut could not be installed. Run that "
+                      "file, then press Find in OCR settings, Tesseract.", "Download Tesseract",
+                      wx.ICON_WARNING, parent)
+    return bool(done)
+
+
+def _sample_image(text: str):
+    from PIL import Image, ImageDraw, ImageFont
+    img = Image.new("RGB", (900, 160), "white")
+    try:
+        font = ImageFont.truetype("arial.ttf", 56)
+    except OSError:
+        font = ImageFont.load_default()
+    ImageDraw.Draw(img).text((30, 40), text, fill="black", font=font)
+    return img
+
+
+def engine_status_text(config) -> str:
+    lines = []
+    for key, cls in ocr_pkg.ENGINES.items():
+        try:
+            ok, msg = cls(config).check()
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        mark = "Ready" if ok else "Not ready"
+        default = " (default)" if config["ocr"].get("engine") == key else ""
+        lines.append(f"{cls.title}{default}: {mark}\n    {msg}")
+    return "\n\n".join(lines)
+
+
+def show_engine_status(parent, config):
+    with wx.BusyCursor():
+        text = engine_status_text(config)
+    TextInfoDialog(parent, "OCR engine status", text).ShowModal()
+
+
+# ----------------------------------------------------------------------
+# web search configuration
+# ----------------------------------------------------------------------
+SEARCH_ENGINES = {
+    "Google": "https://www.google.com/search?q={query}",
+    "Bing": "https://www.bing.com/search?q={query}",
+    "DuckDuckGo": "https://duckduckgo.com/?q={query}",
+    "Wikipedia (English)": "https://en.wikipedia.org/w/index.php?search={query}",
+    "Wikipedia (Kannada)": "https://kn.wikipedia.org/w/index.php?search={query}",
+    "Wiktionary (dictionary)": "https://en.wiktionary.org/w/index.php?search={query}",
+    "YouTube": "https://www.youtube.com/results?search_query={query}",
+    "Custom": "",
+}
+DICTIONARY_URL = "https://en.wiktionary.org/w/index.php?search={query}"
+TRANSLATE_URL = "https://translate.google.com/?sl=auto&tl={lang}&text={query}&op=translate"
+
+
+class WebSearchDialog(wx.Dialog):
+    def __init__(self, parent, config):
+        super().__init__(parent, title="Search settings")
+        self.config = config
+        ws = config["web_search"]
+        s = wx.BoxSizer(wx.VERTICAL)
+        names = list(SEARCH_ENGINES)
+        self.engine = add_field(self, s, "Search &engine:", lambda: wx.Choice(self, choices=names))
+        self.engine.SetSelection(names.index(ws.get("engine")) if ws.get("engine") in names else 0)
+        self.custom = add_field(self, s, "&Custom address ({query} is replaced by the text):",
+                                lambda: wx.TextCtrl(self, value=ws.get("custom_template", ""),
+                                                    size=(460, -1)))
+        self.lang = add_field(self, s, "&Translate into language code (e.g. kn, en, hi):",
+                              lambda: wx.TextCtrl(self, value=ws.get("translate_to", "en")))
+        std_buttons(self, s)
+        self.SetSizerAndFit(s)
+        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+        self.engine.SetFocus()
+        self.CentreOnParent()
+
+    def on_ok(self, evt):
+        name = self.engine.GetStringSelection()
+        custom = self.custom.GetValue().strip()
+        if name == "Custom" and "{query}" not in custom:
+            wx.MessageBox("The custom address must contain {query}.", "Web search",
+                          wx.ICON_WARNING, self)
+            return
+        ws = self.config["web_search"]
+        ws["engine"], ws["custom_template"] = name, custom
+        ws["translate_to"] = self.lang.GetValue().strip() or "en"
+        self.config.save()
+        self.EndModal(wx.ID_OK)
+
+
+def search_url(config, query: str, kind: str = "search") -> str:
+    from urllib.parse import quote_plus
+    q = quote_plus(query.strip()[:500])
+    ws = config["web_search"]
+    if kind == "define":
+        return DICTIONARY_URL.format(query=q)
+    if kind == "translate":
+        return TRANSLATE_URL.format(query=q, lang=quote_plus(ws.get("translate_to", "en")))
+    tpl = SEARCH_ENGINES.get(ws.get("engine", "Google")) or ws.get("custom_template") or \
+        SEARCH_ENGINES["Google"]
+    return tpl.replace("{query}", q)
+
+
+# ----------------------------------------------------------------------
+# preferences
+# ----------------------------------------------------------------------
+def importers_enabled(config) -> list[str]:
+    from . import importers
+    return importers.enabled_groups(config)
+
+
+class PreferencesDialog(wx.Dialog):
+    def __init__(self, parent, config, voices: list[str]):
+        super().__init__(parent, title="Preferences", size=(600, 560),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self.config = config
+        s = wx.BoxSizer(wx.VERTICAL)
+        nb = wx.Notebook(self)
+        g, v, sp, ex = (config["general"], config["view"], config["speech"], config["export"])
+
+        # general
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        from . import i18n
+        self._ui_langs = list(i18n.LANGUAGES)
+        self.ui_lang = add_field(p, ps, "Interface &language (after a restart):", lambda: wx.Choice(
+            p, choices=[i18n.LANGUAGES[k] for k in self._ui_langs]), False)
+        cur = g.get("ui_language", "en")
+        self.ui_lang.SetSelection(self._ui_langs.index(cur) if cur in self._ui_langs else 0)
+        self.restore = self._check(p, ps, "&Reopen documents at the last read page", g["restore_position"])
+        self.keep_lines = self._check(p, ps, "Keep the line &breaks of the document (show its "
+                                      "lines one below the other)", g.get("keep_line_breaks", True))
+        self.doc_view = self._check(p, ps, "Open Word, RTF, HTML and Markdown files in the "
+                                    "document &view (like Word)", g.get("document_view", True))
+        self.tables = self._check(p, ps, "Detect &tables in PDF pages (slower)", g["detect_pdf_tables"])
+        self.announce = self._check(p, ps, "&Announce page changes", v["announce_page_changes"])
+        self.arrow_turn = self._check(p, ps, "Arrow &keys turn pages at the end of a page",
+                                      g.get("arrow_page_turn", True))
+        self.wheel_turn = self._check(p, ps, "Mouse &wheel continues to the next page",
+                                      v.get("wheel_turns_pages", True))
+        self.page_chars = add_field(p, ps, "&Page size for Word, RTF and text files (characters):",
+                                    lambda: wx.SpinCtrl(p, min=500, max=100000,
+                                                        initial=int(g["page_chars"])), False)
+        self.recent = add_field(p, ps, "Number of recent &documents:", lambda: wx.SpinCtrl(
+            p, min=1, max=9, initial=int(g["recent_max"])), False)
+        p.SetSizer(ps)
+        nb.AddPage(p, "General")
+
+        # view
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        faces = sorted(wx.FontEnumerator.GetFacenames())
+        self.face = add_field(p, ps, "&Font:", lambda: wx.Choice(p, choices=faces))
+        if v["font_face"] in faces:
+            self.face.SetStringSelection(v["font_face"])
+        self.size = add_field(p, ps, "Font &size (points):", lambda: wx.SpinCtrl(
+            p, min=8, max=72, initial=int(v["font_size"])), False)
+        self._themes = list(THEMES)
+        self.theme = add_field(p, ps, "Colour &theme:", lambda: wx.Choice(
+            p, choices=[THEMES[k][0] for k in self._themes]))
+        self.theme.SetSelection(self._themes.index(v["theme"]) if v["theme"] in self._themes else 0)
+        self.wrap = self._check(p, ps, "&Wrap long lines", v["word_wrap"])
+        p.SetSizer(ps)
+        nb.AddPage(p, "View")
+
+        # speech
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self.use_sr = self._check(p, ps, "Send announcements to my &screen reader (NVDA, JAWS)",
+                                  sp["use_screen_reader"])
+        self.self_voice = self._check(p, ps, "Speak announcements with the &built-in voice",
+                                      sp["self_voicing"])
+        self.voice = add_field(p, ps, "&Voice:", lambda: wx.Choice(p, choices=voices or ["(default)"]))
+        if sp.get("voice") in voices:
+            self.voice.SetStringSelection(sp["voice"])
+        else:
+            self.voice.SetSelection(0)
+        self.rate = add_field(p, ps, "Speech &rate (-10 to 10):", lambda: wx.Slider(
+            p, value=int(sp["rate"]), minValue=-10, maxValue=10, style=wx.SL_LABELS))
+        self.volume = add_field(p, ps, "Vo&lume:", lambda: wx.Slider(
+            p, value=int(sp["volume"]), minValue=0, maxValue=100, style=wx.SL_LABELS))
+        self.highlight = self._check(p, ps, "&Highlight the sentence being read aloud",
+                                     sp["highlight_reading"])
+        p.SetSizer(ps)
+        nb.AddPage(p, "Speech")
+
+        # export
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self.breaks = self._check(p, ps, "Keep &page breaks when saving", ex["include_page_breaks"])
+        self.docx_font = add_field(p, ps, "Document &font for Word, RTF and HTML:",
+                                   lambda: wx.TextCtrl(p, value=ex["docx_font"]))
+        self.docx_size = add_field(p, ps, "Document font si&ze:", lambda: wx.SpinCtrl(
+            p, min=6, max=72, initial=int(ex["docx_font_size"])), False)
+        self.cs_font = add_field(p, ps, "Font for &Indian scripts (Word):",
+                                 lambda: wx.TextCtrl(p, value=ex["complex_script_font"]))
+        self.html_lang = add_field(p, ps, "Document &language for HTML and Word (auto, en, kn, sa...):",
+                                   lambda: wx.TextCtrl(p, value=ex["html_lang"]))
+        self.width = add_field(p, ps, "Plain text line &width (0 = do not wrap):",
+                               lambda: wx.SpinCtrl(p, min=0, max=500,
+                                                   initial=int(ex["text_line_width"])), False)
+        self._encodings = ["utf-8", "utf-8-sig", "utf-16", "cp1252"]
+        self.enc = add_field(p, ps, "Plain text &encoding:", lambda: wx.Choice(
+            p, choices=["UTF-8", "UTF-8 with BOM", "UTF-16", "Windows-1252"]), False)
+        self.enc.SetSelection(self._encodings.index(ex["text_encoding"])
+                              if ex["text_encoding"] in self._encodings else 0)
+        p.SetSizer(ps)
+        nb.AddPage(p, "Saving")
+
+        # images
+        im = config["images"]
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self.img_auto = self._check(p, ps, "&Recognise the text when an image is opened",
+                                    im.get("auto_ocr", True))
+        self._img_engines = ["default"] + list(ocr_pkg.ENGINE_TITLES)
+        self.img_engine = add_field(p, ps, "OCR &engine for images:", lambda: wx.Choice(
+            p, choices=["Same as the OCR menu"] +
+            [ocr_pkg.ENGINE_TITLES[k] for k in self._img_engines[1:]]))
+        e = im.get("engine", "default")
+        self.img_engine.SetSelection(self._img_engines.index(e) if e in self._img_engines else 0)
+        self._img_kinds = ["auto", "document", "photo"]
+        self.img_kind = add_field(p, ps, "&Kind of images:", lambda: wx.Choice(p, choices=[
+            "Automatic", "Documents and scanned pages", "Photos and screenshots"]))
+        k = im.get("kind", "auto")
+        self.img_kind.SetSelection(self._img_kinds.index(k) if k in self._img_kinds else 0)
+        self.img_enlarge = self._check(p, ps, "E&nlarge small images (screenshots) before OCR",
+                                       im.get("enlarge", True))
+        self.img_exif = self._check(p, ps, "Turn photos the way the &camera was held",
+                                    im.get("exif_rotate", True))
+        self.img_rotate = self._check(p, ps, "Turn &sideways or upside-down images",
+                                      im.get("detect_rotation", True))
+        p.SetSizer(ps)
+        nb.AddPage(p, "Images")
+
+        # file types
+        from . import associations, importers
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self._groups = [k for k, _, _ in importers.FILE_GROUPS]
+        self.types = add_field(p, ps, "&Open these file types in Sharada Reader:",
+                               lambda: wx.CheckListBox(p, choices=[
+                                   label for _, label, _ in importers.FILE_GROUPS]))
+        on = importers.enabled_groups(config)
+        for i, k in enumerate(self._groups):
+            self.types.Check(i, k in on)
+        ps.Add(wx.StaticText(p, label=(
+            "Other file types are not opened: not from the Open dialog, recent documents, "
+            "drag and drop or Windows. Sharada Reader appears in the Windows \"Open with\" "
+            "menu only for the chosen types.")), 0, wx.ALL | wx.EXPAND, 6)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        b = wx.Button(p, label="&All types")
+        b.Bind(wx.EVT_BUTTON, lambda e: [self.types.Check(i, True)
+                                          for i in range(len(self._groups))])
+        row.Add(b, 0, wx.RIGHT, 6)
+        b = wx.Button(p, label="Windows &default apps...")
+        b.SetToolTip("Choose the program that opens a file type when it is double-clicked")
+        b.Bind(wx.EVT_BUTTON, lambda e: associations.open_default_apps())
+        row.Add(b, 0)
+        ps.Add(row, 0, wx.ALL, 6)
+        p.SetSizer(ps)
+        nb.AddPage(p, "File types")
+
+        s.Add(nb, 1, wx.EXPAND | wx.ALL, 6)
+        std_buttons(self, s)
+        self.SetSizer(s)
+        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+        self.CentreOnParent()
+
+    @staticmethod
+    def _check(parent, sizer, label, value):
+        cb = wx.CheckBox(parent, label=label)
+        cb.SetValue(bool(value))
+        sizer.Add(cb, 0, wx.ALL, 6)
+        return cb
+
+    def on_ok(self, evt):
+        g, v, sp, ex = (self.config["general"], self.config["view"], self.config["speech"],
+                        self.config["export"])
+        g["restore_position"] = self.restore.GetValue()
+        lang = self._ui_langs[max(0, self.ui_lang.GetSelection())]
+        if lang != g.get("ui_language", "en"):
+            g["ui_language"] = lang
+            wx.MessageBox("The new interface language is used after Sharada Reader is "
+                          "restarted.", "Preferences", wx.ICON_INFORMATION, self)
+        types = [k for i, k in enumerate(self._groups) if self.types.IsChecked(i)]
+        if not types:
+            wx.MessageBox("Choose at least one file type for Sharada Reader to open.",
+                          "Preferences", wx.ICON_WARNING, self)
+            return
+        if types != importers_enabled(self.config):
+            g["file_types"] = [] if len(types) == len(self._groups) else types
+            from . import associations
+            associations.sync(types)
+        g["keep_line_breaks"] = self.keep_lines.GetValue()
+        g["document_view"] = self.doc_view.GetValue()
+        g["detect_pdf_tables"] = self.tables.GetValue()
+        g["page_chars"] = self.page_chars.GetValue()
+        g["recent_max"] = self.recent.GetValue()
+        v["announce_page_changes"] = self.announce.GetValue()
+        g["arrow_page_turn"] = self.arrow_turn.GetValue()
+        v["wheel_turns_pages"] = self.wheel_turn.GetValue()
+        if self.face.GetSelection() != wx.NOT_FOUND:
+            v["font_face"] = self.face.GetStringSelection()
+        v["font_size"] = self.size.GetValue()
+        v["theme"] = self._themes[self.theme.GetSelection()]
+        v["word_wrap"] = self.wrap.GetValue()
+        sp["use_screen_reader"] = self.use_sr.GetValue()
+        sp["self_voicing"] = self.self_voice.GetValue()
+        voice = self.voice.GetStringSelection()
+        sp["voice"] = "" if voice == "(default)" else voice
+        sp["rate"], sp["volume"] = self.rate.GetValue(), self.volume.GetValue()
+        sp["highlight_reading"] = self.highlight.GetValue()
+        ex["include_page_breaks"] = self.breaks.GetValue()
+        ex["docx_font"] = self.docx_font.GetValue().strip() or "Calibri"
+        ex["docx_font_size"] = self.docx_size.GetValue()
+        ex["complex_script_font"] = self.cs_font.GetValue().strip() or "Nirmala UI"
+        ex["html_lang"] = self.html_lang.GetValue().strip() or "auto"
+        ex["text_line_width"] = self.width.GetValue()
+        ex["text_encoding"] = self._encodings[self.enc.GetSelection()]
+        im = self.config["images"]
+        im["auto_ocr"] = self.img_auto.GetValue()
+        im["engine"] = self._img_engines[self.img_engine.GetSelection()]
+        im["kind"] = self._img_kinds[self.img_kind.GetSelection()]
+        im["enlarge"] = self.img_enlarge.GetValue()
+        im["exif_rotate"] = self.img_exif.GetValue()
+        im["detect_rotation"] = self.img_rotate.GetValue()
+        self.config.save()
+        self.EndModal(wx.ID_OK)
+
+
+# ----------------------------------------------------------------------
+# braille (BRF) options
+# ----------------------------------------------------------------------
+class BrailleDialog(wx.Dialog):
+    """Braille options. Tab 1 holds what most people change (table, cells, lines); layout,
+    page numbers and the tables used by Automatic are on the other tabs.
+    After OK: .scope is "all" or "page"; the options are stored in config["braille"]."""
+
+    def __init__(self, parent, config, page_number: int = 0):
+        super().__init__(parent, title="Braille options", size=(620, 560),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        from . import braille
+        self.braille = braille
+        self.config = config
+        self.scope = "all"
+        b = config["braille"]
+        try:
+            braille.load()
+            self.tables = braille.list_tables()
+            status = braille.status()
+        except braille.BrailleError as exc:
+            self.tables = []
+            status = str(exc)
+        files = [f for f, _ in self.tables]
+        labels = [f"{name} ({f})" for f, name in self.tables]
+
+        s = wx.BoxSizer(wx.VERTICAL)
+        nb = wx.Notebook(self)
+
+        # ---- 1. braille: the main options
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self._mains = braille.main_choices()
+        self.main = add_field(p, ps, "Braille &table:", lambda: wx.Choice(
+            p, choices=[t for _, t in self._mains]))
+        keys = [k for k, _ in self._mains]
+        main = braille.main_table(b)
+        self.main.SetSelection(keys.index(main) if main in keys else 0)
+        row = wx.FlexGridSizer(2, 2, 4, 8)
+        row.Add(wx.StaticText(p, label="&Cells per line:"), 0, wx.ALIGN_CENTER_VERTICAL)
+        self.width = wx.SpinCtrl(p, min=10, max=100, initial=int(b.get("width", 40)))
+        row.Add(self.width)
+        row.Add(wx.StaticText(p, label="&Lines per page (0 = no pages):"), 0,
+                wx.ALIGN_CENTER_VERTICAL)
+        self.height = wx.SpinCtrl(p, min=0, max=100, initial=int(b.get("height", 25)))
+        row.Add(self.height)
+        ps.Add(row, 0, wx.ALL, 6)
+        self._outputs = [k for k, _ in braille.OUTPUT_CHOICES]
+        self.output = add_field(p, ps, "&Output:", lambda: wx.Choice(
+            p, choices=[t for _, t in braille.OUTPUT_CHOICES]))
+        self._select(self.output, self._outputs, b.get("output", "brf"))
+        self.which = wx.RadioBox(p, label="Convert", choices=[
+            "&Whole document", f"Only the c&urrent page ({page_number})" if page_number
+            else "Only the c&urrent page"], majorDimension=1)
+        self.which.EnableItem(1, page_number > 0)
+        ps.Add(self.which, 0, wx.EXPAND | wx.ALL, 6)
+        st = wx.TextCtrl(p, value=status, style=wx.TE_READONLY | wx.TE_MULTILINE | wx.BORDER_NONE,
+                         size=(-1, 44))
+        st.SetName("Braille translator")
+        ps.Add(st, 0, wx.EXPAND | wx.ALL, 6)
+        p.SetSizer(ps)
+        nb.AddPage(p, "Braille")
+
+        # ---- 2. layout
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self._headings = [k for k, _ in braille.HEADING_CHOICES]
+        self.headings = add_field(p, ps, "&Headings:", lambda: wx.Choice(
+            p, choices=[t for _, t in braille.HEADING_CHOICES]))
+        self._select(self.headings, self._headings, b.get("headings", "bana"))
+        self.para_cell = add_field(p, ps, "&Paragraphs start in cell:", lambda: wx.SpinCtrl(
+            p, min=1, max=11, initial=int(b.get("para_cell", 3))), False)
+        self.runover_cell = add_field(p, ps, "&Runover lines start in cell:", lambda: wx.SpinCtrl(
+            p, min=1, max=11, initial=int(b.get("runover_cell", 1))), False)
+        self._tables = [k for k, _ in braille.TABLE_CHOICES]
+        self.tables_layout = add_field(p, ps, "&Tables:", lambda: wx.Choice(
+            p, choices=[t for _, t in braille.TABLE_CHOICES]))
+        self._select(self.tables_layout, self._tables, b.get("tables_layout", "columns"))
+        self.blank = self._check(p, ps, "&Blank line between paragraphs",
+                                 b.get("blank_paragraphs", False))
+        self.verse = self._check(p, ps, "Keep line brea&ks of verses and poems",
+                                 b.get("line_breaks", True))
+        self.emphasis = self._check(p, ps, "Show &emphasis (bold, italic, underline)",
+                                    b.get("emphasis", False))
+        p.SetSizer(ps)
+        nb.AddPage(p, "Layout")
+
+        # ---- 3. page numbers
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self._numbers = [k for k, _ in braille.BRAILLE_NUMBER_CHOICES]
+        self.numbers = add_field(p, ps, "Braille page &number:", lambda: wx.Choice(
+            p, choices=[t for _, t in braille.BRAILLE_NUMBER_CHOICES]))
+        self._select(self.numbers, self._numbers, b.get("page_numbers", "bottom"))
+        self.first = add_field(p, ps, "&First braille page number:", lambda: wx.SpinCtrl(
+            p, min=1, max=9999, initial=int(b.get("first_page", 1))), False)
+        self._prints = [k for k, _ in braille.PRINT_PAGE_CHOICES]
+        self.prints = add_field(p, ps, "&Print page numbers:", lambda: wx.Choice(
+            p, choices=[t for _, t in braille.PRINT_PAGE_CHOICES]))
+        self._select(self.prints, self._prints, b.get("print_pages", "both"))
+        self.formfeed = self._check(p, ps, "Form f&eed after every page (for Duxbury and "
+                                           "embossers)", b.get("formfeed", True))
+        self.lower = self._check(p, ps, "&Lower-case letters in the BRF file",
+                                 b.get("lower_case", False))
+        p.SetSizer(ps)
+        nb.AddPage(p, "Page numbers")
+
+        # ---- 4. advanced: the table of every script for Automatic
+        p = wx.ScrolledWindow(nb, style=wx.VSCROLL | wx.TAB_TRAVERSAL)
+        p.SetScrollRate(0, 20)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        note = wx.StaticText(p, label="Automatic uses these tables, one for each script:")
+        ps.Add(note, 0, wx.ALL, 6)
+        self.script_choices = {}
+        per = b.get("tables", {}) or {}
+        for key, name, default in braille.SCRIPTS:
+            want = per.get(key) or default
+            own = braille.tables_for_script(key)          # only this language's tables
+            if want != "auto" and want not in [f for f, _ in own] and want in files:
+                own.append((want, dict(self.tables)[want]))
+            keys = (["auto"] if key == "Devanagari" else []) + [f for f, _ in own]
+            texts = (["Sanskrit, Hindi or Marathi (detect from the text)"]
+                     if key == "Devanagari" else []) + [f"{n} ({f})" for f, n in own]
+            ch = add_field(p, ps, f"{name}:", lambda texts=texts: wx.Choice(p, choices=texts))
+            self._select(ch, keys, want)
+            self.script_choices[key] = (ch, keys)
+        p.SetSizer(ps)
+        nb.AddPage(p, "Automatic braille tables")
+
+        s.Add(nb, 1, wx.EXPAND | wx.ALL, 6)
+        std_buttons(self, s)
+        ok = self.FindWindow(wx.ID_OK)
+        if ok:
+            ok.SetLabel("&Save braille...")
+            ok.Enable(bool(self.tables))
+        self.SetSizer(s)
+        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+        self.CentreOnParent()
+        self.main.SetFocus()
+
+    @staticmethod
+    def _select(choice, keys, value):
+        choice.SetSelection(keys.index(value) if value in keys else 0)
+
+    _check = staticmethod(PreferencesDialog._check)
+
+    def on_ok(self, evt):
+        b = self.config["braille"]
+        b["main"] = self._mains[max(0, self.main.GetSelection())][0]
+        b["output"] = self._outputs[self.output.GetSelection()]
+        per = {}
+        for key, (ch, keys) in self.script_choices.items():
+            i = ch.GetSelection()
+            if 0 <= i < len(keys):
+                per[key] = keys[i]
+        b["tables"] = per
+        b["width"], b["height"] = self.width.GetValue(), self.height.GetValue()
+        b["headings"] = self._headings[self.headings.GetSelection()]
+        b["para_cell"], b["runover_cell"] = self.para_cell.GetValue(), self.runover_cell.GetValue()
+        b["tables_layout"] = self._tables[self.tables_layout.GetSelection()]
+        b["blank_paragraphs"] = self.blank.GetValue()
+        b["line_breaks"] = self.verse.GetValue()
+        b["emphasis"] = self.emphasis.GetValue()
+        b["page_numbers"] = self._numbers[self.numbers.GetSelection()]
+        b["first_page"] = self.first.GetValue()
+        b["print_pages"] = self._prints[self.prints.GetSelection()]
+        b["formfeed"] = self.formfeed.GetValue()
+        b["lower_case"] = self.lower.GetValue()
+        self.scope = "page" if self.which.GetSelection() == 1 else "all"
+        self.config.save()
+        self.EndModal(wx.ID_OK)
+
+
+# ----------------------------------------------------------------------
+# feedback
+# ----------------------------------------------------------------------
+class FeedbackDialog(wx.Dialog):
+    def __init__(self, parent, config, log_path):
+        super().__init__(parent, title="Send feedback", size=(560, 520),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self.config, self.log_path = config, log_path
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.kind = add_field(self, s, "Feedback &type:", lambda: wx.Choice(self, choices=[
+            "Problem / bug", "Accessibility issue", "Suggestion", "OCR quality", "Other"]), False)
+        self.kind.SetSelection(0)
+        self.subject = add_field(self, s, "&Subject:", lambda: wx.TextCtrl(self))
+        self.body = add_field(self, s, "&Message:", lambda: wx.TextCtrl(
+            self, style=wx.TE_MULTILINE, size=(-1, 160)))
+        s.GetItem(self.body).SetProportion(1)
+        self.with_log = wx.CheckBox(self, label="Include the application &log (no document text)")
+        self.with_log.SetValue(True)
+        s.Add(self.with_log, 0, wx.ALL, 6)
+        self.to = add_field(self, s, "Send to e-mail &address (optional):", lambda: wx.TextCtrl(
+            self, value=config["feedback"].get("email", "")))
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        save = wx.Button(self, label="Save feedback to &file...")
+        mail = wx.Button(self, label="Open in &e-mail program")
+        row.Add(save, 0, wx.ALL, 3)
+        row.Add(mail, 0, wx.ALL, 3)
+        row.Add(wx.Button(self, wx.ID_CANCEL, "Close"), 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 6)
+        self.SetSizer(s)
+        save.Bind(wx.EVT_BUTTON, self.on_save)
+        mail.Bind(wx.EVT_BUTTON, self.on_mail)
+        self.kind.SetFocus()
+        self.CentreOnParent()
+
+    def _report(self) -> str:
+        import platform
+        from .config import APP_VERSION
+        text = (f"{APP_NAME} {APP_VERSION} feedback\nType: {self.kind.GetStringSelection()}\n"
+                f"Subject: {self.subject.GetValue()}\nSystem: {platform.platform()}, Python "
+                f"{platform.python_version()}, wx {wx.version()}\n\n{self.body.GetValue()}\n")
+        if self.with_log.GetValue() and os.path.exists(self.log_path):
+            with open(self.log_path, encoding="utf-8", errors="replace") as fh:
+                tail = fh.readlines()[-200:]
+            text += "\n--- application log (last 200 lines) ---\n" + "".join(tail)
+        return text
+
+    def on_save(self, evt):
+        with wx.FileDialog(self, "Save feedback", defaultFile="sharadareader-feedback.txt",
+                           wildcard="Text files (*.txt)|*.txt",
+                           style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as d:
+            if d.ShowModal() == wx.ID_OK:
+                with open(d.GetPath(), "w", encoding="utf-8") as fh:
+                    fh.write(self._report())
+                wx.MessageBox("Feedback saved. You can attach it to an e-mail.", "Feedback",
+                              wx.ICON_INFORMATION, self)
+
+    def on_mail(self, evt):
+        from urllib.parse import quote
+        to = self.to.GetValue().strip()
+        self.config["feedback"]["email"] = to
+        self.config.save()
+        body = self._report()[:1800]   # mailto links have a practical length limit
+        url = f"mailto:{quote(to)}?subject={quote('Sharada Reader: ' + self.subject.GetValue())}" \
+              f"&body={quote(body)}"
+        webbrowser.open(url)
+
+
+# ----------------------------------------------------------------------
+# page image viewer (for low-vision and sighted users)
+# ----------------------------------------------------------------------
+class PageImageFrame(wx.Frame):
+    def __init__(self, parent, image, title: str):
+        super().__init__(parent, title=title, size=(900, 1000))
+        self.image = image
+        self.zoom = 1.0
+        self.win = wx.ScrolledWindow(self, style=wx.HSCROLL | wx.VSCROLL)
+        self.win.SetScrollRate(20, 20)
+        self.bmp = wx.StaticBitmap(self.win)
+        self.CreateStatusBar()
+        self.SetStatusText("+ / - zoom, 0 fit width, arrows scroll, Escape closes")
+        self.Bind(wx.EVT_CHAR_HOOK, self.on_key)
+        wx.CallAfter(self.fit_width)
+
+    def fit_width(self):
+        w = max(200, self.win.GetClientSize().width - 20)
+        self.zoom = w / self.image.width
+        self.update()
+
+    def update(self):
+        w = max(50, int(self.image.width * self.zoom))
+        h = max(50, int(self.image.height * self.zoom))
+        img = self.image.convert("RGB").resize((w, h))
+        wximg = wx.Image(w, h)
+        wximg.SetData(img.tobytes())
+        self.bmp.SetBitmap(wx.Bitmap(wximg))
+        self.win.SetVirtualSize((w, h))
+        self.SetStatusText(f"Zoom {int(self.zoom * 100)}%  (+ / - zoom, 0 fit width, Escape closes)")
+
+    def on_key(self, evt):
+        k = evt.GetKeyCode()
+        if k in (ord("+"), ord("="), wx.WXK_NUMPAD_ADD):
+            self.zoom = min(6.0, self.zoom * 1.25)
+            self.update()
+        elif k in (ord("-"), wx.WXK_NUMPAD_SUBTRACT):
+            self.zoom = max(0.1, self.zoom / 1.25)
+            self.update()
+        elif k == ord("0"):
+            self.fit_width()
+        elif k == wx.WXK_ESCAPE:
+            self.Close()
+        else:
+            evt.Skip()

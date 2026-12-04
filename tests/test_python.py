@@ -1,0 +1,1415 @@
+"""Python tests for Sharada Reader (run with test.cmd).
+
+Set SHARADA_SKIP_GUI=1 to skip the GUI smoke test and SHARADA_GOOGLE_KEY=<key> to
+also test Google Cloud Vision.
+"""
+import os
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+TMP = Path(tempfile.mkdtemp(prefix="sharada_test_"))
+# isolated settings and logs; OCR data comes from the program's data folder
+os.environ["SHARADA_HOME"] = str(TMP / "home")
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))   # indic_samples
+from sharadareader import native  # noqa: E402
+from sharadareader.config import Config  # noqa: E402
+from sharadareader.document import (BOLD, HEADING, ITALIC, LIST_ITEM, PARAGRAPH, TABLE,  # noqa: E402
+                                    Block, paginate, parse, serialize)
+from sharadareader import exporters, importers  # noqa: E402
+
+KANNADA = "ಕನ್ನಡ"   # "Kannada" in Kannada script
+SAMPLE_KANNADA_TEXT = " ".join([KANNADA] * 8)
+
+
+def sample_blocks():
+    return [Block(HEADING, "Annual Report", 1, "c"),
+            Block(PARAGRAPH, "First paragraph with some text.", 0, "j"),
+            Block(LIST_ITEM, "apples"), Block(LIST_ITEM, "oranges"),
+            Block(TABLE, rows=[["Name", "Age"], ["Ravi", "30"]]),
+            Block(HEADING, "Details " + KANNADA, 2),
+            Block(PARAGRAPH, "Right aligned " + KANNADA, 0, "r", 1)]
+
+
+def tearDownModule():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+class NativeTests(unittest.TestCase):
+    def setUp(self):
+        self.lib = native.lib()
+
+    def test_version(self):
+        self.assertRegex(self.lib.version, r"^\d+\.\d+\.\d+$")
+
+    def test_find_kannada_offsets_match_python(self):
+        text = f"abc {KANNADA} x {KANNADA}"
+        hits = self.lib.find_all(text, KANNADA)
+        self.assertEqual([text[s:s + l] for s, l in hits], [KANNADA, KANNADA])
+
+    def test_find_flags(self):
+        t = "Cat cat CATALOG"
+        self.assertEqual(len(self.lib.find_all(t, "cat")), 3)
+        self.assertEqual(len(self.lib.find_all(t, "cat", native.FIND_WHOLE_WORD)), 2)
+        self.assertEqual(len(self.lib.find_all(t, "cat", native.FIND_MATCH_CASE)), 1)
+        self.assertEqual(self.lib.find_all("a1b a22b", "a?b", native.FIND_WILDCARD), [(0, 3)])
+
+    def test_protect_roundtrip(self):
+        p = self.lib.protect("secret-123")
+        self.assertNotIn("secret-123", p)
+        self.assertEqual(self.lib.unprotect(p), "secret-123")
+
+    def test_stats_and_sentences(self):
+        st = self.lib.text_stats("One two. Three four five!")
+        self.assertEqual(st["words"], 5)
+        self.assertEqual(st["sentences"], 2)
+        self.assertEqual(len(self.lib.split_sentences("A b. C d? E")), 3)
+
+    def test_decode_text(self):
+        self.assertEqual(self.lib.decode_text("café".encode("cp1252")), "café")
+        self.assertEqual(self.lib.decode_text(("﻿" + KANNADA).encode("utf-16-le")), KANNADA)
+        self.assertEqual(self.lib.decode_text(KANNADA.encode("utf-8")), KANNADA)
+
+
+class ModelTests(unittest.TestCase):
+    def test_serialize_roundtrip(self):
+        blocks = sample_blocks()
+        back = parse(serialize(blocks))
+        self.assertEqual([b.kind for b in back], [b.kind for b in blocks])
+        self.assertEqual(back[4].rows, [["Name", "Age"], ["Ravi", "30"]])
+        self.assertEqual(back[0].align, "c")
+        self.assertEqual(back[6].flags, 1)
+
+    def test_paginate(self):
+        blocks = [Block(PARAGRAPH, "x" * 100) for _ in range(10)]
+        pages = paginate(blocks, 250)
+        self.assertGreater(len(pages), 3)
+        self.assertEqual(sum(len(p) for p in pages), 10)
+
+
+class ExportImportTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = Config(TMP / "cfg.json")
+        self.pages = [sample_blocks()[:5], sample_blocks()[5:]]
+
+    def _export(self, fmt):
+        path = str(TMP / f"out.{fmt}")
+        exporters.export(self.pages, path, fmt, "Report", self.cfg)
+        self.assertTrue(os.path.getsize(path) > 0)
+        return path
+
+    def test_docx_roundtrip(self):
+        path = self._export("docx")
+        doc = importers.load_document(path, self.cfg)
+        blocks = [b for p in doc.pages for b in p.blocks]
+        heads = [b for b in blocks if b.kind == HEADING]
+        self.assertEqual(heads[0].text, "Annual Report")
+        self.assertEqual(heads[0].align, "c")
+        self.assertEqual(heads[1].level, 2)
+        self.assertTrue(any(b.kind == TABLE and b.rows[1] == ["Ravi", "30"] for b in blocks))
+        self.assertTrue(any(b.kind == LIST_ITEM for b in blocks))
+        self.assertEqual(doc.page_count, 2)
+
+    def test_rtf_roundtrip(self):
+        path = self._export("rtf")
+        doc = importers.load_document(path, self.cfg)
+        blocks = [b for p in doc.pages for b in p.blocks]
+        self.assertEqual(blocks[0].kind, HEADING)
+        self.assertEqual(blocks[0].align, "c")
+        self.assertTrue(any(KANNADA in b.text for b in blocks))
+        self.assertTrue(any(b.kind == TABLE for b in blocks))
+        self.assertEqual(doc.page_count, 2)
+
+    def test_html_roundtrip(self):
+        path = self._export("html")
+        html = Path(path).read_text("utf-8")
+        self.assertIn("<h1 style=\"text-align:center\">Annual Report</h1>", html)
+        doc = importers.load_document(path, self.cfg)
+        blocks = [b for p in doc.pages for b in p.blocks]
+        self.assertEqual(blocks[0].kind, HEADING)
+        self.assertTrue(any(b.kind == TABLE for b in blocks))
+
+    def test_text_and_markdown(self):
+        txt = Path(self._export("txt")).read_text("utf-8")
+        self.assertIn("Annual Report", txt)
+        self.assertIn("Ravi\t30", txt)
+        md_path = self._export("md")
+        doc = importers.load_document(md_path, self.cfg)
+        blocks = [b for p in doc.pages for b in p.blocks]
+        self.assertEqual((blocks[0].kind, blocks[0].level), (HEADING, 1))
+        self.assertTrue(any(b.kind == TABLE for b in blocks))
+
+    def test_plain_text_structure(self):
+        p = TMP / "plain.txt"
+        p.write_text("INTRODUCTION\n\nThis is text.\n\n1.1 Scope Of Work\n- one\n- two\n", "utf-8")
+        doc = importers.load_document(str(p), self.cfg)
+        kinds = [(b.kind, b.level) for b in doc.pages[0].blocks]
+        self.assertIn((HEADING, 1), kinds)
+        self.assertIn((HEADING, 2), kinds)
+        self.assertEqual(sum(1 for k, _ in kinds if k == LIST_ITEM), 2)
+
+    def test_pdf_structure(self):
+        import pymupdf
+        path = TMP / "sample.pdf"
+        pdf = pymupdf.open()
+        page = pdf.new_page()
+        page.insert_text((72, 80), "Big Title", fontsize=26, fontname="hebo")
+        y = 130
+        for i in range(6):
+            page.insert_text((72, y), f"Body line number {i} with ordinary sized text here.",
+                             fontsize=11)
+            y += 14
+        page.insert_text((72, y + 30), "Section Two", fontsize=18, fontname="hebo")
+        pdf.new_page()                                   # empty page -> needs OCR
+        pdf.save(str(path))
+        pdf.close()
+        doc = importers.load_document(str(path), self.cfg)
+        self.assertEqual(doc.page_count, 2)
+        first = doc.ensure_page(0).blocks
+        heads = [(b.text, b.level) for b in first if b.kind == HEADING]
+        self.assertEqual(heads[0], ("Big Title", 1))
+        self.assertEqual(heads[1], ("Section Two", 2))
+        self.assertTrue(doc.ensure_page(1).needs_ocr)
+        self.assertIsNotNone(doc.render_image(1, 72))
+        body = [b.text for b in first if b.kind == PARAGRAPH]
+        # the lines stay one below the other, as in the PDF
+        self.assertIn("text here.\nBody line number 1", "\n".join(body))
+        doc.close()
+        self.cfg["general"]["keep_line_breaks"] = False         # joined into one paragraph
+        doc = importers.load_document(str(path), self.cfg)
+        body = [b.text for b in doc.ensure_page(0).blocks if b.kind == PARAGRAPH]
+        self.assertIn("text here. Body line number 1", " ".join(body))
+        doc.close()
+        self.cfg["general"]["keep_line_breaks"] = True
+        native.keep_lines = True
+
+    def test_scan_with_page_number_needs_ocr(self):
+        """A scanned page whose text layer is only "12" is a scanned page (OCR all pages and
+        auto OCR read it); a text page with a short title is not."""
+        import io as _io
+        import pymupdf
+        from PIL import Image
+        buf = _io.BytesIO()
+        Image.new("RGB", (600, 800), "white").save(buf, "PNG")
+        path = TMP / "scan_number.pdf"
+        pdf = pymupdf.open()
+        page = pdf.new_page()
+        page.insert_image(page.rect, stream=buf.getvalue())
+        page.insert_text((290, 820), "12", fontsize=10)
+        page = pdf.new_page()
+        page.insert_text((72, 80), "Chapter One", fontsize=20)
+        pdf.save(str(path))
+        pdf.close()
+        doc = importers.load_document(str(path), self.cfg)
+        self.assertTrue(doc.ensure_page(0).needs_ocr)
+        self.assertFalse(doc.ensure_page(1).needs_ocr)
+        from sharadareader.app import MainFrame
+        self.assertTrue(MainFrame._needs_ocr(doc.pages[0]))
+        self.assertFalse(MainFrame._needs_ocr(doc.pages[1]))
+        doc.pages[0].blocks, doc.pages[0].needs_ocr, doc.pages[0].source = [], False, "ocr"
+        self.assertFalse(MainFrame._needs_ocr(doc.pages[0]))      # OCR found nothing: done
+        doc.close()
+
+    def test_text_lines_kept(self):
+        p = TMP / "lines.txt"
+        p.write_text("Rama went to the forest with his brother and his wife Sita\n"
+                     "and they lived there for fourteen years in a small hut\n"
+                     "near the river Godavari.\n", "utf-8")
+        doc = importers.load_document(str(p), self.cfg)
+        text = doc.pages[0].blocks[0].text
+        self.assertEqual(text.count("\n"), 2)
+        self.cfg["general"]["keep_line_breaks"] = False
+        doc = importers.load_document(str(p), self.cfg)
+        self.assertNotIn("\n", doc.pages[0].blocks[0].text)
+        self.cfg["general"]["keep_line_breaks"] = True
+        native.keep_lines = True
+
+    def test_file_types(self):
+        g = self.cfg["general"]
+        self.assertTrue(importers.is_supported("a.pdf", self.cfg))
+        self.assertTrue(importers.is_supported("a.PNG", self.cfg))
+        self.assertFalse(importers.is_supported("a.exe", self.cfg))
+        g["file_types"] = ["pdf", "text"]
+        try:
+            self.assertTrue(importers.is_supported("a.pdf", self.cfg))
+            self.assertTrue(importers.is_supported("b.txt", self.cfg))
+            self.assertFalse(importers.is_supported("c.docx", self.cfg))
+            self.assertFalse(importers.is_supported("d.jpg", self.cfg))
+            self.assertFalse(importers.is_supported("e.md", self.cfg))
+            self.assertEqual(importers.group_of("d.jpg"), "image")
+            wild = importers.open_wildcard(self.cfg)
+            self.assertIn("*.pdf", wild)
+            self.assertNotIn("*.docx", wild)
+            self.assertNotIn("*.png", wild)
+            g["file_types"] = ["nonsense"]            # unknown keys: everything stays on
+            self.assertTrue(importers.is_supported("c.docx", self.cfg))
+        finally:
+            g["file_types"] = []
+
+
+class OcrTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = Config(TMP / "ocr.json")
+
+    @staticmethod
+    def text_image(text="Hello Sharada Reader 2026", angle=0.0):
+        from PIL import Image, ImageDraw, ImageFont
+        img = Image.new("RGB", (1400, 600), "white")
+        d = ImageDraw.Draw(img)
+        try:
+            font = ImageFont.truetype("arial.ttf", 44)
+        except OSError:
+            font = ImageFont.load_default()
+        for i in range(5):
+            d.text((60, 60 + i * 100), f"{text} line {i + 1}", fill="black", font=font)
+        return img.rotate(angle, expand=True, fillcolor="white") if angle else img
+
+    def test_deskew_straightens(self):
+        from sharadareader.ocr.preprocess import prepare
+        lib = native.lib()
+        tilted = self.text_image(angle=3.0)
+        g = tilted.convert("L")
+        self.assertGreater(abs(lib.estimate_skew(g.tobytes(), *g.size)), 2.0)
+        fixed = prepare(tilted, {"deskew": True, "contrast": True})
+        self.assertLess(abs(lib.estimate_skew(fixed.tobytes(), *fixed.size)), 0.6)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_chrome_windows_ocr(self):
+        from sharadareader.ocr import ChromeOcrEngine, recognize_image
+        eng = ChromeOcrEngine(self.cfg)
+        ok, msg = eng.check()
+        self.assertTrue(ok, msg)
+        blocks = recognize_image(self.text_image(), self.cfg, eng)
+        text = " ".join(b.plain() for b in blocks)
+        self.assertIn("Sharada", text)
+
+    def test_page_furniture(self):
+        """Page numbers and running headers are left out of OCR text, and kept on request."""
+        from sharadareader.ocr import recognize_image, reset_book_memory
+
+        body = ("तत्र च सार्थकत्वोपगमसम्भवे तत्परित्यागस्य अनुचितत्वात् सति तात्पर्ये "
+                "तद्बोधस्य आनुभविकत्वात् च इति एवं त्रयः समुदिताः हेतवः")
+        pages = {11: f"व्युत्पत्तिवादः\n{body}\n१२", 12: f"व्युत्पत्तिवादः\n{body}\n१३",
+                 22: f"तृतीयाविभक्त्यर्थविचारः 5\n{body}"}
+
+        class Fake:
+            key = "fake"
+            text = ""
+
+            def wants_preprocessing(self):
+                return False
+
+            def recognize(self, img):
+                return self.text
+
+        eng, cfg = Fake(), self.cfg
+        def run(page):
+            eng.text = pages[page]
+            return "\n".join(b.plain() for b in recognize_image(None, cfg, eng, page=page))
+
+        reset_book_memory()
+        first = run(11)
+        self.assertNotIn("१२", first)                    # page number gone at once
+        self.assertIn("व्युत्पत्तिवादः", first)           # header unknown on the first page
+        second = run(12)
+        self.assertNotIn("व्युत्पत्तिवादः", second)       # repeated header gone
+        self.assertNotIn("१३", second)
+        self.assertNotIn("विचारः", run(22))              # header with a page number
+        cfg["ocr"]["remove_page_numbers"] = cfg["ocr"]["remove_page_headers"] = False
+        try:
+            kept = run(12)
+            self.assertIn("व्युत्पत्तिवादः", kept)
+            self.assertIn("१३", kept)
+        finally:
+            cfg["ocr"]["remove_page_numbers"] = cfg["ocr"]["remove_page_headers"] = True
+        reset_book_memory()
+
+    def test_tesseract(self):
+        from sharadareader.ocr import TesseractEngine, recognize_image
+        eng = TesseractEngine(self.cfg)
+        ok, msg = eng.check()
+        if not ok:
+            self.skipTest(msg)
+        text = " ".join(b.plain() for b in recognize_image(self.text_image(), self.cfg, eng))
+        self.assertIn("Sharada", text)
+
+    def test_google(self):
+        key = os.environ.get("SHARADA_GOOGLE_KEY")
+        if not key:
+            self.skipTest("set SHARADA_GOOGLE_KEY to test Google Cloud Vision")
+        from sharadareader.ocr import GoogleVisionEngine
+        from sharadareader.ocr.google_vision import set_api_key
+        set_api_key(self.cfg, key)
+        self.assertIn("Sharada", GoogleVisionEngine(self.cfg).recognize(self.text_image()))
+
+
+class IndicTests(unittest.TestCase):
+    """Indian languages: purification, language tags and OCR accuracy."""
+
+    def test_clean_indic(self):
+        from sharadareader.ocr.indic import clean_indic
+        # Malayalam old chillu + Tamil ZWNJ + Kannada zero-for-anusvara + danda
+        self.assertEqual(clean_indic("പുസ്തകങ്ങള്‍"),
+                         "പുസ്തകങ്ങൾ")
+        self.assertEqual(clean_indic("தமிழ்‌ உ"),
+                         "தமிழ் உ")
+        self.assertEqual(clean_indic("ಒ೦ದು"), "ಒಂದು")
+        self.assertEqual(clean_indic("जयते ||"), "जयते ॥")
+        # NFC: Tamil two-part vowel sign composed
+        self.assertEqual(clean_indic("கொ"), "கொ")
+
+    def test_language_tables(self):
+        from sharadareader.ocr.indic import google_hints, language_tag
+        from sharadareader.ocr.tesseract import download_list, models_for
+        self.assertEqual(models_for(["kan", "eng"]), ["kan", "script/Kannada", "eng"])
+        self.assertEqual(models_for(["san", "hin"]), ["san", "script/Devanagari", "hin"])
+        self.assertIn("script/Malayalam", download_list(["auto"]))
+        self.assertEqual(google_hints(["kan", "eng"]), ["kn", "en"])
+        self.assertEqual(language_tag(KANNADA + " abc"), "kn")
+        self.assertEqual(language_tag("तमिल"), "hi")
+
+    def test_export_language(self):
+        cfg = Config(TMP / "lang.json")
+        path = str(TMP / "kn.html")
+        exporters.export([[Block(PARAGRAPH, KANNADA * 3)]], path, "html", "x", cfg)
+        self.assertIn('<html lang="kn">', Path(path).read_text("utf-8"))
+        dpath = str(TMP / "kn.docx")
+        exporters.export([[Block(PARAGRAPH, KANNADA)]], dpath, "docx", "x", cfg)
+        import zipfile
+        xml = zipfile.ZipFile(dpath).read("word/styles.xml").decode("utf-8")
+        self.assertIn('w:bidi="kn-IN"', xml)
+        self.assertIn('w:cs="Nirmala UI"', xml)
+
+    def test_config_migration(self):
+        import json
+        p = TMP / "old.json"
+        p.write_text(json.dumps({"ocr": {"languages": ["eng"], "tessdata_quality": "fast",
+                                         "engine": "chrome"},
+                                 "view": {"font_face": "Segoe UI"}}), "utf-8")
+        cfg = Config(p)
+        self.assertEqual(cfg["ocr"]["engine"], "tesseract")
+        self.assertEqual(cfg["ocr"]["languages"], ["auto"])
+        self.assertEqual(cfg["ocr"]["tessdata_quality"], "best")
+        self.assertEqual(cfg["view"]["font_face"], "Nirmala UI")
+
+    def test_old_font_pdf_is_ocrd(self):
+        """A PDF whose text layer is Nudi-font garbage must be treated as needing OCR,
+        and OCR must give the real Kannada text."""
+        import wx
+        from indic_samples import SAMPLES, cer, old_font_pdf
+        from sharadareader.ocr import TesseractEngine, recognize_page
+        app = wx.App(False)
+        try:
+            path = TMP / "oldfont.pdf"
+            old_font_pdf(path)
+            cfg = Config(TMP / "oldfont.json")
+            doc = importers.load_document(str(path), cfg)
+            page = doc.ensure_page(0)
+            self.assertTrue(page.garbled)
+            self.assertTrue(page.needs_ocr)
+            eng = TesseractEngine(cfg)
+            if not eng.check()[0]:
+                self.skipTest(eng.check()[1])
+            text = " ".join(b.plain() for b in recognize_page(doc, 0, cfg, eng))
+            self.assertLess(cer(SAMPLES["kan"][1], text), 0.03, text)
+            doc.close()
+        finally:
+            app.Destroy()
+
+    def test_chrome_engine_for_indic(self):
+        """Chrome OCR reads Indian scripts with Chrome's OCR library; without it (Windows OCR
+        only) Indian pages go to Tesseract."""
+        from sharadareader.ocr import TesseractEngine, create_engine
+        from sharadareader.ocr.screenai import ScreenAi
+        cfg = Config(TMP / "chrome.json")
+        cfg["ocr"]["engine"] = "chrome"
+        if not TesseractEngine(cfg).exe():
+            self.skipTest("Tesseract is not installed")
+        indic = "chrome" if ScreenAi.available() else "tesseract"
+        for langs, want in ((["auto"], indic), (["kan"], indic),
+                            (["san", "eng"], indic), (["eng"], "chrome")):
+            cfg["ocr"]["languages"] = langs
+            self.assertEqual(create_engine(cfg).key, want, langs)
+
+    def test_auto_remembers_book_language(self):
+        """Second page of the same book: one OCR pass (no detection), same models."""
+        import wx
+        from unittest import mock
+        from indic_samples import SAMPLES, degrade, render
+        from sharadareader.ocr import TesseractEngine, recognize_image
+        cfg = Config(TMP / "mem.json")
+        if not TesseractEngine(cfg).check()[0]:
+            self.skipTest("Tesseract or language data missing")
+        app = wx.App(False)
+        try:
+            TesseractEngine.reset_memory()
+            img = degrade(render(SAMPLES["kan"][1]))
+            e1 = TesseractEngine(cfg)
+            recognize_image(img, cfg, e1)
+            e2 = TesseractEngine(cfg)
+            with mock.patch.object(TesseractEngine, "_osd_script",
+                                   side_effect=AssertionError("detected again")), \
+                    mock.patch.object(TesseractEngine, "_race_script",
+                                      side_effect=AssertionError("detected again")):
+                recognize_image(img, cfg, e2)
+            self.assertGreater(e2.last_confidence, 80)
+            self.assertEqual(e2.last_models, e1.last_models)
+            # a page in another script is detected again automatically
+            e3 = TesseractEngine(cfg)
+            recognize_image(degrade(render(SAMPLES["tel"][1])), cfg, e3)
+            self.assertEqual(e3.last_models[0], "tel")
+        finally:
+            app.Destroy()
+
+    def test_garbage_score(self):
+        from indic_samples import NUDI_GARBAGE
+        from sharadareader.ocr.indic import looks_garbled
+        self.assertTrue(looks_garbled(NUDI_GARBAGE))
+        self.assertTrue(looks_garbled("Hkkjr ,d fo'kky ns'k gSA ;gk¡ vusd Hkk\"kk,¡ cksyh tkrh gSaA"))
+        self.assertFalse(looks_garbled("This is a normal English sentence about reading books."))
+        self.assertFalse(looks_garbled(SAMPLE_KANNADA_TEXT))
+
+    def test_indic_ocr_accuracy(self):
+        """Every language, explicit and automatic, on a degraded scan: error < 3 %."""
+        import wx
+        from indic_samples import SAMPLES, cer, degrade, render
+        from sharadareader.ocr import TesseractEngine, recognize_image
+        from sharadareader.ocr.tesseract import installed_languages
+        cfg = Config(TMP / "indic.json")
+        eng = TesseractEngine(cfg)
+        exe = eng.exe()
+        if not exe:
+            self.skipTest("Tesseract is not installed")
+        have = installed_languages(exe)
+        app = wx.App(False)
+        try:
+            tested = 0
+            for code, (name, truth) in SAMPLES.items():
+                if code not in have:
+                    continue
+                img = degrade(render(truth))
+                for langs in ([code], ["auto"]):
+                    TesseractEngine.reset_memory()          # each sample is a new "book"
+                    cfg["ocr"]["languages"] = langs
+                    cfg["ocr"]["devanagari_language"] = "auto"
+                    e = TesseractEngine(cfg)
+                    text = " ".join(b.plain() for b in recognize_image(img, cfg, e))
+                    with self.subTest(language=name, mode=langs[0]):
+                        self.assertLess(cer(truth, text), 0.03, text)
+                        self.assertEqual(e.last_models[0], code)   # auto picked the language
+                    tested += 1
+            if not tested:
+                self.skipTest("no Indian language data installed")
+        finally:
+            app.Destroy()
+
+
+class SaveInPlaceTests(unittest.TestCase):
+    """Ctrl+S on an opened .txt / .md / .rtf writes the text back into that file."""
+
+    def setUp(self):
+        self.cfg = Config(TMP / "inplace.json")
+
+    def _roundtrip(self, name: str, data: bytes):
+        path = TMP / name
+        path.write_bytes(data)
+        doc = importers.load_document(str(path), self.cfg)
+        fmt = exporters.SOURCE_FORMATS[doc.kind]
+        pages = [p.blocks for p in doc.pages]
+        exporters.export(pages, str(path), fmt, doc.title, self.cfg, source=doc.source)
+        return doc, path.read_bytes()
+
+    def test_text_file_keeps_lines_and_encoding(self):
+        text = ("CHAPTER ONE\r\n\r\nधर्मक्षेत्रे कुरुक्षेत्रे\r\nसमवेता युयुत्सवः ॥ १ ॥\r\n\r\n"
+                "- apples\r\n- oranges\r\n\r\nA paragraph " + KANNADA + ".\r\n")
+        doc, out = self._roundtrip("inplace.txt", b"\xef\xbb\xbf" + text.encode("utf-8"))
+        self.assertTrue(out.startswith(b"\xef\xbb\xbf"))           # BOM kept
+        back = out[3:].decode("utf-8")
+        self.assertEqual(back, text)                               # unchanged text, CR LF kept
+        # an edit is written into the file, with nothing added
+        doc.pages[0].blocks[-1].text = "Edited " + KANNADA + "."
+        exporters.export([p.blocks for p in doc.pages], str(TMP / "inplace.txt"), "src-txt",
+                         doc.title, self.cfg, source=doc.source)
+        back = (TMP / "inplace.txt").read_bytes()[3:].decode("utf-8")
+        self.assertIn("Edited " + KANNADA, back)
+        self.assertNotIn("Page", back)
+
+    def test_markdown_file(self):
+        md = "# Title\n\nSome text.\n\n- one\n- two\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"
+        _, out = self._roundtrip("inplace.md", md.encode("utf-8"))
+        self.assertEqual(out.decode("utf-8"), md)
+
+    def test_rtf_file(self):
+        path = TMP / "inplace_src.rtf"
+        exporters.export([sample_blocks()], str(path), "rtf", "R", self.cfg)
+        doc, out = self._roundtrip("inplace_src.rtf", path.read_bytes())
+        self.assertTrue(out.startswith(b"{\\rtf1"))
+        again = importers.load_document(str(TMP / "inplace_src.rtf"), self.cfg)
+        self.assertEqual([b.text for p in again.pages for b in p.blocks][:2],
+                         [b.text for p in doc.pages for b in p.blocks][:2])
+
+
+class TranslationTests(unittest.TestCase):
+    def test_kannada_and_hindi(self):
+        from sharadareader import i18n
+        try:
+            self.assertTrue(i18n.load("kn"))
+            self.assertEqual(i18n.tr("&File"), "ಕಡತ (&F)")              # access key kept
+            self.assertEqual(i18n.tr("&Open...\tCtrl+O"), "ತೆರೆ... (&O)\tCtrl+O")
+            self.assertEqual(i18n.tr("Page 5 of 20"), "ಪುಟ 5 / 20")       # pattern
+            self.assertEqual(i18n.tr("O&CR"), "O&CR")                      # same in Kannada
+            self.assertEqual(i18n.tr("Not in the catalog"), "Not in the catalog")
+            self.assertTrue(i18n.load("hi"))
+            self.assertEqual(i18n.tr("&Help"), "सहायता (&H)")
+            import json
+            for lang in ("kn", "hi"):                                       # valid files
+                data = json.loads((i18n.LOCALE_DIR / f"{lang}.json").read_text("utf-8"))
+                self.assertGreater(len(data["texts"]), 300)
+        finally:
+            i18n.load("en")
+        self.assertEqual(i18n.tr("&File"), "&File")
+
+
+class OnlineEngineTests(unittest.TestCase):
+    """Gemini and Sarvam AI without a network: urlopen is replaced by a fake server."""
+
+    def setUp(self):
+        self.cfg = Config(TMP / "online.json")
+
+    def _fake(self, replies):
+        import io
+        import json
+        import urllib.request
+        calls = []
+
+        class Resp(io.BytesIO):
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=0):
+            calls.append(req)
+            return Resp(json.dumps(replies.pop(0)).encode("utf-8"))
+
+        old = urllib.request.urlopen
+        urllib.request.urlopen = urlopen
+        self.addCleanup(setattr, urllib.request, "urlopen", old)
+        return calls
+
+    def test_gemini(self):
+        from sharadareader.ocr.cloud import GeminiEngine, set_key
+        from PIL import Image
+        self.assertFalse(GeminiEngine(self.cfg).check()[0])
+        set_key(self.cfg, "gemini_api_key", "k123")
+        self.assertTrue(GeminiEngine(self.cfg).check()[0])
+        self.cfg["ocr"]["languages"] = ["kan"]
+        gen = ["generateContent"]
+        models = {"models": [
+            {"name": "models/gemini-2.5-flash", "supportedGenerationMethods": gen},
+            {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": gen},
+            {"name": "models/gemini-3.8-flash-lite", "supportedGenerationMethods": gen},
+            {"name": "models/gemini-3.9-flash-preview-11-2026", "supportedGenerationMethods": gen},
+            {"name": "models/gemini-3.8-pro", "supportedGenerationMethods": gen},
+            {"name": "models/gemini-3.8-flash-tts", "supportedGenerationMethods": gen},
+            {"name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"]}]}
+        calls = self._fake([models,
+                            {"candidates": [{"content": {"parts": [{"text": "```\nಕನ್ನಡ\n```"}]}}]}])
+        text = GeminiEngine(self.cfg).recognize(Image.new("RGB", (50, 20), "white"))
+        self.assertEqual(text, "ಕನ್ನಡ")
+        self.assertIn("/models?pageSize", calls[0].full_url)
+        # automatic: the newest stable Flash model (not lite, preview or tts)
+        self.assertIn("gemini-3.8-flash:generateContent", calls[1].full_url)
+        self.assertEqual(calls[1].get_header("X-goog-api-key"), "k123")
+        self.assertIn(b"Kannada", calls[1].data)
+
+    def test_busy_service_is_asked_again(self):
+        """429 "too many requests" on a long book: wait and try again instead of losing pages."""
+        import io
+        import json
+        import threading
+        import urllib.error
+        import urllib.request
+        from sharadareader.ocr import cloud
+        n = []
+
+        class Resp(io.BytesIO):
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=0):
+            n.append(1)
+            if len(n) < 3:
+                raise urllib.error.HTTPError(req.full_url, 429, "Too Many Requests", {}, io.BytesIO(
+                    json.dumps({"error": {"message": "Quota exceeded. Please retry in 0.01s."}}).encode()))
+            return Resp(b'{"ok": 1}')
+
+        old = urllib.request.urlopen
+        urllib.request.urlopen = urlopen
+        self.addCleanup(setattr, urllib.request, "urlopen", old)
+        req = urllib.request.Request("https://example.invalid/x")
+        self.assertEqual(cloud._http(req, "Test", 5, threading.Event()), b'{"ok": 1}')
+        self.assertEqual(len(n), 3)
+        stop = threading.Event()
+        stop.set()
+        n.clear()
+        from sharadareader.ocr.base import OcrCancelled
+        with self.assertRaises(OcrCancelled):            # Stop works while waiting
+            cloud._http(req, "Test", 5, stop)
+
+    def test_gemini_retired_model(self):
+        """A retired model (404) is replaced by the one Google names, and the page is read."""
+        import io
+        import json
+        import urllib.error
+        import urllib.request
+        from sharadareader.ocr import cloud
+        from PIL import Image
+        cloud.set_key(self.cfg, "gemini_api_key", "k404")
+        self.cfg["ocr"]["gemini_model"] = "gemini-2.5-flash"
+        calls = []
+        msg = ("This model models/gemini-2.5-flash is no longer available to new users. Please "
+               "update your code to use models/gemini-3.8-flash for the latest features.")
+
+        class Resp(io.BytesIO):
+            headers = {}
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=0):
+            calls.append(req.full_url)
+            if "gemini-2.5-flash" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, io.BytesIO(
+                    json.dumps({"error": {"code": 404, "message": msg}}).encode()))
+            return Resp(json.dumps({"candidates": [{"content": {"parts": [{"text": "ok"}]}}]}).encode())
+
+        old = urllib.request.urlopen
+        urllib.request.urlopen = urlopen
+        self.addCleanup(setattr, urllib.request, "urlopen", old)
+        eng = cloud.GeminiEngine(self.cfg)
+        self.assertEqual(eng.recognize(Image.new("RGB", (50, 20), "white")), "ok")
+        self.assertIn("gemini-3.8-flash:generateContent", calls[-1])
+        self.assertEqual(self.cfg["ocr"]["gemini_model"], "")          # back to automatic
+        self.assertEqual(cloud._suggested_model(msg), "gemini-3.8-flash")
+
+    def test_sarvam(self):
+        from sharadareader.ocr.cloud import SarvamEngine, sarvam_language, set_key
+        from PIL import Image
+        self.cfg["ocr"]["languages"] = ["san", "eng"]
+        self.assertEqual(sarvam_language(self.cfg), "sa-IN")
+        self.cfg["ocr"]["languages"] = ["ori"]
+        self.assertEqual(sarvam_language(self.cfg), "od-IN")
+        self.cfg["ocr"]["languages"] = ["auto"]
+        self.assertEqual(sarvam_language(self.cfg), "")
+        set_key(self.cfg, "sarvam_api_key", "s1")
+        calls = self._fake([
+            {"job_id": "j1", "status": "pending"},
+            {"job_id": "j1", "status": "completed"},
+            {"blocks": [{"block_id": 2, "reading_order": 2, "text": "<table><tr><td>a</td><td>b</td></tr></table>"},
+                        {"block_id": 1, "reading_order": 1, "text": "ಮೊದಲು"}]}])
+        eng = SarvamEngine(self.cfg)
+        import threading
+        eng.cancel = threading.Event()
+        text = eng.recognize(Image.new("RGB", (50, 20), "white"))
+        self.assertEqual(text, "ಮೊದಲು\n\na\tb")
+        self.assertTrue(calls[0].full_url.endswith("/doc-ai/v1/job/parse"))
+        self.assertEqual(calls[0].get_header("Api-subscription-key"), "s1")
+        self.assertIn(b'name="output_format"', calls[0].data)
+        self.assertTrue(calls[1].full_url.endswith("/job/j1/status"))
+
+    def test_accuracy_presets(self):
+        from sharadareader.ocr import job_config
+        self.cfg["ocr"]["dpi"] = 200
+        rec = job_config(self.cfg)["ocr"]
+        self.assertTrue(rec["retry_low_confidence"])
+        self.assertEqual(rec["dpi"], 300)
+        self.cfg["ocr"]["accuracy"] = "fast"
+        self.assertEqual(job_config(self.cfg)["ocr"]["dpi"], 200)
+        self.cfg["ocr"]["accuracy"] = "custom"
+        self.cfg["ocr"]["binarize"] = True
+        self.assertTrue(job_config(self.cfg)["ocr"]["binarize"])
+        self.assertEqual(self.cfg["ocr"]["accuracy"], "custom")   # saved settings untouched
+
+
+class PerformanceTests(unittest.TestCase):
+    def test_priority_and_cores(self):
+        from sharadareader.ocr import base as B
+        cores, gb = B.computer()
+        self.assertGreaterEqual(cores, 1)
+        rec_p, rec_t = B.recommended()
+        self.assertIn(rec_p, ("low", "below_normal"))         # never "normal" by default
+        self.assertTrue(1 <= rec_t < max(2, cores))              # a core stays free
+        try:
+            self.assertEqual(B.apply_performance({}), (rec_p, rec_t))
+            self.assertEqual(B.apply_performance({"priority": "normal", "threads": 1}),
+                             ("normal", 1))
+            self.assertEqual(os.environ["OMP_THREAD_LIMIT"], "1")
+            self.assertEqual(B.bg_flags() & 0x20, 0x20)          # NORMAL_PRIORITY_CLASS
+            self.assertEqual(B.apply_performance({"priority": "low", "threads": 999})[1], cores)
+            self.assertEqual(B.bg_flags() & 0x40, 0x40)          # IDLE_PRIORITY_CLASS
+        finally:
+            B.apply_performance({})
+
+
+class SpeechTests(unittest.TestCase):
+    def test_nvda_client_from_running_nvda(self):
+        """The running NVDA's folder is searched before the copy shipped in lib."""
+        from sharadareader import speech
+        folder = speech.running_nvda_folder()
+        cands = speech._Nvda.candidates()
+        if folder is None:
+            self.assertEqual(cands[0].parent.name, "lib")
+        else:
+            self.assertEqual(cands[0].parent, folder)
+            self.assertTrue((folder / "nvda.exe").is_file())
+
+    def test_nvda_errors_never_escape(self):
+        """A failing NVDA controller call (NVDA restarted, invalid handle) is caught and the
+        client is loaded again later."""
+        from sharadareader.speech import _Nvda
+
+        class Broken:
+            def __getattr__(self, name):
+                def fail(*a):
+                    raise OSError(6, "The handle is invalid")
+                return fail
+
+        n = _Nvda()
+        n.dll = Broken()
+        n._load = lambda: None                   # no real client in this test
+        self.assertFalse(n.running())
+        self.assertIsNone(n.dll)
+        self.assertFalse(n.speak("text", True))
+
+    def test_no_inherited_stdin(self):
+        """Programs started by Sharada Reader get no inherited stdin (a windowed exe has an
+        invalid one: "The handle is invalid")."""
+        import re as _re
+        root = Path("sharadareader")
+        for p in root.rglob("*.py"):
+            src = p.read_text("utf-8")
+            for m in _re.finditer(r"subprocess\.(run|Popen)\(", src):
+                depth, i = 0, m.end() - 1
+                while True:                             # the whole call, to its closing )
+                    depth += {"(": 1, ")": -1}.get(src[i], 0)
+                    if depth == 0:
+                        break
+                    i += 1
+                self.assertIn("stdin=", src[m.start():i], f"{p}: {src[m.start():m.start() + 60]}")
+
+
+class ImageTests(unittest.TestCase):
+    def test_many_image_types_open(self):
+        from PIL import Image
+        cfg = Config(TMP / "images.json")
+        img = Image.new("RGB", (120, 40), "white")
+        for ext in (".bmp", ".gif", ".webp", ".tga", ".pcx", ".jp2", ".ppm", ".avif", ".ico"):
+            path = TMP / f"pic{ext}"
+            img.save(path)
+            self.assertTrue(importers.is_supported(str(path)), ext)
+            doc = importers.load_document(str(path), cfg)
+            self.assertEqual(doc.kind, "image")
+            self.assertIsNotNone(doc.render_image(0, 300))
+            doc.close()
+
+    def test_photo_preparation(self):
+        from PIL import Image
+        from sharadareader.importers import prepare_photo
+        clear = Image.new("RGBA", (400, 100), (0, 0, 0, 0))      # transparent screenshot
+        out = prepare_photo(clear, {"enlarge": True})
+        self.assertEqual(out.mode, "RGB")
+        self.assertEqual(out.getpixel((5, 5)), (255, 255, 255))   # white, not black
+        self.assertEqual(out.size, (1200, 300))                  # small image enlarged 3x
+        self.assertEqual(prepare_photo(clear, {"enlarge": False}).size, (400, 100))
+
+    def test_image_settings_and_rotation(self):
+        from sharadareader.ocr import TesseractEngine, image_config, recognize_image
+        cfg = Config(TMP / "images2.json")
+        cfg["images"]["kind"] = "photo"
+        view = image_config(cfg)
+        self.assertEqual(view["ocr"]["psm"], 11)
+        self.assertNotEqual(cfg["ocr"]["psm"], 11)               # saved settings untouched
+        cfg["images"]["kind"] = "auto"
+        eng = TesseractEngine(cfg)
+        if not eng.exe():
+            self.skipTest("Tesseract is not installed")
+        page = OcrTests.text_image().rotate(90, expand=True, fillcolor="white")
+        view = image_config(cfg)
+        view["ocr"]["languages"] = ["eng"]
+        text = " ".join(b.text for b in recognize_image(page, view, TesseractEngine(view)))
+        self.assertIn("Sharada", text)                           # turned upright first
+
+
+class ScreenAiTests(unittest.TestCase):
+    """Chrome's own OCR library (only when Chrome has downloaded it)."""
+
+    def test_protobuf_parsing(self):
+        from sharadareader.ocr.screenai import lines_to_text, parse_annotation
+
+        def field(n, payload: bytes) -> bytes:
+            return bytes([n << 3 | 2, len(payload)]) + payload
+
+        def line(text, y):
+            box = bytes([8, 10, 16, y, 24, 100, 32, 20])          # x=10 y=y w=100 h=20
+            return field(2, field(2, box) + field(3, text.encode()) + field(4, b"kn"))
+
+        data = line("ಒಂದು", 10) + line("ಎರಡು", 32) + line("ಮೂರು", 90)
+        lines = parse_annotation(data)
+        self.assertEqual([l["text"] for l in lines], ["ಒಂದು", "ಎರಡು", "ಮೂರು"])
+        self.assertEqual(lines[1]["y"], 32)
+        self.assertEqual(lines_to_text(lines), "ಒಂದು\nಎರಡು\n\nಮೂರು")   # gap = paragraph
+
+    def test_chrome_ocr_reads_indian_scripts(self):
+        from sharadareader.ocr import ChromeOcrEngine, recognize_page
+        from sharadareader.ocr.screenai import ScreenAi
+        if not ScreenAi.available():
+            self.skipTest("Chrome's OCR library is not on this computer")
+        cfg = Config(TMP / "screenai.json")
+        doc = importers.load_document(str(Path("samples") / "sample_indic.pdf"), cfg)
+        eng = ChromeOcrEngine(cfg)
+        try:
+            text = " ".join(b.text for b in recognize_page(doc, 2, cfg, eng))
+        finally:
+            ScreenAi.stop()
+        self.assertIn("ಕರ್ನಾಟಕವು", text)
+        self.assertIn("ಒಂದು", text)
+        self.assertEqual(eng.last_models, ["kan"])
+        self.assertGreater(eng.last_confidence, 90)
+
+
+class TrainingTests(unittest.TestCase):
+    def test_lines_and_training(self):
+        from sharadareader import config as C
+        from sharadareader.ocr import TesseractEngine
+        from sharadareader.ocr import training as T
+        cfg = Config(TMP / "training.json")
+        eng = TesseractEngine(cfg)
+        if not eng.exe() or "kan" not in __import__("sharadareader.ocr.tesseract", fromlist=["x"]
+                                                     ).installed_languages(eng.exe()):
+            self.skipTest("Tesseract with Kannada is not installed")
+        old = C._data_dir
+        C._data_dir = TMP / "train_data"
+        try:
+            doc = importers.load_document(str(Path("samples") / "sample_indic.pdf"), cfg)
+            lines = T.page_lines(eng, doc.render_image(2, 300), "kan")
+            self.assertEqual(len(lines), 3)
+            for _ in range(4):
+                for im, text in lines:
+                    T.save_sample("kan", im, text.replace("೦", "ಂ"))
+            self.assertEqual(T.languages_with_samples(), {"kan": 12})
+            out = T.train(eng.exe(), "kan", "quick")
+            self.assertTrue(out.exists())
+            self.assertEqual(T.trained_models(), ["kan"])
+            T.delete_samples("kan")
+            T.delete_trained("kan")
+            self.assertEqual(T.trained_models(), [])
+        finally:
+            C._data_dir = old
+
+
+class DataFolderTests(unittest.TestCase):
+    def test_read_only_program_folder_uses_local_data(self):
+        """Installed in C:\\Program Files: OCR downloads go to %LOCALAPPDATA%\\SharadaReader\\data."""
+        from sharadareader import config as C
+        old = (C._data_dir, os.environ.get("SHARADA_LOCAL_DATA"))
+        os.environ["SHARADA_LOCAL_DATA"] = str(TMP / "local")
+        try:
+            C._data_dir = None
+            orig = C._writable
+            C._writable = lambda d: False if d == C.program_data_dir() else orig(d)
+            try:
+                self.assertEqual(C.portable_dir(), TMP / "local" / "SharadaReader" / "data")
+                self.assertIn(C.program_data_dir(), C.data_dirs())   # still searched
+            finally:
+                C._writable = orig
+        finally:
+            C._data_dir = old[0]
+            if old[1] is None:
+                os.environ.pop("SHARADA_LOCAL_DATA", None)
+            else:
+                os.environ["SHARADA_LOCAL_DATA"] = old[1]
+
+
+class RenameTests(unittest.TestCase):
+    def test_old_settings_are_kept(self):
+        from sharadareader import config as C
+        base = TMP / "rename_home"
+        for name, size in (("OduReader", 22), ("Pathaka", 18)):   # Pathaka is the newer one
+            (base / name).mkdir(parents=True)
+            (base / name / "config.json").write_text('{"view": {"font_size": %d}}' % size)
+        old = os.environ["SHARADA_HOME"]
+        os.environ["SHARADA_HOME"] = str(base)
+        try:
+            d = C.app_dir()
+            self.assertEqual(d.name, "SharadaReader")
+            self.assertEqual(Config(d / "config.json")["view"]["font_size"], 18)
+        finally:
+            os.environ["SHARADA_HOME"] = old
+        self.assertEqual(C.APP_NAME, "Sharada Reader")
+
+
+def _liblouis():
+    from sharadareader import braille
+    try:
+        return braille.load()
+    except braille.BrailleError:
+        return None
+
+
+@unittest.skipUnless(_liblouis(), "liblouis not found (build.cmd copies it to data\\liblouis)")
+class BrailleTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = Config(TMP / "braille.json")
+
+    def test_tables_listed(self):
+        from sharadareader import braille
+        names = dict(braille.list_tables())
+        for t in ("en-ueb-g2.ctb", "kn.tbl", "sa.tbl", "hi.tbl", "ka-in-g1.utb"):
+            self.assertIn(t, names)
+        self.assertIn("Kannada", braille.table_label("kn.tbl"))
+
+    def test_brf_file(self):
+        """Duxbury-compatible BRF: Braille ASCII only, lines <= 40 cells, CR LF, 25 lines
+        and a form feed per page, page numbers, print page change line."""
+        pages = [sample_blocks()[:5], sample_blocks()[5:] * 12]
+        path = str(TMP / "out.brf")
+        exporters.export(pages, path, "brf", "Report", self.cfg, ["1", "2"])
+        data = Path(path).read_bytes()
+        self.assertTrue(all(b in (10, 12, 13) or 0x20 <= b <= 0x5F for b in data))
+        brl_pages = data.split(b"\f")
+        self.assertEqual(brl_pages[-1], b"")
+        self.assertGreater(len(brl_pages), 2)
+        for pg in brl_pages[:-1]:
+            lines = pg.split(b"\r\n")
+            self.assertEqual(lines[-1], b"")
+            self.assertLessEqual(len(lines) - 1, 25)
+            self.assertTrue(all(len(line) <= 40 for line in lines))
+            self.assertNotIn(b"\n", pg.replace(b"\r\n", b""))
+        first = brl_pages[0].split(b"\r\n")
+        self.assertTrue(first[0].startswith(b" " * 10 + b",ANNUAL ,REPORT  "))   # centred
+        self.assertTrue(first[0].endswith(b"#A"))                   # print page 1, top right
+        self.assertTrue(first[24].endswith(b"#A"))                  # braille page 1, bottom right
+        self.assertIn(b"-" * 20, data)                              # print page change line
+        self.assertIn(b"K@NN$", data)                               # Kannada in Bharati braille
+
+    def test_unicode_and_single_table(self):
+        from sharadareader import braille
+        cfg = dict(self.cfg["braille"], mode="single", single_table="en-ueb-g1.ctb",
+                   output="unicode", height=0)
+        out = braille.convert([[Block(PARAGRAPH, "Hello 12")]], cfg).decode("utf-8")
+        self.assertEqual(out, "⠀⠀⠠⠓⠑⠇⠇⠕⠀⠼⠁⠃\r\n")
+        self.assertEqual(braille.translate("ಕನ್ನಡ", dict(self.cfg["braille"])), "⠅⠈⠝⠝⠫")
+        # Sanskrit Devanagari is chosen from the text ("auto")
+        sa = braille.resolve_tables(dict(self.cfg["braille"]), "रामः वनं गच्छति इति")
+        self.assertEqual(sa["table.Devanagari"], "sa.tbl")
+
+    def test_quick_braille(self):
+        from sharadareader import braille
+        base = dict(self.cfg["braille"], height=0)
+        cfg = braille.quick_config(base, "san")
+        self.assertEqual(cfg["tables"]["Devanagari"], "sa.tbl")
+        self.assertEqual(base.get("tables"), {})                    # saved settings unchanged
+        self.assertEqual(braille.quick_config(base, "auto"), base)
+        path = str(TMP / "quick.brf")
+        exporters.export([[Block(PARAGRAPH, "The " + KANNADA)]], path, "brf", "q", self.cfg,
+                         braille_cfg=braille.quick_config(base, "eng1"))
+        self.assertEqual(Path(path).read_bytes(), b"  ,THE K@NN$\r\n")   # grade 1: "the" spelt
+
+    def test_main_table_setting(self):
+        from sharadareader import braille
+        b = dict(self.cfg["braille"])
+        self.assertEqual(braille.main_table(b), "auto")
+        self.assertEqual(braille.main_table(dict(b, mode="single", single_table="x.ctb")), "x.ctb")
+        eff = braille.effective_config(dict(b, main="san"))
+        self.assertEqual((eff["mode"], eff["tables"]["Devanagari"]), ("auto", "sa.tbl"))
+        eff = braille.effective_config(dict(b, main="en-us-g2.ctb"))
+        self.assertEqual((eff["mode"], eff["single_table"]), ("single", "en-us-g2.ctb"))
+        keys = [k for k, _ in braille.main_choices()]
+        self.assertEqual(keys[:2], ["auto", "san"])
+        self.assertIn("kn.tbl", keys)
+
+    def test_bad_table(self):
+        from sharadareader import braille
+        cfg = dict(self.cfg["braille"], mode="single", single_table="nothing.ctb")
+        with self.assertRaises(braille.BrailleError):
+            braille.convert([[Block(PARAGRAPH, "x")]], cfg)
+
+
+@unittest.skipIf(os.environ.get("SHARADA_SKIP_GUI"), "GUI test disabled")
+class RichTextTests(unittest.TestCase):
+    """Inline formatting (bold / italic words) and numbered lists survive opening and saving."""
+
+    def setUp(self):
+        self.cfg = Config(TMP / "rich.json")
+
+    def _doc(self):
+        from sharadareader.document import NUMBERED
+        para = Block(PARAGRAPH, "Normal and bold words and italic end.")
+        para.runs = [["Normal and ", 0], ["bold words", BOLD], [" and ", 0], ["italic", ITALIC],
+                     [" end.", 0]]
+        return [[Block(HEADING, "Title", 1), para,
+                 Block(LIST_ITEM, "first", 0, "l", NUMBERED),
+                 Block(LIST_ITEM, "second", 0, "l", NUMBERED), Block(LIST_ITEM, "dot")]]
+
+    def test_round_trip_word_html_markdown(self):
+        from sharadareader.document import NUMBERED
+        want = self._doc()[0]
+        for fmt in ("docx", "html", "md"):
+            path = str(TMP / f"rich.{fmt}")
+            exporters.export(self._doc(), path, fmt, "T", self.cfg)
+            got = importers.load_document(path, self.cfg).pages[0].blocks
+            self.assertEqual([(b.kind, b.text, b.runs, b.flags & NUMBERED) for b in got],
+                             [(b.kind, b.text, b.runs, b.flags & NUMBERED) for b in want], fmt)
+        md = (TMP / "rich.md").read_text("utf-8")
+        self.assertIn("Normal and **bold words** and *italic* end.", md)
+        self.assertIn("1. first\n2. second\n- dot", md)
+
+    def test_runs_follow_the_text(self):
+        from sharadareader.document import make_runs
+        b = self._doc()[0][1]
+        self.assertIsNotNone(b.valid_runs())
+        b.set_text("changed")                     # e.g. replace all: the runs no longer fit
+        self.assertIsNone(b.runs)
+        text, runs, whole = make_runs([("  a  ", BOLD), (" b\n c ", 0)])
+        self.assertEqual(text, "a b\nc")
+        self.assertEqual(runs, [["a ", BOLD], ["b\nc", 0]])
+        self.assertEqual(make_runs([("x", ITALIC), (" y", ITALIC)])[1:], (None, ITALIC))
+
+    def test_html_inline_and_document_view_html(self):
+        from sharadareader.richhtml import blocks_to_html
+        blocks, _ = importers.html_to_blocks(
+            "<h2>Head</h2><p>One <b>two</b> <span style='font-style: italic'>three</span></p>"
+            "<ol><li>a</li><li>b</li></ol><ul><li>c</li></ul>")
+        self.assertEqual(blocks[1].runs, [["One ", 0], ["two", BOLD], [" ", 0], ["three", ITALIC]])
+        html = blocks_to_html(blocks)
+        self.assertIn("<h2>Head</h2>", html)
+        self.assertIn("<p>One <b>two</b> <i>three</i></p>", html)
+        self.assertIn("<ol><li>a</li><li>b</li></ol><ul><li>c</li></ul>", html)
+        self.assertNotIn("\n", html)            # no stray text between elements
+
+    def test_shortcut_names(self):
+        from sharadareader.docview import blocks_from_json, canonical_key
+        self.assertEqual(canonical_key("Ctrl+PgDn"), "Ctrl+PgDn")
+        self.assertEqual(canonical_key("ctrl+alt+shift+h"), "Ctrl+Alt+Shift+H")
+        self.assertEqual(canonical_key("Shift+Ctrl+="), "Ctrl+Shift+=")
+        self.assertEqual(canonical_key("Alt+Enter"), "Alt+Enter")
+        self.assertEqual(canonical_key("f3"), "F3")
+        blocks = blocks_from_json([
+            {"k": "H", "lv": 2, "p": [["Bold ", 1], ["head", 1]]},
+            {"k": "P", "p": [[" x  y\t", 0], ["z", 2]], "al": "c"},
+            {"k": "L", "fl": 8, "p": [["item", 0]]},
+            {"k": "T", "rows": [["a", "b"]]}, {"k": "B"}])
+        self.assertEqual((blocks[0].kind, blocks[0].level, blocks[0].runs), (HEADING, 2, None))
+        self.assertEqual((blocks[1].text, blocks[1].align), ("x  y\tz", "c"))
+        self.assertEqual(blocks[1].runs, [["x  y\t", 0], ["z", ITALIC]])
+        self.assertEqual(blocks[2].flags, 8)
+        self.assertEqual(blocks[3].rows, [["a", "b"]])
+        self.assertEqual(len(blocks), 4)          # a page break at the end is dropped
+
+
+class FootnoteTests(unittest.TestCase):
+    """Footnotes are found in Word, HTML, Markdown and PDF files and survive saving."""
+    WANT = {"1": "Dandaka forest, south of the Vindhyas.", "2": "As promised to Kaikeyi."}
+
+    def setUp(self):
+        import footnote_samples
+        self.fs = footnote_samples
+        self.cfg = Config(TMP / "notes.json")
+
+    def _texts(self, doc):
+        return [b.text for b in doc.ensure_page(0).blocks]
+
+    def test_word_footnotes_and_endnotes(self):
+        doc = importers.load_document(str(self.fs.make_docx(TMP / "fn.docx")), self.cfg)
+        self.assertEqual(self._texts(doc), ["Notes test", "Rama went to the forest.[1]",
+                                            "He lived there fourteen years.[2][i]"])
+        self.assertEqual(doc.footnotes, {**self.WANT, "i": "Valmiki Ramayana."})
+        self.assertEqual([n[2] for n in doc.all_notes()], ["1", "2", "i"])
+        for fmt in ("docx", "html", "md"):              # saved and opened again: the same notes
+            out = str(TMP / f"fn-out.{fmt}")
+            exporters.export([p.blocks for p in doc.pages], out, fmt, "T", self.cfg,
+                             notes=doc.footnotes)
+            back = importers.load_document(out, self.cfg)
+            self.assertEqual(back.footnotes, doc.footnotes, fmt)
+            self.assertEqual(self._texts(back)[-2:], self._texts(doc)[-2:], fmt)
+        md = (TMP / "fn-out.md").read_text("utf-8")
+        self.assertIn("forest.[^1]", md)
+        self.assertIn("[^i]: Valmiki Ramayana.", md)
+        out = str(TMP / "fn-out.txt")
+        exporters.export([p.blocks for p in doc.pages], out, "txt", "T", self.cfg,
+                         notes=doc.footnotes)
+        self.assertIn("[2] As promised to Kaikeyi.", Path(out).read_text("utf-8"))
+
+    def test_html_and_markdown_footnotes(self):
+        (TMP / "fn.html").write_text(self.fs.HTML, "utf-8")
+        doc = importers.load_document(str(TMP / "fn.html"), self.cfg)
+        self.assertEqual(doc.footnotes, self.WANT)
+        self.assertIn("See also chapter 2.", self._texts(doc)[1])     # an ordinary link stays
+        (TMP / "fn.md").write_text(self.fs.MARKDOWN, "utf-8")
+        doc = importers.load_document(str(TMP / "fn.md"), self.cfg)
+        self.assertEqual(doc.footnotes, {"1": self.WANT["1"],
+                                         "2": "As promised to Kaikeyi, the second queen."})
+        self.assertEqual(self._texts(doc)[-1], "He lived there fourteen years.[2]")
+
+    def test_pdf_footnotes(self):
+        doc = importers.load_document(str(self.fs.make_pdf(TMP / "fn.pdf")), self.cfg)
+        text = "\n".join(self._texts(doc))
+        self.assertIn("river.[1]", text)
+        self.assertIn("river.[2]", text)
+        self.assertNotIn("Dandaka", text)                # the notes are not in the body text
+        self.assertEqual(doc.pages[0].notes, {"1": self.WANT["1"],
+                                              "2": "As promised to Kaikeyi, the second queen."})
+        doc.close()
+
+    def test_no_false_footnotes(self):
+        """Small text at the foot of a page without raised references is not a footnote."""
+        import pymupdf
+        pdf = pymupdf.open()
+        page = pdf.new_page()
+        for i in range(10):
+            page.insert_text((72, 90 + 15 * i), f"Body line {i} with x2 and 3 apples.", fontsize=11)
+        page.insert_text((72, 720), "1 Printed in India.", fontsize=8)
+        pdf.save(str(TMP / "nofn.pdf"))
+        pdf.close()
+        doc = importers.load_document(str(TMP / "nofn.pdf"), self.cfg)
+        doc.ensure_page(0)
+        self.assertEqual(doc.pages[0].notes, {})
+        self.assertIn("1 Printed in India.", "\n".join(self._texts(doc)))
+        doc.close()
+
+
+class DocumentViewTests(unittest.TestCase):
+    def test_document_view_and_every_command(self):
+        """The document view (Edge WebView2) and every menu command in every state, in a
+        process of its own: tests/docview_check.py."""
+        from sharadareader.docview import DocView
+        if not DocView.available():
+            self.skipTest("Microsoft Edge WebView2 is not installed")
+        import subprocess
+        r = subprocess.run([sys.executable, "-u", str(Path(__file__).with_name("docview_check.py"))],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=900, stdin=subprocess.DEVNULL)
+        self.assertIn("ALL OK", r.stdout, r.stdout[-4000:] + r.stderr[-2000:])
+
+
+class GuiSmokeTest(unittest.TestCase):
+    def test_main_window(self):
+        import wx
+        from sharadareader.app import MainFrame
+        app = wx.App(False)
+        cfg = Config(TMP / "gui.json")
+        cfg["general"]["auto_ocr_empty_pages"] = False
+        cfg["general"]["page_chars"] = 300
+        cfg["speech"]["use_screen_reader"] = False     # keep NVDA quiet during the test
+        path = TMP / "gui.txt"
+        body = "\n\n".join(f"CHAPTER {i}\n\nThis is paragraph {i} about reading. " * 1 +
+                           "Some more words to fill the page here." for i in range(1, 9))
+        path.write_text(body, "utf-8")
+        frame = MainFrame(cfg)
+        try:
+            frame.open_path(str(path))
+            self.assertIsNotNone(frame.doc)
+            self.assertGreater(frame.doc.page_count, 1)
+            self.assertIn("CHAPTER 1", frame.view.value())
+            frame.next_element(HEADING)                  # moves to the next heading
+            self.assertIn("CHAPTER", frame.block_at_caret().text)
+            frame.go_to_page(1, announce=False)
+            self.assertEqual(frame.page_index, 1)
+            # page turns say the page number only
+            said = []
+            frame.speaker.announce = lambda msg, interrupt=True: said.append(msg)
+            frame.go_to_page(2)
+            frame.go_to_page(1)
+            frame.go_to_page(0)
+            frame.go_to_page(-1)
+            self.assertTrue(said[0].startswith("Page 3 of"), said)      # only the result
+            self.assertTrue(said[1].startswith("Page 2 of"), said)
+            self.assertTrue(said[3].endswith(", first page"), said)
+            # arrow keys across a page: the page number, then the line the caret is now on
+            said.clear()
+            frame.go_to_page(1, 0, read_line="first")
+            ctrl = frame.view.ctrl
+            first = ctrl.GetLineText(0).strip()
+            self.assertEqual(said[0][:6], "Page 2")
+            self.assertEqual(said[1], first or "blank", said)
+            said.clear()
+            frame.go_to_page(0, 10 ** 9, read_line="last")
+            last_y = ctrl.GetNumberOfLines() - 1
+            y = ctrl.PositionToXY(ctrl.GetInsertionPoint())[-1]
+            self.assertEqual(y, last_y)                       # caret on the last line
+            self.assertEqual(said[1], ctrl.GetLineText(last_y).strip() or "blank", said)
+            frame.config["view"]["announce_page_changes"] = False
+            said.clear()
+            frame.go_to_page(1, 0, read_line="first")
+            self.assertEqual(said, [first or "blank"])        # the line even without page names
+            frame.config["view"]["announce_page_changes"] = True
+            frame.go_to_page(1, announce=False)
+            # NVDA gets announcements through lib\nvdaControllerClient64.dll
+            if (Path("lib") / "nvdaControllerClient64.dll").exists():
+                self.assertIsNotNone(frame.speaker._nvda.dll)
+            # the arrow-key option lives in Preferences, not in the Navigate menu
+            self.assertNotIn("Arrow keys turn pages automatically", frame._items)
+            # progress windows: work runs in the background, Stop reaches it
+            from sharadareader import dialogs as dialogs_mod
+            self.assertEqual(dialogs_mod.run_with_progress(frame, "T", "Working",
+                                                          lambda p, c: 42), 42)
+            pw = dialogs_mod.ProgressWindow(frame, "T", "Working", lambda: stopped.append(1))
+            stopped = []
+            pw.update(5, 10, "half")
+            pw._on_stop()
+            pw._on_stop()                                       # once only
+            self.assertEqual(stopped, [1])
+            pw.Destroy()
+            # a running Tesseract is killed at once by Stop
+            from sharadareader.ocr.base import run_process, OcrCancelled as OC
+            import threading as _th
+            ev = _th.Event()
+            _th.Timer(0.5, ev.set).start()
+            t0 = __import__("time").monotonic()
+            with self.assertRaises(OC):
+                run_process(["powershell", "-NoProfile", "-Command", "Start-Sleep 20"], ev)
+            self.assertLess(__import__("time").monotonic() - t0, 8)
+            # toolbar and mouse wheel: scrolling on at the end of a page opens the next one
+            self.assertTrue(frame.toolbar.GetToolsCount() > 10)
+            here = frame.page_index
+
+            class Wheel:
+                def __init__(self, rot):
+                    self.rot = rot
+
+                def GetWheelRotation(self):
+                    return self.rot
+
+                def Skip(self):
+                    pass
+
+            frame._scroll_at_edge = lambda down: True       # as if the end of the page is shown
+            frame._on_wheel(Wheel(-120))
+            frame._on_wheel(Wheel(-120))
+            for _ in range(5):
+                wx.Yield()
+            self.assertEqual(frame.page_index, here + 1)
+            del frame._scroll_at_edge
+            frame.go_to_page(here, announce=False)
+            # the OCR commands have their own menu
+            mb = frame.GetMenuBar()
+            titles = [mb.GetMenuLabelText(i) for i in range(mb.GetMenuCount())]
+            self.assertIn("OCR", titles)
+            tools = mb.GetMenu(titles.index("Tools"))
+            self.assertFalse(any("OCR" in it.GetItemLabelText() for it in tools.GetMenuItems()))
+            # Enter like a word processor: lists continue, headings are followed by text
+            from sharadareader.document import Block as B
+            frame.view.render([B(LIST_ITEM, "one"), B(HEADING, "Title", 1)])
+            frame.view.set_caret(len(frame.view.value().split("\n")[0]))
+            self.assertEqual(frame.view.handle_enter(), "bullet")
+            self.assertEqual(frame.view.handle_enter(), "List ended")      # empty item
+            frame.view.set_caret(len(frame.view.value()))
+            self.assertEqual(frame.view.handle_enter(), "Normal text")
+            frame.view.ctrl.WriteText("body")
+            kinds = [b.kind for b in frame.view.to_blocks()[0]]
+            self.assertEqual(kinds, [LIST_ITEM, HEADING, PARAGRAPH])
+            frame.view.render(frame.doc.pages[frame.page_index].blocks)   # back to the page
+            # the next page is recognised in advance, without any message
+            from sharadareader.ocr import TesseractEngine
+            if TesseractEngine(cfg).exe():
+                frame.doc.modified = False
+                self.assertTrue(frame.close_document())
+                cfg["general"]["auto_ocr_empty_pages"] = False
+                frame.open_path(str(Path("samples") / "sample_indic.pdf"))
+                frame._ocr_next_page()
+                self.assertTrue(frame._ocr_quiet)
+                import time as _t
+                end = _t.time() + 120
+                while frame.ocr_thread is not None and _t.time() < end:
+                    wx.Yield()
+                    _t.sleep(0.05)
+                for _ in range(20):
+                    wx.Yield()
+                self.assertFalse(frame.doc.pages[1].needs_ocr)
+                self.assertTrue(frame.doc.pages[0].needs_ocr)         # current page untouched
+                frame.doc.modified = False
+                self.assertTrue(frame.close_document())
+                frame.open_path(str(path))
+            frame.find_state.text = "paragraph 7"
+            frame.find_next(False)
+            a, b = frame.view.selection()
+            self.assertEqual(frame.view.value()[a:b], "paragraph 7")
+            # arrow keys turn pages at the page edges (continuous reading option)
+            def key(code):
+                ev = wx.KeyEvent(wx.wxEVT_KEY_DOWN)
+                ev.SetKeyCode(code)
+                return ev
+            frame.go_to_page(0, announce=False)
+            here = frame.page_index
+            frame.view.set_caret(len(frame.view.value()))
+            self.assertTrue(frame._arrow_page_turn(key(wx.WXK_DOWN)))
+            self.assertEqual(frame.page_index, here + 1)
+            frame.view.set_caret(0)
+            self.assertTrue(frame._arrow_page_turn(key(wx.WXK_UP)))
+            self.assertEqual(frame.page_index, here)
+            cfg["general"]["arrow_page_turn"] = False
+            frame.view.set_caret(len(frame.view.value()))
+            self.assertFalse(frame._arrow_page_turn(key(wx.WXK_DOWN)))
+            cfg["general"]["arrow_page_turn"] = True
+            frame.view.set_caret(0)
+            frame._heading(2)                             # format line as heading 2
+            frame.sync_page()
+            self.assertEqual(frame.doc.pages[frame.page_index].blocks[0].level, 2)
+            # Ctrl+S writes an opened text file back into itself
+            self.assertEqual(frame.doc.save_format, "src-txt")
+            self.assertTrue(frame.save())
+            self.assertFalse(frame.doc.modified)
+            saved = path.read_text("utf-8")
+            self.assertIn("CHAPTER 1", saved)
+            self.assertNotIn("--- Page", saved)
+            out = TMP / "gui_out.docx"
+            self.assertTrue(frame._export(str(out), "docx", list(range(frame.doc.page_count))))
+            self.assertTrue(out.exists())
+            self.assertTrue(frame.close_document())
+            # every dialog can be built (without showing it)
+            from sharadareader import dialogs
+            ocr_dlg = dialogs.OcrConfigDialog(frame, cfg)
+            for langs in (["auto"], ["kan"], ["kan", "eng"], ["eng"], ["san", "hin", "eng"]):
+                ocr_dlg._l_show(langs)
+                self.assertEqual(ocr_dlg._chosen_langs(), langs)
+            ocr_dlg.Destroy()
+            dialogs.LanguagesDialog(frame, None, True).Destroy()
+            from PIL import Image
+            dialogs.TrainingLinesDialog(frame, [(Image.new("L", (300, 40), 255), "ಒಂದು")],
+                                        "Kannada", lambda i, t: None, lambda *a: None).Destroy()
+            for dlg in (dialogs.OcrConfigDialog(frame, cfg),
+                        dialogs.PreferencesDialog(frame, cfg, ["Voice A"]),
+                        dialogs.FindDialog(frame, dialogs.FindState(), True),
+                        dialogs.WebSearchDialog(frame, cfg),
+                        dialogs.FeedbackDialog(frame, cfg, str(TMP / "none.log")),
+                        dialogs.OcrPagesDialog(frame, 5, 0, "Tesseract"),
+                        dialogs.BrailleDialog(frame, cfg, 3),
+                        dialogs.ElementsDialog(frame, lambda k, w: [("x", (0, 0))]),
+                        dialogs.TextInfoDialog(frame, "Info", "text")):
+                dlg.Destroy()
+            self.assertIn("{query}", dialogs.SEARCH_ENGINES["Google"])
+            self.assertIn("q=odu+reader", dialogs.search_url(cfg, "odu reader"))
+        finally:
+            frame.Destroy()
+            for _ in range(5):              # let wx really delete the windows before exit
+                wx.Yield()
+            app.Destroy()
+
+
+if __name__ == "__main__":
+    unittest.main()

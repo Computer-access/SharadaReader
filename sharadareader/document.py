@@ -1,0 +1,295 @@
+"""Document model: a document is a list of pages, a page is a list of blocks."""
+from __future__ import annotations
+
+import re
+import threading
+from dataclasses import dataclass, field
+from typing import Callable, Optional
+
+RS, US, GS, FS = "\x1e", "\x1f", "\x1d", "\x1c"
+_CTRL = str.maketrans({RS: " ", US: " ", GS: " ", FS: " ", "\x00": " "})
+
+HEADING, PARAGRAPH, LIST_ITEM, TABLE, PAGE_BREAK = "H", "P", "L", "T", "B"
+KIND_NAMES = {HEADING: "Heading", PARAGRAPH: "Paragraph", LIST_ITEM: "List item",
+              TABLE: "Table"}
+
+BOLD, ITALIC, UNDERLINE = 1, 2, 4
+NUMBERED = 8            # list items: a numbered list (1. 2. 3.) instead of bullets
+RUN_FLAGS = BOLD | ITALIC | UNDERLINE
+
+
+def clean(text: str) -> str:
+    return (text or "").translate(_CTRL)
+
+
+@dataclass
+class Block:
+    kind: str = PARAGRAPH
+    text: str = ""
+    level: int = 0
+    align: str = "l"
+    flags: int = 0
+    rows: Optional[list[list[str]]] = None   # tables only
+    # Inline formatting (a few bold or italic words): [[text, flags], ...] whose texts joined
+    # are exactly `text`. None = the whole block has `flags`. Kept only while it matches the
+    # text; anything that changes the text without updating runs must call set_text().
+    runs: Optional[list[list]] = None
+
+    def set_text(self, text: str):
+        if text != self.text:
+            self.text = text
+            self.runs = None
+
+    def valid_runs(self) -> Optional[list[list]]:
+        """The runs when they still describe the text, else None."""
+        if not self.runs or self.kind == TABLE:
+            return None
+        if "".join(r[0] for r in self.runs) != self.text:
+            return None
+        return self.runs
+
+    def plain(self) -> str:
+        if self.kind == TABLE and self.rows:
+            return "\n".join("\t".join(r) for r in self.rows)
+        return self.text
+
+    def describe(self) -> str:
+        if self.kind == HEADING:
+            return f"Heading level {self.level}"
+        if self.kind == TABLE and self.rows:
+            cols = max((len(r) for r in self.rows), default=0)
+            return f"Table with {len(self.rows)} rows and {cols} columns"
+        return KIND_NAMES.get(self.kind, "Text")
+
+
+@dataclass
+class Page:
+    blocks: Optional[list[Block]] = None      # None = not loaded yet
+    source: str = "text"                      # text | ocr | empty | edited
+    needs_ocr: bool = False
+    has_image: bool = False
+    label: str = ""
+    garbled: bool = False                     # text layer in an old non-Unicode font
+    notes: dict = field(default_factory=dict)  # footnotes of this page (PDF): label -> text
+
+    def text(self) -> str:
+        return "\n".join(b.plain() for b in (self.blocks or []))
+
+
+@dataclass
+class Document:
+    path: str = ""
+    kind: str = "txt"
+    title: str = ""
+    pages: list[Page] = field(default_factory=list)
+    metadata: dict = field(default_factory=dict)
+    loader: Optional[Callable[[int], list[Block]]] = None
+    image_renderer: Optional[Callable[[int, int], object]] = None   # (page, dpi) -> PIL
+    closer: Optional[Callable[[], None]] = None
+    modified: bool = False
+    save_path: str = ""
+    save_format: str = ""
+    source: dict = field(default_factory=dict)  # text files: {"encoding", "newline"} of the file
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    # Footnotes and endnotes of the whole document (Word, HTML, Markdown): label -> text.
+    # In the text a reference is written "[label]", e.g. "[1]", "[*]", "[iv]".
+    footnotes: dict = field(default_factory=dict)
+
+    def notes_for(self, index: int) -> dict:
+        """Notes that a reference on page `index` can point to."""
+        page = self.pages[index] if 0 <= index < len(self.pages) else None
+        if page is not None and page.notes:
+            return {**self.footnotes, **page.notes}
+        return self.footnotes
+
+    def has_notes(self) -> bool:
+        return bool(self.footnotes) or any(p.notes for p in self.pages)
+
+    def all_notes(self) -> list[tuple[int, int, str, str]]:
+        """(page, offset of the reference in the page text, label, text) in reading order;
+        a note whose reference is not found is listed at the end (page -1)."""
+        out, seen = [], set()
+        for i, page in enumerate(self.pages):
+            known = self.notes_for(i)
+            if not known or page.blocks is None:
+                continue
+            from .editor import page_display_text
+            text = page_display_text(page.blocks)
+            for s, e, label in note_refs(text, known):
+                key = (i if label in page.notes else None, label)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append((i, s, label, known[label]))
+        for label, text in self.footnotes.items():
+            if (None, label) not in seen:
+                out.append((-1, 0, label, text))
+        return out
+
+    @property
+    def page_count(self) -> int:
+        return len(self.pages)
+
+    def ensure_page(self, index: int) -> Page:
+        page = self.pages[index]
+        if page.blocks is None:
+            with self.lock:
+                if page.blocks is None:
+                    page.blocks = self.loader(index) if self.loader else []
+                    if not page.blocks and page.has_image:
+                        page.needs_ocr = True
+                        page.source = "empty"
+        return page
+
+    def render_image(self, index: int, dpi: int = 300):
+        if not self.image_renderer:
+            return None
+        with self.lock:
+            return self.image_renderer(index, dpi)
+
+    def close(self):
+        if self.closer:
+            try:
+                self.closer()
+            except Exception:
+                pass
+            self.closer = None
+
+
+# ----------------------------------------------------------------------
+# serialization to / from the C block stream
+# ----------------------------------------------------------------------
+NOTE_REF = re.compile(r"\[([0-9]{1,3}|[ivxlc]{1,6}|[a-z]|[*†‡§¶#]{1,3})\]")
+
+
+def note_refs(text: str, known) -> list[tuple[int, int, str]]:
+    """Footnote references "[label]" in a text whose label is a known note."""
+    return [(m.start(), m.end(), m.group(1)) for m in NOTE_REF.finditer(text or "")
+            if m.group(1) in known]
+
+
+def roman(n: int) -> str:
+    out = ""
+    for v, s in ((1000, "m"), (900, "cm"), (500, "d"), (400, "cd"), (100, "c"), (90, "xc"),
+                 (50, "l"), (40, "xl"), (10, "x"), (9, "ix"), (5, "v"), (4, "iv"), (1, "i")):
+        while n >= v:
+            out += s
+            n -= v
+    return out
+
+
+def make_runs(pieces) -> tuple[str, Optional[list[list]], int]:
+    """(text, flags) pieces -> (text, runs, whole_flags). Whitespace is tidied like HTML does
+    it (runs of spaces become one space, no spaces around line breaks, none at the ends).
+    When all the text has the same formatting, runs is None and whole_flags is that
+    formatting (for Block.flags)."""
+    chars: list[tuple[str, int]] = []
+    for text, flags in pieces:
+        f = int(flags) & RUN_FLAGS
+        for ch in text:
+            if ch in "\t\r\f\v ":
+                ch = " "
+            if ch == " " and chars and chars[-1][0] in " \n":
+                continue                         # one space; none after a line break
+            if ch == "\n" and chars and chars[-1][0] == " ":
+                chars.pop()                      # no space before a line break
+            chars.append((ch, f))
+    while chars and chars[0][0] in " \n":
+        chars.pop(0)
+    while chars and chars[-1][0] in " \n":
+        chars.pop()
+    text = "".join(c for c, _ in chars)
+    runs: list[list] = []
+    for ch, f in chars:
+        if runs and runs[-1][1] == f:
+            runs[-1][0] += ch
+        else:
+            runs.append([ch, f])
+    kinds = {f for _, f in runs}
+    if len(kinds) <= 1:
+        return text, None, (kinds.pop() if kinds else 0)
+    return text, runs, 0
+
+
+def uniform_flags(runs: Optional[list[list]]) -> int:
+    """Flags every run shares (for exporters that know only whole-block formatting)."""
+    if not runs:
+        return 0
+    f = RUN_FLAGS
+    for text, rf in runs:
+        if text.strip():
+            f &= int(rf)
+    return f
+
+
+def serialize(blocks: list[Block]) -> str:
+    out = []
+    for b in blocks:
+        if b.kind == TABLE:
+            rows = b.rows or [[c] for c in b.text.split("\n")]
+            text = GS.join(FS.join(clean(c).replace("\n", " ") for c in r) for r in rows)
+        else:
+            text = clean(b.text)
+        out.append(US.join((b.kind, str(int(b.level)), b.align or "l", str(int(b.flags)), text)))
+    return RS.join(out)
+
+
+def serialize_pages(pages: list[list[Block]], page_breaks: bool = True) -> str:
+    blocks: list[Block] = []
+    for i, page in enumerate(pages):
+        if i and page_breaks:
+            blocks.append(Block(PAGE_BREAK))
+        blocks.extend(page)
+    return serialize(blocks)
+
+
+def parse(stream: str) -> list[Block]:
+    blocks = []
+    if not stream:
+        return blocks
+    for rec in stream.split(RS):
+        parts = rec.split(US, 4)
+        if len(parts) < 5:
+            if rec.strip():
+                blocks.append(Block(PARAGRAPH, rec))
+            continue
+        kind, level, align, flags, text = parts
+        try:
+            level_i, flags_i = int(level or 0), int(flags or 0)
+        except ValueError:
+            level_i, flags_i = 0, 0
+        b = Block(kind or PARAGRAPH, text, level_i, align or "l", flags_i)
+        if b.kind == TABLE:
+            b.rows = [r.split(FS) for r in text.split(GS)]
+            b.text = ""
+        blocks.append(b)
+    return blocks
+
+
+def split_pages(blocks: list[Block]) -> list[list[Block]]:
+    pages: list[list[Block]] = [[]]
+    for b in blocks:
+        if b.kind == PAGE_BREAK:
+            pages.append([])
+        else:
+            pages[-1].append(b)
+    if len(pages) > 1 and not pages[-1]:
+        pages.pop()
+    return pages
+
+
+def paginate(blocks: list[Block], max_chars: int = 4000) -> list[list[Block]]:
+    """Split explicit page breaks first, then long runs into virtual pages."""
+    result: list[list[Block]] = []
+    for page in split_pages(blocks):
+        cur: list[Block] = []
+        size = 0
+        for b in page:
+            n = len(b.plain())
+            if cur and max_chars > 0 and size + n > max_chars and b.kind != LIST_ITEM:
+                result.append(cur)
+                cur, size = [], 0
+            cur.append(b)
+            size += n
+        result.append(cur)
+    return result or [[]]

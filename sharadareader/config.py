@@ -1,0 +1,306 @@
+"""Settings (JSON in %APPDATA%\\SharadaReader), paths and logging."""
+
+from __future__ import annotations
+
+import copy
+import json
+import logging
+import logging.handlers
+import os
+import sys
+from pathlib import Path
+
+APP_NAME = "Sharada Reader"           # shown to the user
+APP_ID = "SharadaReader"              # folders, files, registry
+APP_VERSION = "3.0.0"
+APP_TAGLINE = "Accessible document reader"
+# settings folders of the earlier names: Pathaka (1.1-1.2) and Odu Reader (1.0)
+OLD_APP_FOLDERS = ("Pathaka", "OduReader")
+OLD_APP_FOLDER = OLD_APP_FOLDERS[-1]
+
+
+def app_dir() -> Path:
+    base = os.environ.get("SHARADA_HOME") or os.environ.get("APPDATA") or str(Path.home())
+    d = Path(base) / APP_ID
+    if not d.exists():
+        for name in OLD_APP_FOLDERS:                  # keep settings and bookmarks
+            old = Path(base) / name
+            if (old / "config.json").is_file():
+                try:
+                    import shutil
+                    shutil.copytree(old, d, ignore=shutil.ignore_patterns("logs"))
+                except OSError:
+                    pass
+                break
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def log_dir() -> Path:
+    d = app_dir() / "logs"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+FROZEN = bool(getattr(sys, "frozen", False))      # installed build (PyInstaller)
+# folder that holds docs\, data\ and lib\: the project folder, or the folder of SharadaReader.exe
+PROGRAM_DIR = Path(sys.executable).resolve().parent if FROZEN \
+    else Path(__file__).resolve().parent.parent
+
+
+def program_data_dir() -> Path:
+    """<program>\\data: liblouis, and the OCR engine and languages shared by all users."""
+    return PROGRAM_DIR / "data"
+
+
+def local_data_dir() -> Path:
+    """%LOCALAPPDATA%\\SharadaReader\\data: for downloads when the program folder is read-only
+    (for example C:\\Program Files without write permission)."""
+    base = os.environ.get("SHARADA_LOCAL_DATA") or os.environ.get("LOCALAPPDATA") or str(app_dir())
+    return Path(base) / APP_ID / "data"
+
+
+def _writable(d: Path) -> bool:
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        test = d / ".write-test"
+        test.write_text("ok")
+        test.unlink()
+        return True
+    except OSError:
+        return False
+
+
+_data_dir: Path | None = None
+
+
+def portable_dir() -> Path:
+    """Where the OCR engine and languages are downloaded: the program's data folder when it
+    can be written to (so every user and every way of starting Sharada Reader shares them),
+    otherwise the user's local data folder."""
+    global _data_dir
+    if _data_dir is None:
+        prog = program_data_dir()
+        _data_dir = prog if _writable(prog) else local_data_dir()
+    return _data_dir
+
+
+def data_dirs() -> list[Path]:
+    """All folders that may hold OCR data: the download folder first."""
+    out = [portable_dir()]
+    base = os.environ.get("SHARADA_LOCAL_DATA") or os.environ.get("LOCALAPPDATA") or ""
+    old = [Path(base) / name / "data" for name in OLD_APP_FOLDERS] if base else []
+    for d in (program_data_dir(), local_data_dir(), *old):     # also data of the old names
+        if d not in out:
+            out.append(d)
+    return out
+
+
+def tessdata_dir() -> Path:
+    env = os.environ.get("SHARADA_TESSDATA")
+    d = Path(env) if env else portable_dir() / "tessdata"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+LOG_FILE_NAME = "sharadareader.log"
+
+CONFIG_VERSION = 3
+
+DEFAULTS: dict = {
+    "version": CONFIG_VERSION,
+    "general": {
+        "recent_files": [],
+        "recent_max": 9,
+        "restore_position": True,
+        "positions": {},            # path -> [page, caret]
+        "bookmarks": {},            # path -> [[page, caret, name], ...]
+        "page_chars": 4000,         # virtual page size for Word/RTF/TXT files
+        "detect_pdf_tables": True,
+        "auto_ocr_empty_pages": True,
+        "arrow_page_turn": True,    # Down on the last line / Up on the first line turns the page
+        "clean_ocr_text": True,
+        "language": "en",
+        "ui_language": "en",        # interface: en | kn (Kannada) | hi (Hindi); needs a restart
+        "document_view": True,      # Word, RTF, HTML, Markdown: the document view (like Word)
+        "keep_line_breaks": True,   # show the lines of a document as they are in the file
+        "file_types": [],           # file groups Sharada Reader opens; [] = all (see importers.FILE_GROUPS)
+    },
+    "view": {
+        "font_face": "Nirmala UI",     # Latin + all Indian scripts
+        "font_size": 14,
+        "theme": "system",
+        "word_wrap": True,
+        "show_status_bar": True,
+        "show_toolbar": True,
+        "wheel_turns_pages": True,  # the mouse wheel goes on to the next / previous page
+        "announce_page_changes": True,
+    },
+    "speech": {
+        "self_voicing": False,      # speak announcements with SAPI
+        "use_screen_reader": True,  # NVDA controller client / JAWS API when present
+        "voice": "",
+        "rate": 0,
+        "volume": 100,
+        "highlight_reading": True,
+    },
+    "ocr": {
+        "engine": "tesseract",      # tesseract | google | chrome
+        "languages": ["auto"],      # "auto" = detect the script of every page
+        "use_script_models": True,  # pair Indian languages with their script model
+        "devanagari_language": "auto",  # when auto finds Devanagari: auto/hin/san/mar/nep
+        "remove_page_numbers": True,    # leave page numbers out of recognised text
+        "remove_page_headers": True,    # leave running headers / footers out
+        "use_trained_models": True,     # use <lang>_trained models taught by the user
+        "ocr_next_page": True,          # recognise the next page in advance while reading
+        "priority": "auto",             # OCR / training programs: auto | low | below_normal | normal
+        "threads": 0,                   # processor cores for OCR / training, 0 = recommended
+        "tesseract_path": "",
+        "tessdata_quality": "best", # fast | best  (best is far better for Indic scans)
+        "psm": 3,
+        "dpi": 300,
+        "contrast": True,
+        "binarize": False,
+        "denoise": True,            # 3x3 median: big gain on noisy Indic scans
+        "auto_invert": True,
+        "sharpen": False,
+        "deskew": True,
+        "google_api_key": "",       # stored protected (DPAPI)
+        "gemini_api_key": "",       # stored protected (DPAPI)
+        "gemini_model": "",         # empty = automatic (newest Flash model of the key)
+        "sarvam_api_key": "",       # stored protected (DPAPI)
+        "accuracy": "recommended",  # recommended (best) | fast | custom (the settings below)
+        "ocr_on_scroll": True,      # recognise a page reached with the mouse wheel
+        "google_language_hints": "",   # empty = taken from the OCR languages
+        "google_feature": "DOCUMENT_TEXT_DETECTION",
+        "chrome_path": "",
+        "chrome_timeout": 60,
+    },
+    "web_search": {
+        "engine": "Google",
+        "custom_template": "",
+    },
+    "export": {
+        "include_page_breaks": True,
+        "docx_font": "Calibri",
+        "docx_font_size": 11,
+        "complex_script_font": "Nirmala UI",
+        "html_lang": "auto",        # auto = from the dominant script (kn, hi, ta...)
+        "text_line_width": 0,
+        "text_encoding": "utf-8",
+        "last_format": "docx",
+    },
+    "images": {
+        "auto_ocr": True,           # recognise the text as soon as an image is opened
+        "engine": "default",        # default (the OCR engine) | tesseract | chrome | google
+        "kind": "auto",             # auto | document (scans, pages) | photo (photos, screenshots)
+        "enlarge": True,            # enlarge small images (screenshots) before OCR
+        "exif_rotate": True,        # turn photos the way the camera recorded
+        "detect_rotation": True,    # turn sideways / upside-down images (Tesseract OSD)
+    },
+    "braille": {
+        "output": "brf",            # brf (Braille ASCII) | unicode (Unicode braille text)
+        "mode": "auto",             # auto = a table for every script | single = one table
+        "single_table": "en-ueb-g2.ctb",
+        "tables": {},               # script -> table file; empty = braille.SCRIPTS default
+        "width": 40,                # cells per line
+        "height": 25,               # lines per page (0 = no braille pages)
+        "page_numbers": "bottom",   # braille page number: bottom | top | none
+        "first_page": 1,
+        "print_pages": "both",      # both | line | top | none
+        "headings": "bana",         # bana | centred | source
+        "para_cell": 3,             # paragraphs start in cell 3
+        "runover_cell": 1,
+        "blank_paragraphs": False,
+        "line_breaks": True,        # keep verse lines (cell 1, runover cell 3)
+        "tables_layout": "columns", # columns | linear
+        "emphasis": False,          # bold / italic / underline indicators
+        "lower_case": False,        # BRF letters: upper case (usual) or lower case
+        "formfeed": True,           # form feed after every braille page
+    },
+    "feedback": {
+        "email": "",
+    },
+}
+
+
+def _merge(base: dict, extra: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (extra or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+class Config:
+    def __init__(self, path: Path | None = None):
+        self.path = Path(path) if path else (app_dir() / "config.json")
+        self.data = copy.deepcopy(DEFAULTS)
+        self.load()
+
+    def load(self):
+        try:
+            if self.path.exists():
+                stored = json.loads(self.path.read_text("utf-8"))
+                self.data = _merge(DEFAULTS, stored)
+                if int(stored.get("version", 1)) < CONFIG_VERSION:
+                    self._migrate(int(stored.get("version", 1)))
+        except Exception:
+            logging.getLogger(__name__).exception("config load failed; using defaults")
+            self.data = copy.deepcopy(DEFAULTS)
+
+    def _migrate(self, old: int):
+        """Move settings written by older versions to the Indian-language defaults."""
+        if old < 2:
+            o, v, e = self.data["ocr"], self.data["view"], self.data["export"]
+            if o.get("languages") in (["eng"], []):
+                o["languages"] = ["auto"]
+            o["tessdata_quality"] = "best"
+            o["denoise"] = True
+            if o.get("google_language_hints") == "en":
+                o["google_language_hints"] = ""
+            if v.get("font_face") == "Segoe UI":
+                v["font_face"] = "Nirmala UI"
+            if e.get("html_lang") == "en":
+                e["html_lang"] = "auto"
+        if old < 3:
+            # Chrome / Windows OCR cannot read Indian scripts; Tesseract is now bundled
+            if self.data["ocr"].get("engine") == "chrome":
+                self.data["ocr"]["engine"] = "tesseract"
+        self.data["version"] = CONFIG_VERSION
+
+    def save(self):
+        try:
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self.data, indent=2, ensure_ascii=False), "utf-8")
+            os.replace(tmp, self.path)
+        except Exception:
+            logging.getLogger(__name__).exception("config save failed")
+
+    def __getitem__(self, section: str) -> dict:
+        return self.data.setdefault(section, copy.deepcopy(DEFAULTS.get(section, {})))
+
+    def add_recent(self, path: str):
+        g = self["general"]
+        rec = [p for p in g["recent_files"] if os.path.normcase(p) != os.path.normcase(path)]
+        rec.insert(0, path)
+        g["recent_files"] = rec[: int(g.get("recent_max", 9))]
+
+
+def setup_logging(level=logging.INFO) -> Path:
+    path = log_dir() / LOG_FILE_NAME
+    root = logging.getLogger()
+    if any(isinstance(h, logging.handlers.RotatingFileHandler) for h in root.handlers):
+        return path
+    root.setLevel(level)
+    fh = logging.handlers.RotatingFileHandler(path, maxBytes=1_000_000, backupCount=3,
+                                              encoding="utf-8")
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s"))
+    root.addHandler(fh)
+    if sys.stderr and not getattr(sys, "frozen", False):
+        sh = logging.StreamHandler()
+        sh.setLevel(logging.WARNING)
+        root.addHandler(sh)
+    return path

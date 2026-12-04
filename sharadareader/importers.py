@@ -1,0 +1,1037 @@
+"""Open PDF, Word, RTF, text, Markdown, HTML and image files as Documents."""
+from __future__ import annotations
+
+import html
+import html.parser
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Callable, Optional
+
+from . import native
+from .ocr.indic import looks_garbled
+from .document import (BOLD, FS, GS, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK,
+                       PARAGRAPH, TABLE, UNDERLINE, US, RS, Block, Document, Page, clean,
+                       make_runs, paginate, parse, roman)
+
+log = logging.getLogger(__name__)
+
+PDF_EXT = {".pdf"}
+WORD_EXT = {".docx", ".docm", ".dotx"}
+RTF_EXT = {".rtf"}
+TEXT_EXT = {".txt", ".text", ".log", ".csv", ".ini", ".md", ".markdown"}
+HTML_EXT = {".html", ".htm", ".xhtml"}
+# every common image type Pillow can read (photos, scans, screenshots, icons, JPEG 2000...)
+IMAGE_EXT = {".png", ".apng", ".jpg", ".jpeg", ".jpe", ".jfif", ".tif", ".tiff", ".bmp", ".dib",
+             ".gif", ".webp", ".avif", ".avifs", ".jp2", ".j2k", ".j2c", ".jpc", ".jpf", ".jpx",
+             ".pcx", ".dcx", ".tga", ".psd", ".ico", ".cur", ".icns", ".pbm", ".pgm", ".ppm",
+             ".pnm", ".qoi", ".sgi", ".rgb", ".rgba", ".bw", ".ras", ".xbm", ".xpm", ".msp",
+             ".dds", ".emf", ".wmf"}
+ALL_EXT = PDF_EXT | WORD_EXT | RTF_EXT | TEXT_EXT | HTML_EXT | IMAGE_EXT
+
+# File groups shown in Preferences, File types. The user chooses which of them Sharada Reader
+# opens (config general.file_types; an empty list means all).
+FILE_GROUPS = [
+    ("pdf", "PDF documents", PDF_EXT),
+    ("word", "Word documents", WORD_EXT),
+    ("rtf", "Rich text (RTF)", RTF_EXT),
+    ("text", "Text files", {".txt", ".text", ".log", ".csv", ".ini"}),
+    ("markdown", "Markdown", {".md", ".markdown"}),
+    ("html", "Web pages (HTML)", HTML_EXT),
+    ("image", "Images (opened with OCR)", IMAGE_EXT),
+]
+_WILD = {"pdf": "PDF documents (*.pdf)", "word": "Word documents (*.docx)",
+         "rtf": "Rich text (*.rtf)", "text": "Text files (*.txt)", "markdown": "Markdown (*.md)",
+         "html": "Web pages (*.html)", "image": "Images for OCR"}
+
+
+def enabled_groups(config=None) -> list[str]:
+    keys = [k for k, _, _ in FILE_GROUPS]
+    chosen = list(config["general"].get("file_types") or []) if config is not None else []
+    chosen = [k for k in keys if k in chosen]
+    return chosen or keys
+
+
+def group_of(path: str) -> Optional[str]:
+    ext = os.path.splitext(path)[1].lower()
+    for key, _, exts in FILE_GROUPS:
+        if ext in exts:
+            return key
+    return None
+
+
+def group_label(key: str) -> str:
+    return next((label for k, label, _ in FILE_GROUPS if k == key), key)
+
+
+def allowed_extensions(config=None) -> set[str]:
+    on = set(enabled_groups(config))
+    return set().union(*(exts for k, _, exts in FILE_GROUPS if k in on))
+
+
+def open_wildcard(config=None) -> str:
+    on = enabled_groups(config)
+    parts = ["All supported documents|" + ";".join("*" + e for e in sorted(allowed_extensions(config)))]
+    for key, _, exts in FILE_GROUPS:
+        if key in on and len(on) > 1:
+            parts.append(_WILD[key] + "|" + ";".join("*" + e for e in sorted(exts)))
+    return "|".join(parts)
+
+
+OPEN_WILDCARD = open_wildcard()
+
+class DocumentError(Exception):
+    pass
+
+
+class OpenCancelled(Exception):
+    pass
+
+
+def _pymupdf():
+    import pymupdf
+    return pymupdf
+
+
+def load_document(path: str, config, password_cb: Optional[Callable[[], Optional[str]]] = None
+                  ) -> Document:
+    p = Path(path)
+    if not p.exists():
+        raise DocumentError(f"File not found: {path}")
+    ext = p.suffix.lower()
+    native.keep_lines = bool(config["general"].get("keep_line_breaks", True))
+    page_chars = int(config["general"].get("page_chars", 4000))
+    try:
+        if ext in PDF_EXT:
+            doc = _load_pdf(p, config, password_cb)
+        elif ext in WORD_EXT:
+            blocks, title, notes = _docx_blocks(p)
+            doc = _from_blocks(p, "docx", blocks, title, page_chars)
+            doc.footnotes = notes
+        elif ext in RTF_EXT:
+            blocks = parse(native.lib().import_rtf(p.read_bytes()))
+            doc = _from_blocks(p, "rtf", blocks, "", page_chars)
+        elif ext in HTML_EXT:
+            text = native.lib().decode_text(p.read_bytes())
+            parser = _HTMLBlocks()
+            parser.feed(text)
+            parser.close()
+            parser._flush()
+            doc = _from_blocks(p, "html", parser.blocks, html.unescape(parser.title.strip()),
+                               page_chars)
+            doc.footnotes = parser.notes()
+        elif ext in IMAGE_EXT:
+            doc = _load_image(p, config)
+        else:
+            data = p.read_bytes()
+            lib = native.lib()
+            text = lib.decode_text(data)
+            notes: dict = {}
+            blocks = (markdown_to_blocks(text, notes) if ext in (".md", ".markdown")
+                      else text_to_blocks(text))
+            doc = _from_blocks(p, "md" if ext in (".md", ".markdown") else "txt", blocks, "",
+                               page_chars)
+            doc.footnotes = notes
+            doc.source = {"encoding": lib.detect_encoding(data),
+                          "newline": "\r\n" if "\r\n" in text or "\n" not in text else "\n"}
+    except (DocumentError, OpenCancelled):
+        raise
+    except Exception as exc:
+        log.exception("failed to open %s", path)
+        raise DocumentError(f"Could not open {p.name}: {exc}") from exc
+    doc.path = str(p)
+    if not doc.title:
+        doc.title = p.stem
+    log.info("opened %s (%s, %d pages)", path, doc.kind, doc.page_count)
+    return doc
+
+
+def _from_blocks(p: Path, kind: str, blocks: list[Block], title: str, page_chars: int) -> Document:
+    pages = [Page(blocks=b, source="text") for b in paginate(blocks, page_chars)]
+    return Document(path=str(p), kind=kind, title=title or p.stem, pages=pages)
+
+
+def text_to_blocks(text: str) -> list[Block]:
+    return parse(native.lib().analyze_text(text))
+
+
+# ----------------------------------------------------------------------
+# PDF
+# ----------------------------------------------------------------------
+def _load_pdf(p: Path, config, password_cb) -> Document:
+    pymupdf = _pymupdf()
+    pdf = pymupdf.open(str(p))
+    if pdf.needs_pass:
+        while True:
+            pw = password_cb() if password_cb else None
+            if pw is None:
+                pdf.close()
+                raise OpenCancelled()
+            if pdf.authenticate(pw):
+                break
+    detect_tables = bool(config["general"].get("detect_pdf_tables", True))
+    pages = []
+    for i in range(pdf.page_count):
+        label = ""
+        try:
+            label = pdf[i].get_label() or ""
+        except Exception:
+            pass
+        pages.append(Page(blocks=None, has_image=True, label=label))
+
+    def loader(index: int) -> list[Block]:
+        fonts: set[str] = set()
+        notes: dict = {}
+        blocks = pdf_page_blocks(pdf, index, detect_tables, fonts, notes)
+        pages[index].notes = notes
+        text = " ".join(b.plain() for b in blocks)
+        if blocks and looks_garbled(text, fonts):
+            log.info("page %d: unreadable text layer (fonts %s) - needs OCR", index + 1,
+                     ", ".join(sorted(fonts))[:200])
+            pages[index].garbled = True
+            return []                     # treated like a scanned page -> OCR
+        if blocks and _scan_with_little_text(pdf[index], text):
+            log.info("page %d: scanned page with only %r as text - needs OCR", index + 1,
+                     text[:40])
+            return []                     # a page number or watermark on a scan
+        return blocks
+
+    def renderer(index: int, dpi: int):
+        from PIL import Image
+        page = pdf[index]
+        longest = max(page.rect.width, page.rect.height) / 72.0       # inches
+        if longest * dpi > 7000:              # posters, maps: keep the image below ~150 MB
+            dpi = max(72, int(7000 / longest))
+        pix = page.get_pixmap(dpi=dpi, alpha=False)
+        return Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+
+    meta = {k: v for k, v in (pdf.metadata or {}).items() if v}
+    meta["pages"] = pdf.page_count
+    meta["encrypted"] = bool(pdf.is_encrypted)
+    return Document(path=str(p), kind="pdf", title=meta.get("title", "") or p.stem, pages=pages,
+                    metadata=meta, loader=loader, image_renderer=renderer, closer=pdf.close)
+
+
+def _scan_with_little_text(page, text: str) -> bool:
+    """A scanned page (an image covering most of it) whose text layer has only a few
+    characters, such as a page number or a watermark: its real text is in the image."""
+    if len("".join(text.split())) >= 40:
+        return False
+    try:
+        area = abs(page.rect)
+        covered = max((abs(page.rect & fitz_rect(info["bbox"])) for info in page.get_image_info()),
+                      default=0)
+        return area > 0 and covered / area >= 0.5
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def fitz_rect(bbox):
+    return _pymupdf().Rect(bbox)
+
+
+def _is_bold(span) -> bool:
+    font = (span.get("font") or "").lower()
+    return bool(span.get("flags", 0) & 16) or any(k in font for k in ("bold", "black", "heavy",
+                                                                     "semibold"))
+
+
+def _is_italic(span) -> bool:
+    font = (span.get("font") or "").lower()
+    return bool(span.get("flags", 0) & 2) or "italic" in font or "oblique" in font
+
+
+_NOTE_LABEL = re.compile(r"[0-9]{1,3}|[*\u2020\u2021\u00a7\u00b6]{1,3}")
+
+
+def _label_of(text: str) -> str:
+    s = text.strip().strip("[]().")
+    return s if _NOTE_LABEL.fullmatch(s) else ""
+
+
+def _pdf_footnotes(recs, body: float, page_h: float):
+    """Footnotes of a PDF page: references are small raised (superscript) numbers or symbols;
+    the notes are small lines at the bottom of the page that start with such a label. Only
+    notes whose label is referenced on the page are taken, so ordinary small text is never
+    mistaken for a footnote. Returns ({rec: {span: label}}, {label: text}, note rec indexes)."""
+    refs: dict[int, dict[int, str]] = {}
+    for ri, (bid, line, spans, size) in enumerate(recs):
+        for si, s in enumerate(spans):
+            lab = _label_of(s["text"])
+            if not lab:
+                continue
+            raised = bool(s.get("flags", 0) & 1) or (
+                s.get("size", body) < 0.8 * body and
+                s.get("origin", (0, 0))[1] < line["bbox"][3] - 0.25 * (line["bbox"][3] - line["bbox"][1]))
+            if raised and (si > 0 or len(spans) == 1 or ri + 1 < len(recs)):
+                refs.setdefault(ri, {})[si] = lab
+    if not refs:
+        return {}, {}, set()
+    cand = [ri for ri, (bid, line, spans, size) in enumerate(recs)
+            if size <= 0.92 * body and line["bbox"][1] > 0.5 * page_h]
+    cand.sort(key=lambda ri: recs[ri][1]["bbox"][1])
+    body_labels = {lab for ri, m in refs.items() for si, lab in m.items()
+                   if ri not in cand or si > 0}
+    notes: dict[str, list[str]] = {}
+    note_recs: set[int] = set()
+    current = None
+    for ri in cand:
+        bid, line, spans, size = recs[ri]
+        text = "".join(s["text"] for s in spans).strip()
+        first = _label_of(spans[0]["text"]) if spans else ""
+        m = re.match(r"^([0-9]{1,3}|[*\u2020\u2021\u00a7\u00b6]{1,3})[.)]?\s+(.*)$", text)
+        label, rest = "", ""
+        if first and first in body_labels:
+            label, rest = first, "".join(s["text"] for s in spans[1:]).strip()
+        elif m and m.group(1) in body_labels:
+            label, rest = m.group(1), m.group(2)
+        if label and label not in notes:
+            current = label
+            notes[label] = [rest]
+            note_recs.add(ri)
+        elif current is not None and not re.fullmatch(r"\d{1,4}", text):
+            notes[current].append(text)
+            note_recs.add(ri)
+        elif re.fullmatch(r"\d{1,4}", text) and current is not None:
+            continue                                         # the page number below the notes
+    out = {lab: re.sub(r"\s+", " ", " ".join(parts)).strip() for lab, parts in notes.items()}
+    out = {k: v for k, v in out.items() if v}
+    refs = {ri: m for ri, m in refs.items() if ri not in note_recs}
+    refs = {ri: {si: lab for si, lab in m.items() if lab in out} for ri, m in refs.items()}
+    return refs, out, note_recs
+
+
+def pdf_page_blocks(pdf, index: int, detect_tables: bool = True,
+                    fonts_out: Optional[set] = None,
+                    notes_out: Optional[dict] = None) -> list[Block]:
+    pymupdf = _pymupdf()
+    page = pdf[index]
+    tables = []
+    if detect_tables and hasattr(page, "find_tables"):
+        try:
+            for t in page.find_tables().tables:
+                rows = [[(c or "").replace("\n", " ").strip() for c in r] for r in t.extract()]
+                rows = [r for r in rows if any(r)]
+                if len(rows) >= 2 and max(len(r) for r in rows) >= 2:
+                    tables.append([pymupdf.Rect(t.bbox), rows, False])
+        except Exception:
+            log.debug("table detection failed on page %d", index + 1, exc_info=True)
+
+    flags = getattr(pymupdf, "TEXTFLAGS_TEXT", 0)
+    data = page.get_text("dict", flags=flags, sort=False)
+    entries = []
+
+    def table_entry(t):
+        rect, rows, _ = t
+        t[2] = True
+        text = GS.join(FS.join(clean(c) for c in r) for r in rows)
+        return US.join(("-1", "0", "64", f"{rect.x0:.1f}", f"{rect.y0:.1f}",
+                        f"{rect.x1:.1f}", f"{rect.y1:.1f}", text))
+
+    recs = []
+    for bid, block in enumerate(data.get("blocks", [])):
+        if block.get("type", 0) != 0:
+            continue
+        for line in block.get("lines", []):
+            spans = [s for s in line.get("spans", []) if s.get("text")]
+            if fonts_out is not None:
+                fonts_out.update(s.get("font", "") for s in spans)
+            if not "".join(s["text"] for s in spans).strip():
+                continue
+            weight = sum(len(s["text"].strip()) for s in spans) or 1
+            size = sum(s.get("size", 0) * len(s["text"].strip()) for s in spans) / weight
+            recs.append((bid, line, spans, size))
+    refs, notes, note_recs = {}, {}, set()
+    if notes_out is not None and recs:
+        sizes = sorted(size for _, _, spans, size in recs
+                       for _ in range(max(1, len("".join(s["text"] for s in spans).strip()))))
+        body = sizes[len(sizes) // 2]
+        try:
+            refs, notes, note_recs = _pdf_footnotes(recs, body, page.rect.height)
+        except Exception:  # noqa: BLE001 - footnotes are extra information
+            log.debug("footnote detection failed on page %d", index + 1, exc_info=True)
+        notes_out.update(notes)
+    for ri, (bid, line, spans, size) in enumerate(recs):
+        if ri in note_recs:
+            continue
+        if ri in refs:
+            spans = [dict(s, text=f"[{refs[ri][si]}]") if si in refs[ri] else s
+                     for si, s in enumerate(spans)]
+        text = "".join(s["text"] for s in spans)
+        x0, y0, x1, y1 = line["bbox"]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        owner = next((t for t in tables if t[0].contains(pymupdf.Point(cx, cy))), None)
+        if owner is not None:
+            if not owner[2]:
+                entries.append(table_entry(owner))
+            continue
+        vis = [s for s in spans if s["text"].strip()]
+        fl = 0
+        if vis and all(_is_bold(s) for s in vis):
+            fl |= 1
+        if vis and all(_is_italic(s) for s in vis):
+            fl |= 2
+        entries.append(US.join((str(bid), f"{size:.2f}", str(fl), f"{x0:.1f}", f"{y0:.1f}",
+                                f"{x1:.1f}", f"{y1:.1f}", clean(text.strip()))))
+    for t in tables:
+        if not t[2]:
+            entries.append(table_entry(t))
+    if not entries:
+        return []
+    return parse(native.lib().structure_lines(RS.join(entries)))
+
+
+# ----------------------------------------------------------------------
+# Word (.docx)
+# ----------------------------------------------------------------------
+_ALIGN = {1: "c", 2: "r", 3: "j", 4: "j", 5: "c", 7: "j", 8: "j", 9: "j"}
+
+
+W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def _docx_note_texts(d) -> dict[tuple[str, str], str]:
+    """Footnote and endnote texts of a Word file: (kind, id) -> text."""
+    from lxml import etree
+    out = {}
+    for rel in d.part.rels.values():
+        kind = rel.reltype.rsplit("/", 1)[-1]
+        if kind not in ("footnotes", "endnotes") or rel.is_external:
+            continue
+        try:
+            root = etree.fromstring(rel.target_part.blob)
+        except Exception:  # noqa: BLE001 - a damaged notes part: no notes
+            log.debug("could not read %s", kind, exc_info=True)
+            continue
+        tag = kind[:-1]                                  # footnote / endnote
+        for note in root.findall(f"{{{W_NS}}}{tag}"):
+            if note.get(f"{{{W_NS}}}type") in ("separator", "continuationSeparator",
+                                                "continuationNotice"):
+                continue
+            paras = []
+            for par in note.iter(f"{{{W_NS}}}p"):
+                s = "".join(t.text or "" for t in par.iter(f"{{{W_NS}}}t"))
+                if s.strip():
+                    paras.append(s.strip())
+            out[(tag, note.get(f"{{{W_NS}}}id"))] = "\n".join(paras)
+    return out
+
+
+def _docx_pieces(para, labels: dict, note_texts: dict, notes_out: dict) -> list[list]:
+    """Pieces [text, flags] of a paragraph in order, with "[label]" where a footnote or
+    endnote is referenced (footnotes are numbered 1, 2, 3; endnotes i, ii, iii)."""
+    pieces = []
+    try:
+        items = list(para.iter_inner_content())
+    except AttributeError:
+        items = list(para.runs)
+    for it in items:
+        for r in (getattr(it, "runs", None) or [it]):
+            f = _run_flags(r)
+            for el in r._r:
+                tag = el.tag.rsplit("}", 1)[-1]
+                if tag == "t":
+                    pieces.append([el.text or "", f])
+                elif tag == "tab":
+                    pieces.append(["\t", f])
+                elif tag in ("br", "cr"):
+                    pieces.append(["\n", f])
+                elif tag in ("footnoteReference", "endnoteReference"):
+                    kind = tag[:-9]
+                    key = (kind, el.get(f"{{{W_NS}}}id"))
+                    if key not in labels:
+                        n = sum(1 for k in labels if k[0] == kind) + 1
+                        labels[key] = str(n) if kind == "footnote" else roman(n)
+                    label = labels[key]
+                    if key in note_texts:
+                        notes_out[label] = note_texts[key]
+                    pieces.append([f"[{label}]", 0])
+    return pieces
+
+
+def _strip_pieces(pieces) -> tuple[str, Optional[list[list]]]:
+    full = "".join(p[0] for p in pieces).replace("\r", "")
+    text = full.strip()
+    start = len(full) - len(full.lstrip())
+    out, pos, end = [], 0, start + len(text)
+    for t, f in pieces:
+        t = t.replace("\r", "")
+        a, b = max(pos, start), min(pos + len(t), end)
+        if a < b:
+            seg = t[a - pos:b - pos]
+            if out and out[-1][1] == f:
+                out[-1][0] += seg
+            else:
+                out.append([seg, f])
+        pos += len(t)
+    if len({f for t, f in out if t.strip()}) <= 1:
+        return text, None
+    return text, out
+
+
+def _docx_blocks(p: Path) -> tuple[list[Block], str, dict]:
+    import docx
+    from docx.table import Table
+    from docx.text.paragraph import Paragraph
+
+    d = docx.Document(str(p))
+    try:
+        note_texts = _docx_note_texts(d)
+    except Exception:  # noqa: BLE001
+        log.debug("no footnotes read", exc_info=True)
+        note_texts = {}
+    labels: dict = {}
+    notes: dict = {}
+    blocks: list[Block] = []
+    for child in d.element.body.iterchildren():
+        tag = child.tag.rsplit("}", 1)[-1]
+        if tag == "tbl":
+            t = Table(child, d)
+            rows = []
+            for row in t.rows:
+                cells, prev = [], None
+                for cell in row.cells:
+                    if prev is not None and cell._tc is prev:   # merged cell repeats
+                        continue
+                    prev = cell._tc
+                    cells.append(cell.text.strip())
+                rows.append(cells)
+            if rows:
+                blocks.append(Block(TABLE, rows=rows))
+            continue
+        if tag != "p":
+            continue
+        para = Paragraph(child, d)
+        rendered = child.xpath(".//w:lastRenderedPageBreak")
+        hard = child.xpath('.//w:br[@w:type="page"]')
+        before = child.xpath("./w:pPr/w:pageBreakBefore")
+        if (before or rendered) and blocks and blocks[-1].kind != PAGE_BREAK:
+            blocks.append(Block(PAGE_BREAK))
+        if child.xpath(".//w:footnoteReference|.//w:endnoteReference"):
+            text, runs = _strip_pieces(_docx_pieces(para, labels, note_texts, notes))
+            if text:
+                b = _docx_paragraph(para, text, d)
+                b.runs = runs
+                blocks.append(b)
+        else:
+            text = para.text.replace("\r", "").strip()
+            if text:
+                blocks.append(_docx_paragraph(para, text, d))
+        if hard and blocks and blocks[-1].kind != PAGE_BREAK:
+            blocks.append(Block(PAGE_BREAK))
+    title = d.core_properties.title or ""
+    return blocks, title, notes
+
+
+def _run_flags(run) -> int:
+    return ((BOLD if run.bold else 0) | (ITALIC if run.italic else 0) |
+            (UNDERLINE if run.underline else 0))
+
+
+def _docx_runs(para, text: str):
+    """Inline formatting of a paragraph as runs matching `text` (the stripped paragraph
+    text), or None when it is all alike or the runs do not match the text."""
+    pieces = []
+    try:
+        items = list(para.iter_inner_content())       # runs and hyperlinks, in order
+    except AttributeError:
+        items = list(para.runs)
+    for it in items:
+        for r in (getattr(it, "runs", None) or [it]):
+            t = (r.text or "").replace("\r", "")
+            if t:
+                pieces.append([t, _run_flags(r)])
+    full = "".join(p[0] for p in pieces)
+    start = len(full) - len(full.lstrip())
+    if full.strip() != text:
+        return None
+    out, pos, end = [], 0, start + len(text)
+    for t, f in pieces:
+        a, b = max(pos, start), min(pos + len(t), end)
+        if a < b:
+            seg = t[a - pos:b - pos]
+            if out and out[-1][1] == f:
+                out[-1][0] += seg
+            else:
+                out.append([seg, f])
+        pos += len(t)
+    if len({f for t, f in out if t.strip()}) <= 1:
+        return None
+    return out
+
+
+def _docx_numbered(para, d) -> bool:
+    """A numbered list (1. 2. 3.) rather than bullets: the list's number format."""
+    style = (para.style.name if para.style is not None else "") or ""
+    if "number" in style.lower():
+        return True
+    try:
+        num_id = para._p.xpath("./w:pPr/w:numPr/w:numId/@w:val")
+        ilvl = para._p.xpath("./w:pPr/w:numPr/w:ilvl/@w:val")
+        if not num_id:
+            return False
+        numbering = d.part.numbering_part.element
+        abstract = numbering.xpath(f'./w:num[@w:numId="{num_id[0]}"]/w:abstractNumId/@w:val')
+        if not abstract:
+            return False
+        fmt = numbering.xpath(f'./w:abstractNum[@w:abstractNumId="{abstract[0]}"]'
+                              f'/w:lvl[@w:ilvl="{ilvl[0] if ilvl else 0}"]/w:numFmt/@w:val')
+        return bool(fmt) and fmt[0] not in ("bullet", "none")
+    except Exception:  # noqa: BLE001 - numbering is optional information
+        return False
+
+
+def _docx_paragraph(para, text: str, d=None) -> Block:
+    style = (para.style.name if para.style is not None else "") or ""
+    sl = style.lower()
+    align_val = para.alignment
+    if align_val is None and para.style is not None:
+        try:
+            align_val = para.style.paragraph_format.alignment
+        except Exception:
+            align_val = None
+    align = _ALIGN.get(int(align_val), "l") if align_val is not None else "l"
+    outline = para._p.xpath("./w:pPr/w:outlineLvl/@w:val")
+    if sl.startswith("heading") or sl == "title" or sl == "subtitle" or outline:
+        digits = re.findall(r"\d+", style)
+        if digits:
+            level = int(digits[0])
+        elif outline:
+            level = int(outline[0]) + 1
+        else:
+            level = 1 if sl == "title" else 2
+        b = Block(HEADING, text, max(1, min(6, level)), align)
+        b.runs = _docx_runs(para, text)
+        return b
+    runs = [r for r in para.runs if r.text.strip()]
+    flags = 0
+    if runs and all(r.bold for r in runs):
+        flags |= BOLD
+    if runs and all(r.italic for r in runs):
+        flags |= ITALIC
+    if runs and all(r.underline for r in runs):
+        flags |= UNDERLINE
+    numbered = para._p.xpath("./w:pPr/w:numPr")
+    if "list" in sl or numbered:
+        if d is not None and _docx_numbered(para, d):
+            flags |= NUMBERED
+        b = Block(LIST_ITEM, text, 0, align, flags)
+    else:
+        b = Block(PARAGRAPH, text, 0, align, flags)
+    b.runs = _docx_runs(para, text)
+    return b
+
+
+# ----------------------------------------------------------------------
+# Markdown and HTML
+# ----------------------------------------------------------------------
+_MD_INLINE = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1|(?<![\*\w])\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\*)")
+
+
+def _markdown_inline(b: Block):
+    """**bold**, __bold__ and *italic* become inline formatting (the markers are removed)."""
+    pieces, pos = [], 0
+    for m in _MD_INLINE.finditer(b.text):
+        if m.start() > pos:
+            pieces.append([b.text[pos:m.start()], 0])
+        if m.group(2) is not None:
+            pieces.append([m.group(2), BOLD])
+        else:
+            pieces.append([m.group(3), ITALIC])
+        pos = m.end()
+    if not pieces:
+        return
+    if pos < len(b.text):
+        pieces.append([b.text[pos:], 0])
+    text = "".join(p[0] for p in pieces)
+    kinds = {f for t, f in pieces if t.strip()}
+    b.text = text
+    if len(kinds) == 1:
+        b.flags |= kinds.pop()
+        b.runs = None
+    else:
+        b.runs = pieces
+
+
+_MD_NOTE_DEF = re.compile(r"^\[\^([^\]\s]+)\]:\s?(.*)$")
+_MD_NOTE_REF = re.compile(r"\[\^([^\]\s]+)\]")
+
+
+def _markdown_notes(text: str, notes: dict) -> str:
+    """Markdown footnotes: definitions "[^x]: text" (indented lines continue them) go into
+    notes; references "[^x]" become "[label]"."""
+    lines, out, current = text.splitlines(), [], None
+    defs: dict[str, str] = {}
+    for line in lines:
+        m = _MD_NOTE_DEF.match(line)
+        if m:
+            current = m.group(1)
+            defs[current] = m.group(2).strip()
+            continue
+        if current is not None and line.startswith(("    ", "\t")) and line.strip():
+            defs[current] += " " + line.strip()
+            continue
+        current = None
+        out.append(line)
+    if not defs:
+        return text
+    labels: dict[str, str] = {}
+
+    def label_for(key: str) -> str:
+        if key not in labels:
+            good = re.fullmatch(r"[0-9]{1,3}|[ivxlc]{1,6}|[a-z]|[*]{1,3}", key)
+            labels[key] = key if good and key not in labels.values() else str(len(labels) + 1)
+        return labels[key]
+
+    body = "\n".join(out)
+    body = _MD_NOTE_REF.sub(lambda m: f"[{label_for(m.group(1))}]" if m.group(1) in defs
+                            else m.group(0), body)
+    for key, value in defs.items():
+        notes[label_for(key)] = value
+    return body
+
+
+def markdown_to_blocks(text: str, notes: dict | None = None) -> list[Block]:
+    if notes is not None:
+        text = _markdown_notes(text, notes)
+    blocks: list[Block] = []
+    pending: list[str] = []
+    table: list[list[str]] = []
+
+    def flush():
+        nonlocal pending, table
+        if table:
+            blocks.append(Block(TABLE, rows=table))
+            table = []
+        if pending:
+            for b in text_to_blocks("\n".join(pending)):
+                if b.kind == LIST_ITEM:
+                    m = re.match(r"^\s*\d+[.)]\s+", b.text)
+                    if m:                                    # "1. item": a numbered list
+                        b.text, b.flags = b.text[m.end():], b.flags | NUMBERED
+                if b.kind in (PARAGRAPH, LIST_ITEM, HEADING):
+                    _markdown_inline(b)
+                blocks.append(b)
+            pending = []
+
+    for line in text.splitlines():
+        s = line.strip()
+        m = re.match(r"^(#{1,6})\s+(.*?)\s*#*$", s)
+        if m:
+            flush()
+            blocks.append(Block(HEADING, m.group(2), len(m.group(1))))
+        elif s.startswith("|") and s.endswith("|"):
+            if pending:
+                flush()
+            cells = [c.strip().replace("\\|", "|") for c in s.strip("|").split("|")]
+            if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+                continue
+            table.append(cells)
+        elif re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", s):
+            flush()
+        else:
+            if table:
+                blocks.append(Block(TABLE, rows=table))
+                table = []
+            pending.append(line)
+    flush()
+    return blocks
+
+
+class _HTMLBlocks(html.parser.HTMLParser):
+    SKIP = {"script", "style", "head", "noscript", "template", "svg"}
+    BLOCK = {"p", "div", "section", "article", "main", "header", "footer", "blockquote",
+             "pre", "address", "figcaption", "dd", "dt", "nav", "aside"}
+
+    INLINE = {"b": BOLD, "strong": BOLD, "i": ITALIC, "em": ITALIC, "u": UNDERLINE,
+              "ins": UNDERLINE}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.blocks: list[Block] = []
+        # footnotes: references are links like <sup><a href="#fn1">1</a></sup>; the notes are
+        # elements with an id inside a footnotes section (or role doc-footnote / doc-endnote)
+        self.ref: Optional[dict] = None          # the <a> being read: {"id", "text", "sup"}
+        self.refs: dict[str, str] = {}           # target id -> label
+        self.note_box: list[str] = []            # open elements of a footnotes section
+        self.note_id: Optional[tuple[str, str, int]] = None   # (id, tag, depth) being captured
+        self.note_raw: dict[str, list[str]] = {}
+        self.sup = 0
+        self.buf: list[tuple[str, int]] = []     # (text, inline flags)
+        self.inline: list[tuple[str, int]] = []  # open inline elements: (tag, flags)
+        self.lists: list[bool] = []              # open lists: True = numbered (<ol>)
+        self.kind, self.level = PARAGRAPH, 0
+        self.skip = 0
+        self.title, self.in_title = "", False
+        self.table: Optional[list[list[str]]] = None
+        self.row: Optional[list[str]] = None
+        self.cell: Optional[list[str]] = None
+        self.align = "l"
+
+    def _flags(self) -> int:
+        f = 0
+        for _, fl in self.inline:
+            f |= fl
+        return f
+
+    NOTE_WORDS = ("footnote", "endnote", "fnref", "noteref", "note-ref", "fn-ref")
+
+    def _is_note_box(self, tag, a) -> bool:
+        role = (a.get("role") or "").lower()
+        etype = (a.get("epub:type") or "").lower()
+        cls = (a.get("class") or "").lower()
+        return (role in ("doc-endnotes", "doc-footnotes") or etype in ("footnotes", "endnotes",
+                "rearnotes") or (tag in ("section", "div", "aside", "ol", "footer") and
+                ("footnotes" in cls or "endnotes" in cls)))
+
+    def _is_note(self, a) -> bool:
+        role = (a.get("role") or "").lower()
+        etype = (a.get("epub:type") or "").lower()
+        return role in ("doc-footnote", "doc-endnote") or etype in ("footnote", "endnote",
+                                                                     "rearnote")
+
+    def notes(self) -> dict:
+        out = {}
+        for target, label in self.refs.items():
+            parts = self.note_raw.get(target)
+            if parts:
+                text = re.sub(r"\s+", " ", "".join(parts)).strip()
+                text = re.sub(r"^\[?" + re.escape(label) + r"\]?[.)]?\s+", "", text)
+                out[label] = re.sub(r"\s*[\u21a9\u21aa\u2191\u2934]\ufe0e?\s*$", "", text)
+        return out
+
+    def _flush(self):
+        text, runs, whole = make_runs(self.buf)
+        if text:
+            flags = whole if self.kind != HEADING else whole & ~BOLD
+            if self.kind == LIST_ITEM and self.lists and self.lists[-1]:
+                flags |= NUMBERED
+            b = Block(self.kind, text, self.level, self.align, flags)
+            b.runs = runs
+            self.blocks.append(b)
+        self.buf = []
+        self.kind, self.level, self.align = PARAGRAPH, 0, "l"
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        # ---- footnotes: the notes themselves are kept apart from the text
+        if self.note_box or self.note_id:
+            if self.note_box and tag not in ("br", "hr", "img", "meta", "input", "wbr"):
+                self.note_box.append(tag)
+            if self.note_id is None and a.get("id"):
+                self.note_id = (a["id"], tag, len(self.note_box))
+                self.note_raw.setdefault(a["id"], [])
+            elif tag == "br" and self.note_id:
+                self.note_raw[self.note_id[0]].append(" ")
+            return
+        if self._is_note_box(tag, a):
+            self._flush()
+            self.note_box = [tag]
+            if a.get("id") and self._is_note(a):
+                self.note_id = (a["id"], tag, 1)
+                self.note_raw.setdefault(a["id"], [])
+            return
+        if self._is_note(a) and a.get("id"):
+            self._flush()
+            self.note_box = [tag]
+            self.note_id = (a["id"], tag, 1)
+            self.note_raw.setdefault(a["id"], [])
+            return
+        if tag == "sup":
+            self.sup += 1
+        if tag == "a" and (a.get("href") or "").startswith("#") and self.cell is None:
+            link = " ".join((a.get("class") or "", a.get("role") or "", a.get("epub:type") or "",
+                             a.get("href") or "", a.get("id") or "")).lower()
+            self.ref = {"id": a["href"][1:], "text": [], "sup": self.sup > 0,
+                        "noteish": any(w in link for w in self.NOTE_WORDS) or "#fn" in link}
+            return
+        if tag in self.SKIP:
+            self.skip += 1
+            if tag == "head":
+                self.skip -= 1
+            return
+        if tag == "title":
+            self.in_title = True
+        if self.cell is not None:
+            if tag == "br":
+                self.cell.append(" ")
+            return
+        style = (a.get("style") or "").replace(" ", "").lower()
+        if tag in self.INLINE or tag == "span":
+            f = self.INLINE.get(tag, 0)
+            if "font-weight:bold" in style or re.search(r"font-weight:[6-9]00", style):
+                f |= BOLD
+            if "font-style:italic" in style:
+                f |= ITALIC
+            if "text-decoration:underline" in style or "text-decoration-line:underline" in style:
+                f |= UNDERLINE
+            self.inline.append((tag, f))
+            return
+        if tag in ("ul", "ol"):
+            self._flush()
+            self.lists.append(tag == "ol")
+            return
+        align = a.get("align", "")
+        al = "l"
+        if "text-align:center" in style or align == "center":
+            al = "c"
+        elif "text-align:right" in style or align == "right":
+            al = "r"
+        elif "text-align:justify" in style or align == "justify":
+            al = "j"
+        if re.fullmatch(r"h[1-6]", tag):
+            self._flush()
+            self.kind, self.level, self.align = HEADING, int(tag[1]), al
+        elif tag == "li":
+            self._flush()
+            self.kind = LIST_ITEM
+        elif tag in self.BLOCK:
+            self._flush()
+            self.align = al
+        elif tag == "br":
+            self.buf.append(("\n", self._flags()))
+        elif tag == "hr" and "page-break" in (a.get("class") or ""):
+            self._flush()
+            self.blocks.append(Block(PAGE_BREAK))
+        elif tag == "table":
+            self._flush()
+            self.table = []
+        elif tag == "tr" and self.table is not None:
+            self.row = []
+        elif tag in ("td", "th") and self.row is not None:
+            self.cell = []
+
+    def handle_endtag(self, tag):
+        if self.note_box:
+            if self.note_id and tag == self.note_id[1] and len(self.note_box) <= self.note_id[2]:
+                self.note_id = None
+            if self.note_box and self.note_box[-1] == tag:
+                self.note_box.pop()
+            elif tag in self.note_box:
+                while self.note_box and self.note_box.pop() != tag:
+                    pass
+            if not self.note_box:
+                self.note_id = None
+            return
+        if tag == "sup":
+            self.sup = max(0, self.sup - 1)
+        if tag == "a" and self.ref is not None:
+            ref, self.ref = self.ref, None
+            raw = "".join(ref["text"]).strip()
+            label = raw.strip("[]() .")
+            is_note = (len(label) <= 4 and label and (ref["sup"] or ref["noteish"]) and
+                       re.fullmatch(r"[0-9]{1,3}|[ivxlc]{1,6}|[a-z]|[*\u2020\u2021\u00a7\u00b6#]{1,3}",
+                                    label))
+            if is_note:
+                used = set(self.refs.values())
+                if self.refs.get(ref["id"]) not in (None, label) or (label in used and
+                                                                    self.refs.get(ref["id"]) != label):
+                    label = str(len(self.refs) + 1)
+                self.refs[ref["id"]] = label
+                self.buf.append((f"[{label}]", self._flags()))
+            else:
+                self.buf.append(("".join(ref["text"]), self._flags()))
+            return
+        if tag in self.SKIP:
+            self.skip = max(0, self.skip - 1)
+            return
+        if tag == "title":
+            self.in_title = False
+        if tag in self.INLINE or tag == "span":
+            for k in range(len(self.inline) - 1, -1, -1):     # close the matching element
+                if self.inline[k][0] == tag:
+                    del self.inline[k]
+                    break
+            return
+        if tag in ("ul", "ol"):
+            self._flush()
+            if self.lists:
+                self.lists.pop()
+            return
+        if tag in ("td", "th") and self.cell is not None and self.row is not None:
+            self.row.append(re.sub(r"\s+", " ", "".join(self.cell)).strip())
+            self.cell = None
+        elif tag == "tr" and self.row is not None and self.table is not None:
+            if self.row:
+                self.table.append(self.row)
+            self.row = None
+        elif tag == "table" and self.table is not None:
+            if self.table:
+                self.blocks.append(Block(TABLE, rows=self.table))
+            self.table = None
+        elif re.fullmatch(r"h[1-6]", tag) or tag == "li" or tag in self.BLOCK:
+            self._flush()
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+            return
+        if self.skip:
+            return
+        if self.note_box or self.note_id:
+            if self.note_id:
+                self.note_raw[self.note_id[0]].append(data)
+            return
+        if self.ref is not None:
+            self.ref["text"].append(data)
+            return
+        if self.cell is not None:
+            self.cell.append(data)
+        elif self.table is None:
+            self.buf.append((data, self._flags()))
+
+
+def html_to_blocks(text: str) -> tuple[list[Block], str]:
+    p = _HTMLBlocks()
+    p.feed(text)
+    p.close()
+    p._flush()
+    return p.blocks, html.unescape(p.title.strip())
+
+
+# ----------------------------------------------------------------------
+# images
+# ----------------------------------------------------------------------
+def prepare_photo(img, opts: dict):
+    """An image ready for OCR: camera orientation, transparency on white, small images
+    (screenshots, phone crops) enlarged so the letters are big enough for OCR."""
+    from PIL import Image, ImageOps
+    if opts.get("exif_rotate", True):
+        try:
+            img = ImageOps.exif_transpose(img)
+        except Exception:
+            pass
+    if img.mode in ("RGBA", "LA", "PA") or (img.mode == "P" and "transparency" in img.info):
+        rgba = img.convert("RGBA")
+        white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+        img = Image.alpha_composite(white, rgba)
+    img = img.convert("RGB")
+    longest = max(img.size)
+    if opts.get("enlarge", True) and 0 < longest < 1800:
+        f = min(3.0, 2400 / longest)
+        img = img.resize((round(img.width * f), round(img.height * f)), Image.LANCZOS)
+    return img
+
+
+def _load_image(p: Path, config=None) -> Document:
+    from PIL import Image
+    img = Image.open(str(p))
+    frames = getattr(img, "n_frames", 1) or 1
+    if img.format in ("PNG", "WEBP", "AVIF", "GIF") and frames > 1:
+        frames = 1                     # animations: the first picture only
+    pages = [Page(blocks=None, has_image=True) for _ in range(frames)]
+
+    def renderer(index: int, dpi: int):
+        img.seek(index)
+        opts = config["images"] if config is not None else {}
+        return prepare_photo(img.copy(), opts)
+
+    return Document(path=str(p), kind="image", title=p.stem, pages=pages,
+                    loader=lambda i: [], image_renderer=renderer, closer=img.close,
+                    metadata={"size": f"{img.width} x {img.height}", "frames": frames})
+
+
+def is_supported(path: str, config=None) -> bool:
+    """A known document type that is turned on in Preferences, File types."""
+    return os.path.splitext(path)[1].lower() in allowed_extensions(config)

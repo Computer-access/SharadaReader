@@ -1,0 +1,600 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sharada Reader - User Manual</title>
+<style>
+body{font-family:"Segoe UI","Nirmala UI",sans-serif;font-size:13pt;line-height:1.6;max-width:50em;margin:1em auto;padding:0 1em;color:#111;background:#fff}
+h1,h2,h3{line-height:1.25}
+table{border-collapse:collapse;margin:1em 0}
+th,td{border:1px solid #555;padding:.3em .6em;text-align:left;vertical-align:top}
+kbd{font-family:inherit;font-weight:bold}
+.note{border-left:4px solid #2a6;padding:.3em .8em;background:#eef8f1}
+@media (prefers-color-scheme:dark){body{color:#eee;background:#121212}th,td{border-color:#aaa}.note{background:#1d2a22}}
+</style>
+</head>
+<body>
+<header>
+<h1>Sharada Reader user manual</h1>
+<p>Sharada Reader (ಶಾರದಾ ರೀಡರ್; Sharada is the goddess of learning) is an accessible reader for PDF, Word, RTF, text, Markdown,
+HTML and scanned books. It shows the text page by page, reads scanned pages with OCR (also
+Sanskrit, Hindi, Kannada and other Indian languages), and saves the text in common formats
+and as braille (BRF). It works with NVDA, JAWS and Narrator.</p>
+</header>
+<nav aria-label="Contents">
+<h2>Contents</h2>
+<ol>
+<li><a href="#start">Getting started</a></li>
+<li><a href="#reading">Reading page by page</a></li>
+<li><a href="#navigation">Moving by headings, tables and lists</a></li>
+<li><a href="#find">Find and replace</a></li>
+<li><a href="#editing">Editing and formatting</a></li>
+<li><a href="#saving">Saving the text</a></li>
+<li><a href="#braille">Braille (BRF)</a></li>
+<li><a href="#ocr">OCR: reading scanned pages</a></li>
+<li><a href="#language">Interface language and closing</a></li>
+<li><a href="#speech">Speech and screen readers</a></li>
+<li><a href="#lowvision">Low-vision features</a></li>
+<li><a href="#web">Web search, dictionary and translation</a></li>
+<li><a href="#help">Help, log and feedback</a></li>
+<li><a href="#keys">Keyboard shortcuts</a></li>
+<li><a href="#trouble">Troubleshooting</a></li>
+</ol>
+</nav>
+<main>
+<section id="start">
+<h2>1. Getting started</h2>
+<h3>Installing</h3>
+<p>Run <strong>SharadaReader-3.0.0-setup.exe</strong> and choose who may use Sharada Reader:
+<strong>all users</strong> installs it in <code>C:\Program Files\Sharada Reader</code> (Windows asks
+for administrator permission), <strong>only for me</strong> installs it in
+<code>%LOCALAPPDATA%\Programs\Sharada Reader</code> without administrator rights. The OCR engine and
+languages that you download later are kept in the Sharada Reader folder when it may be written to,
+otherwise (Program Files) in <code>%LOCALAPPDATA%\SharadaReader\data</code> of each user. The
+setup has three parts: the reader, the braille translator liblouis (for braille files) and a
+desktop shortcut whose keys <kbd>Ctrl+Alt+P</kbd> start Sharada Reader from anywhere. The OCR engine
+and the OCR languages are not in the setup, to keep it small: Sharada Reader downloads them when you
+first need OCR, or in <em>OCR menu, OCR settings</em>.</p>
+<p>Sharada Reader is in the Start menu, and PDF, Word, RTF and text files can be opened with it from
+<em>Open with</em> in File Explorer (your default programs are not changed). A newer setup keeps
+your settings, bookmarks and downloaded languages. Sharada Reader replaces Odu Reader and Pathaka (its earlier names) and takes
+over its settings and languages. Uninstall from Windows Settings, Apps.</p>
+<p>Developers: how to build Sharada Reader from its source code is described in
+<code>BUILDING.md</code> in the project folder.</p>
+<p>Open a document with <kbd>Ctrl+O</kbd>, from <em>File, Recent documents</em>, by dropping a
+file on the window, or by dropping it on run.cmd. Sharada Reader remembers the last page you read
+and reopens the document there.</p>
+</section>
+
+<section id="reading">
+<h2>2. Reading page by page</h2>
+<p>The main window is a single text area showing the text of the current page. Use the normal
+reading keys of your screen reader or the arrow keys. Headings appear in larger bold text,
+list items start with a bullet and table rows are lines whose cells are separated by tabs.</p>
+<ul>
+<li><kbd>Ctrl+Page Down</kbd> / <kbd>Ctrl+Page Up</kbd>: next / previous page. Sharada Reader
+says only the result, for example "Page 5 of 20", and adds "last page" or "first page" when you
+cannot go further (turn this off with <em>Announce page changes</em> in Preferences, General).</li>
+<li><kbd>Alt+Home</kbd> / <kbd>Alt+End</kbd>: first / last page.</li>
+<li><kbd>Ctrl+Shift+G</kbd>: go to a page by number (or by printed page label such as "iv").</li>
+<li><kbd>Ctrl+G</kbd>: go to a line of the page.</li>
+<li><kbd>Ctrl+Shift+W</kbd>: where am I (document, page, line, current element and heading).</li>
+<li>Continuous reading: with <em>Arrow keys turn pages automatically</em> (on by default, in
+<em>Tools, Preferences, General</em>) the Down arrow on the last line opens the next page and
+the Up arrow on the first line opens the previous page. Turn it off to keep the arrow keys on
+the current page.</li>
+<li>Mouse: scroll with the wheel; when you scroll on past the end of a page, the next page opens
+(and scrolling up past the top opens the previous page). A page without text that you reach this
+way is recognised with OCR (see OCR settings, General). <em>Mouse wheel continues to the next
+page</em> in Preferences, General turns this off.</li>
+<li>Toolbar (for mouse users): Open, Save, Previous and Next page, OCR page, OCR all pages, Stop,
+Quick braille, Read aloud, Bigger, Smaller, OCR settings and Help. <em>View, Toolbar</em> hides
+it. Every button is also in the menus with a shortcut key.</li>
+</ul>
+<p>Word, RTF, text and HTML files have no fixed pages, so they are split at page breaks and
+into "virtual pages" of about 4000 characters (change this in Preferences).</p>
+<h3>Lines as in the document</h3>
+<p>The lines of a document are shown one below the other exactly as they are in the file, in
+PDF, text and Markdown files and in OCR text. To have the lines of a paragraph joined into one
+long line instead, turn off <em>Keep the line breaks of the document</em> in <em>Tools,
+Preferences, General</em> and open the document again.</p>
+<h3>Which file types open</h3>
+<p><em>Tools, Preferences, File types</em> lists PDF documents, Word documents, Rich text,
+Text files, Markdown, Web pages and Images. Untick the types Sharada Reader should not open: they
+are then left out of the Open dialog, and a file of such a type (from recent documents, drag and
+drop, the command line or Windows) is not opened; a message says where to turn it back on.
+Sharada Reader also removes itself from the Windows <em>Open with</em> menu for those types.
+Which program opens a file on a double-click is chosen in Windows itself: the button
+<em>Windows default apps</em> opens that page of Windows Settings.</p>
+<h3>Document view (like Word)</h3>
+<p>Word, RTF, HTML and Markdown files open in the <strong>document view</strong>: the whole
+document as one page, shown and read like a document in Microsoft Word. Your screen reader gets
+the real structure:</p>
+<ul>
+<li>headings with their level ("heading level 2"), bulleted and numbered lists with the number of
+items, tables with row and column, and bold, italic and underlined words;</li>
+<li>NVDA's browse mode works as in Word (switch with <kbd>NVDA+Space</kbd>): <kbd>H</kbd> next
+heading, <kbd>1</kbd> to <kbd>6</kbd> heading levels, <kbd>T</kbd> table, <kbd>L</kbd> list,
+<kbd>NVDA+F7</kbd> elements list; in tables <kbd>Ctrl+Alt+arrow keys</kbd> move between cells,
+<kbd>NVDA+F</kbd> reports the formatting, <kbd>NVDA+Down arrow</kbd> reads everything;</li>
+<li>editing works like a word processor: type, then use the <em>Format</em> menu or its keys
+(bold, italic, underline, headings 1 to 6 with <kbd>Ctrl+1</kbd> to <kbd>Ctrl+6</kbd>, normal
+text <kbd>Ctrl+0</kbd>, bullets <kbd>Ctrl+Shift+L</kbd>, numbering <kbd>Ctrl+Alt+N</kbd>,
+alignment). In a table <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move to the next and previous
+cell and say its text, row and column; <kbd>Tab</kbd> in the last cell adds a row;</li>
+<li>Sharada Reader's own keys work as everywhere: find (<kbd>Ctrl+F</kbd>, <kbd>F3</kbd>),
+replace, next heading or table (<kbd>Ctrl+Alt+H</kbd>, <kbd>Ctrl+Alt+T</kbd>), where am I
+(<kbd>Ctrl+Shift+W</kbd>), saving, the menus with <kbd>Alt</kbd>.</li>
+</ul>
+<p><kbd>Ctrl+Shift+E</kbd> (<em>View, Document view</em>) switches between the document view and
+the page view, keeping your changes. The document's pages are marked in the document view
+too: <kbd>Ctrl+Shift+G</kbd> (go to page), <kbd>Ctrl+Page Down</kbd> / <kbd>Ctrl+Page Up</kbd>,
+<kbd>Alt+Home</kbd> / <kbd>Alt+End</kbd> and the toolbar move by pages and read the first line;
+the status bar and <kbd>Ctrl+Shift+W</kbd> say which page the cursor is on. Commands that work on
+lines of a page (go to line, bookmarks, read aloud with the built-in voice) say that they work
+in the page view. Text files
+open in the page view; <kbd>Ctrl+Shift+E</kbd> shows them in the document view too. PDF files and
+images are always read page by page. To open Word, RTF, HTML and Markdown files in the page view
+instead, turn off <em>Open Word, RTF, HTML and Markdown files in the document view</em> in
+<em>Tools, Preferences, General</em>.</p>
+<p>Bold, italic and underlined words and numbered lists are kept when you save as Word, HTML or
+Markdown (Markdown has no underline); RTF and plain text keep the text and the headings, lists
+and tables. Pasted text is inserted as plain text. The document view uses Microsoft Edge
+WebView2, which is part of Windows 10 and 11.</p>
+</section>
+
+<section id="navigation">
+<h2>3. Moving by headings, tables and lists</h2>
+<p>Sharada Reader rebuilds the structure of each page: headings (from font sizes and bold text in
+PDFs, from styles in Word), lists, tables and paragraphs. Movement continues onto the next or
+previous pages automatically.</p>
+<ul>
+<li><kbd>Ctrl+Alt+H</kbd> next heading, add <kbd>Shift</kbd> for previous.</li>
+<li><kbd>Ctrl+Alt+1</kbd>, <kbd>2</kbd>, <kbd>3</kbd>: next heading of that level.</li>
+<li><kbd>Ctrl+Alt+T</kbd> next table, <kbd>Ctrl+Alt+L</kbd> next list,
+<kbd>Ctrl+Alt+P</kbd> next paragraph (add <kbd>Shift</kbd> to go back).</li>
+<li><kbd>F7</kbd>: elements list. Choose headings, tables, lists, paragraphs or bookmarks, type
+to filter, press <kbd>Enter</kbd> to jump.</li>
+<li>Bookmarks: <kbd>Ctrl+F2</kbd> adds or removes a bookmark on the current line,
+<kbd>F2</kbd> / <kbd>Shift+F2</kbd> move between bookmarks. Bookmarks are remembered.</li>
+</ul>
+<h3>Footnotes</h3>
+<p>Sharada Reader finds the footnotes of a document so that you know they are there and can
+read them: in Word files (footnotes and endnotes), web pages, Markdown files and PDF files (the
+small raised numbers in the text and the small notes at the foot of the page). In the text a
+footnote reference reads as "[1]" (endnotes "[i]"). When you open a document, Sharada Reader
+says how many footnotes it has, and a page turn says "2 footnotes" when the page has some.</p>
+<ul>
+<li><kbd>Ctrl+Alt+F</kbd>: go to the next footnote reference and read the footnote
+(<kbd>Ctrl+Alt+Shift+F</kbd> the previous one). It continues onto the next pages.</li>
+<li><kbd>F8</kbd>: read the footnote of the reference at the cursor (on the current line).</li>
+<li><kbd>Ctrl+F8</kbd>: list of all footnotes with their page; press <kbd>Enter</kbd> to go to
+the reference and hear the footnote.</li>
+</ul>
+<p>Without a screen reader, the footnote is also shown in a window. In the document view the
+references are shown raised and the footnotes follow the document under the heading
+"Footnotes", so NVDA's <kbd>H</kbd> key also reaches them. When you save, Word files get real
+Word footnotes, web pages footnote links, Markdown files Markdown footnotes; RTF, text and
+braille files get the footnotes in a "Footnotes" section at the end. In a PDF, a footnote is
+recognised only when its raised reference is on the same page.</p>
+</section>
+
+<section id="find">
+<h2>4. Find and replace</h2>
+<p><kbd>Ctrl+F</kbd> opens the advanced find dialog, <kbd>Ctrl+H</kbd> find and replace.
+<kbd>F3</kbd> and <kbd>Shift+F3</kbd> find the next and previous match.</p>
+<ul>
+<li>Match case, whole words only.</li>
+<li>Wildcards: <code>*</code> matches any text on the same line, <code>?</code> one character.</li>
+<li>Regular expressions (Python syntax), including <code>\1</code> groups in the replacement.</li>
+<li>Ignore accents: "cafe" also finds "café".</li>
+<li>Search all pages or only the current page; "Find all" lists every match with its page and line.</li>
+</ul>
+<p>Searching works for every script, including Kannada and other Indian languages.</p>
+</section>
+
+<section id="editing">
+<h2>5. Editing and formatting</h2>
+<p>The text is editable, so you can correct OCR mistakes before saving. The <em>Format</em> menu
+sets bold (<kbd>Ctrl+B</kbd>), italic (<kbd>Ctrl+I</kbd>), underline (<kbd>Ctrl+U</kbd>),
+headings 1 to 6 (<kbd>Ctrl+1</kbd> to <kbd>Ctrl+6</kbd>), normal text (<kbd>Ctrl+0</kbd>),
+bullets (<kbd>Ctrl+Shift+L</kbd>) and alignment: left <kbd>Ctrl+L</kbd>, centre
+<kbd>Ctrl+E</kbd>, right <kbd>Ctrl+R</kbd>, justify <kbd>Ctrl+J</kbd>.</p>
+<p><kbd>Enter</kbd> works like in a word processor: in a list item it starts the next list item
+(press <kbd>Enter</kbd> on an empty item to end the list), and at the end of a heading the new
+line is normal text.</p>
+<p class="note">In the page view, formatting is saved per paragraph: a paragraph is bold,
+italic or a heading as a whole. To make a table, put cells on one line separated by Tab. For bold
+or italic single words, numbered lists and real tables, use the document view
+(<kbd>Ctrl+Shift+E</kbd>).</p>
+</section>
+
+<section id="saving">
+<h2>6. Saving the text</h2>
+<p><kbd>Ctrl+Shift+S</kbd> saves the whole document as Word (.docx), RTF, HTML, plain text,
+Markdown or braille (BRF). <em>File, Save page as</em> saves only the current page. If some
+pages have no text yet, Sharada Reader offers to recognise them with OCR first.</p>
+<p><kbd>Ctrl+S</kbd> saves your changes. A text (.txt), Markdown (.md) or RTF file that you
+opened and corrected is saved into that same file, in its own format and encoding, without
+page markers. Other documents (PDF, Word, images) ask for a file name the first time.</p>
+<ul>
+<li>Word: real heading styles (navigation pane, screen reader heading lists), bulleted lists,
+tables with a repeating header row, alignment, page breaks and a font for Indian scripts
+(Nirmala UI by default).</li>
+<li>RTF: headings with outline levels, tables, alignment, Unicode text.</li>
+<li>HTML: accessible page with language attribute, headings, lists and tables with column headers.</li>
+<li>Plain text: optional line width and encoding (UTF-8, UTF-8 with BOM, UTF-16, Windows-1252).</li>
+</ul>
+<p>Fonts, page breaks, language and text options are under <em>Tools, Preferences, Saving</em>.</p>
+</section>
+
+<section id="braille">
+<h2>7. Braille (BRF)</h2>
+<p><em>File, Braille, Braille options and save</em> (<kbd>Ctrl+Shift+B</kbd>) translates the document into
+braille with <strong>liblouis</strong>, the braille translator also used by NVDA and JAWS, and
+lays it out on braille pages. The result is a <strong>Braille Ready File (.brf)</strong>: North
+American Braille ASCII, one braille page per form feed. Duxbury DBT opens it (File, Open, file
+type "Braille Ready Format"), and embossers, braille notetakers and braille displays read it
+directly. Pages without text are recognised with OCR first if you want.</p>
+<h3>Quick braille</h3>
+<p><em>File, Braille, Quick braille</em> (<kbd>Ctrl+Alt+B</kbd>) skips the options: choose the
+braille table (Automatic, or the language of the document such as Sanskrit, Kannada or English
+grade 2) and a file name. All other settings are the ones you used last time. The table you
+chose is offered first next time, here and in the Braille options.</p>
+<h3>The Braille options dialog</h3>
+<p>The first tab, <strong>Braille</strong>, has what you usually change:</p>
+<ul>
+<li><strong>Braille table</strong>, one list: <em>Automatic</em> (detects the language of
+every part of the text: Kannada text gets Kannada Bharati braille, Devanagari gets Sanskrit,
+Hindi or Marathi braille, English gets Unified English Braille grade 2, and so on), then the
+languages (Sanskrit, Hindi, Kannada, Telugu, Tamil, Malayalam, ... English grade 1 and 2),
+then every other liblouis table by name.</li>
+<li>Cells per line (40) and lines per page (25).</li>
+<li>Output: a BRF file, or Unicode braille text (.txt) that shows the braille dots.</li>
+<li>Whole document or only the current page.</li>
+</ul>
+<p>The other tabs: <strong>Layout</strong> (headings, indents, tables, verse, emphasis),
+<strong>Page numbers</strong> and <strong>Automatic braille tables</strong> (which table Automatic
+uses for each script; change these only if you need another braille code).</p>
+<h3>Layout</h3>
+<p>The layout follows the usual braille formats as far as possible:</p>
+<ul>
+<li>Cells per line (40) and lines per page (25); 0 lines makes one long page without page numbers.</li>
+<li>Headings: braille standard (level 1 centred with a blank line after it, level 2 in cell 5,
+level 3 and lower in cell 7), all centred, or as in the document. A heading never stays alone at
+the bottom of a page.</li>
+<li>Centred and right-aligned paragraphs stay centred or right-aligned. Paragraphs start in cell
+3 and continue in cell 1 (both can be changed); you can add a blank line between paragraphs.</li>
+<li>Verses and poems keep their lines: each line in cell 1, runover in cell 3. Sanskrit verse
+numbers such as ॥ १२ ॥ are kept.</li>
+<li>Lists: items in cell 1, runover in cell 3, a blank line before and after the list.</li>
+<li>Tables: in columns when they fit on the line, otherwise linear (one row per paragraph, cells
+separated by dots 2-5).</li>
+<li>Optional bold, italic and underline indicators.</li>
+</ul>
+<h3>Page numbers</h3>
+<ul>
+<li>Braille page number at the bottom right (or top right, or none), starting at any number.</li>
+<li>Print page numbers: a print page change line (dots 3-6 across the line, then the print page
+number) and the current print page number at the top right of every braille page. Printed page
+labels of the PDF (for example "iv" or "12") are used.</li>
+<li>Form feed after every page (needed by Duxbury and embossers) and upper- or lower-case
+braille ASCII.</li>
+</ul>
+<p>The options are remembered. The Save as dialog also offers "Braille Ready File (*.brf)"; it
+uses the last braille options. liblouis is installed with Sharada Reader in
+<code>data\liblouis</code>; if it is missing, an installed NVDA is used.</p>
+</section>
+
+<section id="ocr">
+<h2>8. OCR: reading scanned pages</h2>
+<p>All OCR commands are in the <strong>OCR</strong> menu. When a PDF page or image has no
+text, Sharada Reader recognises it automatically (you can turn this off) or when you press
+<kbd>Ctrl+Shift+O</kbd>. <kbd>Ctrl+Alt+O</kbd> recognises several
+pages: pages without text, all pages, the current page or a page range (the From and To page
+boxes appear when you choose Page range). Pages without text include scanned pages whose text
+layer is only a page number or a watermark. For All pages and Page range, pages that have their
+own text (a normal PDF text layer) are kept unless you tick <em>Also recognise pages that have
+their own existing text</em>.</p>
+<p><strong>Recognise in the background (keep reading).</strong> When several pages are
+recognised, tick this in the dialog (it is ticked at first), or press <em>Continue in the
+background</em> in the progress window. The pages are then recognised one after another while you
+go on reading: no window is in the way, a page shows its text as soon as it is recognised, and if
+you go to a page that is still waiting, it is recognised next ("Recognising this page next").
+<kbd>Ctrl+Shift+W</kbd> (Where am I) tells how many pages are done, <kbd>Escape</kbd> or <em>OCR,
+Stop recognition</em> stops, and the end is announced without cutting off what is being read.
+The toolbar's <em>OCR all</em> works in the background too.</p>
+<p>While you read, the next
+page is recognised in advance, so it is ready when you get there. To stop any recognition,
+press <kbd>Escape</kbd> in the text, the <em>Stop recognition</em> button, or <em>OCR, Stop
+recognition</em>. Downloads and training have a <em>Stop</em> button too; it has the focus, so
+<kbd>Enter</kbd> or <kbd>Escape</kbd> stops at once.</p>
+<p>Before OCR the C core improves the image: contrast, light-on-dark inversion,
+straightening tilted pages, noise removal, sharpening and black-and-white conversion. Choose the
+engine in <em>OCR menu, OCR engine</em> (Tesseract is the default) and set it up in <em>OCR
+menu, OCR settings</em>. Recognising the next page in advance can be turned off in <em>OCR
+settings, General</em>.</p>
+<h3>OCR settings</h3>
+<ul>
+<li><strong>General</strong>: the default engine; <strong>OCR accuracy</strong>: Recommended
+(best accuracy: a page that reads with low confidence is read a second time in black and white,
+and the better reading is kept), Fast, or Custom (then the image preparation settings below it
+are used); automatic recognition of pages without text, of the next page and of pages reached by
+mouse scrolling; clean-up, page numbers and running headers.</li>
+<li><strong>Tesseract</strong>: first the document language, then the Tesseract engine and its
+language data (see below).</li>
+<li><strong>Performance</strong>: the computer's processor cores and memory, and the recommended
+priority and number of cores for OCR and training. <em>Automatic</em> (the default) always uses
+the recommendation. Low keeps the screen reader smooth even on a slow computer; Normal makes OCR
+fastest but the screen reader may slow down. <em>Use recommended settings</em> goes back to the
+recommendation.</li>
+<li><strong>Chrome</strong>, <strong>Gemini</strong>, <strong>Sarvam AI</strong> and
+<strong>Google Vision</strong>: the other engines.</li>
+</ul>
+<h3>Image files</h3>
+<p>Sharada Reader opens photos, scans and screenshots in almost every format: PNG, JPEG, TIFF (several
+pages), BMP, GIF, WebP, AVIF, JPEG 2000, TGA, PCX, PSD, ICO, QOI, PBM/PGM/PPM and more. The text
+is recognised as soon as the image opens. <em>Tools, Preferences, Images</em> sets how:</p>
+<ul>
+<li>Recognise the text when an image is opened (on/off).</li>
+<li>OCR engine for images: the one of the OCR menu, or always Tesseract, Chrome OCR or Google
+Vision.</li>
+<li>Kind of images: Automatic, Documents and scanned pages, or Photos and screenshots (text
+anywhere on the picture, light text on dark background). Automatic tries both when little text
+is found.</li>
+<li>Enlarge small images such as screenshots, so the letters are big enough for OCR.</li>
+<li>Turn photos the way the camera was held, and turn sideways or upside-down images.</li>
+</ul>
+<p>Transparent images are put on a white background before recognition.</p>
+<h3>Indian languages (Sanskrit, Hindi, Kannada, Telugu, Tamil, Malayalam and more)</h3>
+<p>Sharada Reader is tuned for Indian scripts:</p>
+<ul>
+<li><strong>Automatic language</strong> (the default): each page is first read with all script
+models, the main script is detected, and the page is read again with the right language.
+For Devanagari, Sanskrit, Hindi and Marathi are told apart automatically (or choose one in
+OCR settings, Tesseract).</li>
+<li>Each Indian language is paired with its <strong>script model</strong> (for example Kannada +
+script/Kannada) and the "best" models are used. On test scans this lowered the character
+error rate from about 5.6% to 0.1%.</li>
+<li><strong>Purification</strong> of the recognised text (C core): Unicode NFC normalisation,
+invisible joiners removed, modern Malayalam chillu letters (ൻ ൾ ർ), anusvara instead of a
+misread zero (ಂ not ೦), dandas (। ॥) instead of "|", spaces inside words and stray symbols
+removed.</li>
+<li><strong>Page numbers and running headers</strong> are left out of the recognised text, so
+reading flows from page to page. In OCR menu, OCR settings, General, untick
+"Leave out page numbers" or "Leave out running headers and footers" to keep them
+(then recognise the page again with Ctrl+Shift+O). A header without a page
+number is recognised once it has been seen on another page of the same book, so on the
+first page you recognise it may still appear.</li>
+<li>Saved Word and HTML files are marked with the right language (kn, sa, hi, te, ta, ml...) so
+screen readers switch to the right voice. Read aloud chooses a Windows voice of the page's
+language when one is installed.</li>
+</ul>
+<p><strong>Old non-Unicode fonts.</strong> Many Kannada, Hindi and Sanskrit documents were typed
+in Word with old fonts such as Nudi, Baraha, Shree or Kruti Dev. Their PDFs contain a text layer
+that reads as nonsense (for example "PÀ£ÀßqÀ"). Sharada Reader detects such pages, treats them like
+scanned pages and recognises them with OCR automatically.</p>
+<p><strong>Quality report.</strong> After OCR Sharada Reader says which language it used and how
+confident the engine was (for example "Sanskrit, confidence 57%, poor quality, please check the
+text"). Old or damaged prints give lower confidence; the language of a book is remembered from
+page to page, so after the first pages each page is read in a single pass.</p>
+<p><strong>Difficult scans.</strong> When Tesseract gives poor results for a book, try Chrome OCR
+(see below): it is often much better on old or unclear prints.</p>
+<p><strong>First use.</strong> When OCR needs the engine or language data that is not on the
+computer yet, Sharada Reader offers to download exactly what is missing (internet needed). They are
+kept in the <code>data</code> folder of Sharada Reader.</p>
+<h3>Choosing the OCR language</h3>
+<p><em>OCR menu, OCR settings, Tesseract</em>, <strong>Document language</strong>:</p>
+<ul>
+<li><strong>Auto detected</strong>: the script of every page is detected. Then <strong>Devanagari
+pages are in</strong> appears: Sanskrit, Hindi or Marathi, or let Sharada Reader decide from the
+words.</li>
+<li><strong>User selected languages</strong> (recommended for Indian languages): a list appears
+below; tick the languages of your books, for example Kannada and English, or Sanskrit and
+Hindi. Only the language data of these languages is needed.</li>
+<li>Or one language from the list, such as Kannada or Sanskrit.</li>
+</ul>
+<p>The line below says whether the language data is installed. <strong>Download missing
+data</strong> fetches exactly what the chosen languages need. <strong>Manage languages</strong>
+lists every OCR language: tick a language to download it, untick it to remove it. Gemini and
+Sarvam AI use the same document language.</p>
+<p>Developers can measure accuracy with
+<code>.venv\Scripts\python tools\indic_ocr_benchmark.py</code>.</p>
+<h3>Tesseract (offline, free, 100+ languages)</h3>
+<p><em>OCR menu, OCR settings, Tesseract</em>: <em>Download Tesseract</em> downloads the engine
+(about 50 MB) and installs it in the Sharada Reader folder; Windows may ask for permission. If you
+installed Tesseract yourself, press <em>Find</em>. Choose the language data quality (Best is
+recommended for Indian languages), script models and the page layout here.</p>
+<h3>Google Gemini (online, AI)</h3>
+<p>Gemini, Google's AI model, reads the page image and is very accurate for printed and
+handwritten text in Indian languages. Get an API key in Google AI Studio (the button <em>Get a
+key</em> on the Gemini page opens it; there is a free amount of use), paste it and press
+<em>Test key</em>, then choose <em>OCR, OCR engine, Google Gemini</em>. Google replaces its
+models often, so the model is chosen automatically: the newest Flash model your key may use. If
+Google retires a model, Sharada Reader changes to the one Google names and goes on reading.
+<em>Choose a model</em> lists the models of your key if you want a particular one (for example
+a Pro model). When Google says "too many requests", Sharada Reader waits and asks again, so no
+page is left unread. Page images are sent to Google.</p>
+<h3>Sarvam AI (online, Indian languages)</h3>
+<p>Sarvam AI, an Indian company, reads 22 Indian languages and English with its Sarvam Vision
+model. Get an API key from the Sarvam AI dashboard, paste it on the Sarvam AI page and press
+<em>Test key</em>. Sarvam AI is told the document language chosen on the Tesseract page. Page
+images are sent to Sarvam AI; each page takes a few seconds.</p>
+<p>(Google Antigravity, sometimes mentioned together with Gemini, is a programming tool, not an
+OCR service, so it is not an OCR engine here.)</p>
+<h3>Google Cloud Vision (online, very accurate)</h3>
+<ol>
+<li>Create a Google Cloud project, enable the Cloud Vision API and create an API key (buttons on
+the Google Vision tab open these pages).</li>
+<li>Paste the key, add language hints such as <code>kn, en</code> and press <em>Test key</em>.</li>
+</ol>
+<p>The key is encrypted with Windows DPAPI for your account. Page images are sent to Google;
+Google may charge for use beyond its free monthly quota.</p>
+<h3>Chrome OCR (offline, very accurate)</h3>
+<p>Google Chrome has its own OCR, the one its PDF viewer uses to read scanned PDFs. Sharada Reader
+uses this library directly: it is offline, fast (about a second per page) and very accurate,
+also for Sanskrit, Hindi, Kannada, Telugu, Tamil, Malayalam and other Indian scripts, and it
+needs no downloads in Sharada Reader. Choose it in <em>OCR menu, OCR engine, Chrome OCR</em>. When
+Tesseract is not installed, Sharada Reader uses it automatically.</p>
+<p>The library comes with Google Chrome (about 120 MB, downloaded by Chrome). If it is not on
+the computer yet, press <em>Get Chrome OCR</em> in <em>OCR menu, OCR settings, Chrome</em>: Chrome
+opens its Accessibility settings; turn on the option to extract text from PDF files and leave
+Chrome open for a few minutes. Sharada Reader tells you as soon as Chrome OCR is ready. If it does not
+arrive, open <code>chrome://components</code> in Chrome and press <em>Check for update</em> under
+"Screen AI Library". Without it, the Windows OCR engine is used, which cannot read Indian
+scripts.</p>
+<p><em>OCR menu, OCR status</em> shows whether each engine is ready.</p>
+<h3>OCR training: teach Tesseract your books</h3>
+<p>Old prints, special fonts or Sanskrit with many conjuncts may give the same mistakes on
+every page. You can teach Tesseract the right text, without seeing the page:</p>
+<ol>
+<li>Open a scanned page and choose <em>OCR, Correct lines for training</em>.
+Choose the language. Sharada Reader finds the lines of the page and shows them one at a time in a
+normal text field, with what OCR read: "Line 3 of 24". Correct the text and press
+<kbd>Enter</kbd> (Save and next). <em>Skip line</em> leaves out a line you are not sure
+about, <em>Previous line</em> goes back, <em>Stop correcting</em> or <kbd>Escape</kbd> stops. The picture
+of the line is shown for a sighted helper.</li>
+<li>Do this on several pages: at least 10 lines are needed, 100 or more give a clearly
+better result.</li>
+<li>Choose <em>OCR, Train OCR</em>, the language and Quick, Normal or
+Thorough. Training runs on your computer and takes from one to several minutes.</li>
+<li>From then on Tesseract reads that language with your trained model. <em>Use trained
+models</em> in the same menu turns it off and on; <em>Delete training data</em> removes the
+lines and the model.</li>
+</ol>
+<p>Training needs the Tesseract engine and the "Best" language data (the default).</p>
+</section>
+
+<section id="language">
+<h2>9. Interface language and closing</h2>
+<p><em>Tools, Preferences, General, Interface language</em>: English, ಕನ್ನಡ (Kannada) or
+हिन्दी (Hindi). Menus, dialogs and announcements change after Sharada Reader is restarted. The
+access keys stay the same letters, shown in brackets, for example "ಕಡತ (F)" for the File
+menu.</p>
+<p>Closing Sharada Reader does not ask whether you really want to exit; it only asks whether to
+save the recognised or edited text of the open document.</p>
+</section>
+
+<section id="speech">
+<h2>10. Speech and screen readers</h2>
+<p>Sharada Reader uses a standard Windows rich edit control, so NVDA, JAWS and Narrator read it
+directly. Short announcements (page changes, headings found, OCR finished) are sent to:</p>
+<ul>
+<li>NVDA, through its controller client. When NVDA is running, Sharada Reader first looks for
+the client in the running NVDA's own folder, so an updated NVDA can bring its own; NVDA does not
+include it at present, so the copy installed with Sharada Reader in the <code>lib</code> folder is
+used. The client only works while NVDA is running and works with every current NVDA version;</li>
+<li>JAWS, through its API, when JAWS is running;</li>
+<li>the built-in voice, when "Speak announcements with the built-in voice" is on (for users
+without a screen reader).</li>
+</ul>
+<p>Read aloud: <kbd>F5</kbd> reads from the cursor with the built-in Windows voice, sentence by
+sentence, turning pages automatically. <kbd>F5</kbd> again pauses, <kbd>Shift+F5</kbd> or any key
+stops. The sentence being read is highlighted when no screen reader is running. Choose voice,
+rate and volume in Preferences, Speech.</p>
+</section>
+
+<section id="lowvision">
+<h2>11. Low-vision features</h2>
+<ul>
+<li>Zoom: <kbd>Ctrl+=</kbd> and <kbd>Ctrl+-</kbd> (8 to 72 points); any font via <em>View, Font</em>.</li>
+<li>Colour themes including yellow on black, white on black, black on cream and white on blue;
+<kbd>Ctrl+Shift+T</kbd> cycles through them.</li>
+<li>Full screen: <kbd>F11</kbd>. Line wrapping can be switched off in the View menu.</li>
+<li>Original page image: <kbd>Ctrl+Shift+I</kbd> opens the page picture with zoom
+(<kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> fits the width).</li>
+</ul>
+</section>
+
+<section id="web">
+<h2>12. Web search, dictionary and translation</h2>
+<p>Select text (or place the cursor on a word) and press <kbd>Ctrl+Shift+F</kbd> to search the
+web, <kbd>Ctrl+Shift+D</kbd> to look the word up in the dictionary or <kbd>Ctrl+Shift+R</kbd>
+to translate it. The same commands are in the context menu (Applications key). Choose Google,
+Bing, DuckDuckGo, Wikipedia (English or Kannada), Wiktionary, YouTube or your own address in
+<em>Tools, Web, Search settings</em>.</p>
+</section>
+
+<section id="help">
+<h2>13. Help, log and feedback</h2>
+<ul>
+<li><kbd>F1</kbd> opens this manual, <kbd>Ctrl+F1</kbd> lists every shortcut key.</li>
+<li><em>Help, Send feedback</em> writes a report (optionally with the log) that you can save or
+open in your e-mail program.</li>
+<li><em>Help, Save application log</em> saves the log for support. Logs are in
+<code>%APPDATA%\Sharada Reader\logs</code>; they never contain document text.</li>
+</ul>
+</section>
+
+<section id="keys">
+<h2>14. Keyboard shortcuts</h2>
+<table>
+<caption>Main shortcuts</caption>
+<thead><tr><th scope="col">Keys</th><th scope="col">Action</th></tr></thead>
+<tbody>
+<tr><td>Ctrl+O / Ctrl+W</td><td>Open / close document</td></tr>
+<tr><td>Ctrl+S / Ctrl+Shift+S</td><td>Save / save as</td></tr>
+<tr><td>Ctrl+Alt+B / Ctrl+Shift+B</td><td>Quick braille / braille options and save</td></tr>
+<tr><td>Alt+Enter</td><td>Document properties</td></tr>
+<tr><td>Ctrl+Page Down / Ctrl+Page Up</td><td>Next / previous page</td></tr>
+<tr><td>Ctrl+Shift+G / Ctrl+G</td><td>Go to page (also in the document view) / line</td></tr>
+<tr><td>Ctrl+Alt+H, T, L, P (Shift = back)</td><td>Next heading, table, list, paragraph</td></tr>
+<tr><td>Ctrl+Alt+1..3</td><td>Next heading of level 1..3</td></tr>
+<tr><td>F7</td><td>Elements list</td></tr>
+<tr><td>Ctrl+F2 / F2 / Shift+F2</td><td>Toggle / next / previous bookmark</td></tr>
+<tr><td>Ctrl+Shift+W</td><td>Where am I</td></tr>
+<tr><td>Ctrl+Shift+E</td><td>Document view (like Word) / page view</td></tr>
+<tr><td>Ctrl+Alt+F / Ctrl+Alt+Shift+F</td><td>Next / previous footnote</td></tr>
+<tr><td>F8 / Ctrl+F8</td><td>Read footnote at the cursor / list of footnotes</td></tr>
+<tr><td>Ctrl+1..6 / Ctrl+0</td><td>Heading level 1..6 / normal text</td></tr>
+<tr><td>Ctrl+Shift+L / Ctrl+Alt+N</td><td>Bullets / numbering (document view)</td></tr>
+<tr><td>Ctrl+F / Ctrl+H / F3 / Shift+F3</td><td>Find / replace / next / previous</td></tr>
+<tr><td>Ctrl+Shift+C</td><td>Copy page text</td></tr>
+<tr><td>Ctrl+Shift+O / Ctrl+Alt+O</td><td>OCR this page / several pages</td></tr>
+<tr><td>F5 / Shift+F5</td><td>Read aloud or pause / stop</td></tr>
+<tr><td>Ctrl+= / Ctrl+- / Ctrl+Shift+T / F11</td><td>Zoom in / out / next theme / full screen</td></tr>
+<tr><td>Ctrl+Shift+I</td><td>Original page image</td></tr>
+<tr><td>Ctrl+Shift+F / D / R</td><td>Web search / dictionary / translate</td></tr>
+<tr><td>Ctrl+Shift+Q</td><td>Statistics</td></tr>
+<tr><td>Ctrl+,</td><td>Preferences</td></tr>
+<tr><td>F1 / Ctrl+F1</td><td>Manual / all shortcuts</td></tr>
+</tbody>
+</table>
+</section>
+
+<section id="trouble">
+<h2>15. Troubleshooting</h2>
+<dl>
+<dt>"Native library sharada_native.dll not found"</dt>
+<dd>Installed version: run the setup again. Source version: run build.cmd (it needs GCC; see
+Getting started).</dd>
+<dt>A page says "no text" and OCR does nothing</dt>
+<dd>Open OCR menu, OCR status. Download Tesseract and the language data in OCR menu, OCR settings,
+or add a Google key.</dd>
+<dt>Kannada OCR gives wrong letters</dt>
+<dd>Choose Kannada as the document language in OCR settings, Tesseract, with "Best" data
+quality; raise the resolution to 400 DPI, or use Google Vision with the hint <code>kn</code>.</dd>
+<dt>Ctrl+S asks for a file name</dt>
+<dd>Only text, Markdown and RTF files are saved into themselves. A PDF, Word file or image is
+saved once with Save as; after that Ctrl+S saves to that file.</dd>
+<dt>"liblouis, the braille translator, was not found"</dt>
+<dd>Run the setup again with the braille translator ticked, or (source version) install NVDA and run
+build.cmd, which copies liblouis into <code>data\liblouis</code>.</dd>
+<dt>Duxbury shows the braille as wrong letters</dt>
+<dd>Open the .brf file in Duxbury as "Braille Ready Format" (formatted braille), not as a print
+text file.</dd>
+<dt>The screen reader is slow while OCR runs</dt>
+<dd>Sharada Reader runs OCR, downloads and training in the background at a lower priority and
+leaves processor cores free, and progress messages change at most every two seconds. In
+<em>OCR settings, Performance</em> choose Low priority and fewer cores, or press <em>Use
+recommended settings</em>. On a very slow computer, also use Chrome OCR (much lighter than
+Tesseract) or turn off <em>Recognise the next page in advance</em> in OCR settings, General.</dd>
+<dt>Headings are not detected in a PDF</dt>
+<dd>Some PDFs use the same size for everything. Mark headings yourself with Ctrl+1 to Ctrl+3
+before saving.</dd>
+</dl>
+</section>
+</main>
+</body>
+</html>

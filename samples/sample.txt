@@ -1,0 +1,13 @@
+GETTING STARTED
+
+Sharada Reader opens text files too. Wrapped lines like these are
+joined back into one paragraph so that a screen reader reads them
+smoothly.
+
+1.1 Lists
+- first item
+- second item
+
+Name	City
+Ravi	Mysuru
+Asha	Hubballi

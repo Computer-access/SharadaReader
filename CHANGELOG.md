@@ -1,0 +1,178 @@
+# Changelog
+
+All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
+Versions follow [semantic versioning](https://semver.org); dates are release builds.
+
+## 3.0.0 - 2026-12-01
+
+### Added
+- **OCR in the background**: "Recognise in the background (keep reading)" in the Recognise
+  pages dialog (on by default; also for the toolbar's OCR all) and "Continue in the background"
+  in the progress window. Pages are recognised while you read; a page you go to that is still
+  waiting is recognised next; Where am I tells the progress; Escape stops; the end is announced
+  without interrupting.
+- **Go to page in the document view**: the document's pages are marked, so Go to page
+  (Ctrl+Shift+G), next / previous / first / last page work there and the status bar and Where am
+  I tell the page. A Go to page button on the toolbar.
+- **Footnotes**, so that blind readers know they are there and can read them:
+  - Read from Word files (footnotes and endnotes), HTML (note links and footnote sections),
+    Markdown (`[^1]` and its definition) and PDF files (small raised numbers or symbols in the
+    text and the small notes at the foot of the page; a note is taken only when its reference
+    is on the same page).
+  - In the text a reference reads as "[1]" (endnotes "[i]"). Opening a document says how many
+    footnotes it has; a page turn says "2 footnotes" when the page has some.
+  - Navigate menu: **Next footnote** (Ctrl+Alt+F, add Shift for previous) goes to the reference
+    and reads the note, **Read footnote** (F8) reads the note of the reference at the cursor,
+    **List of footnotes** (Ctrl+F8) lists them all and goes to one. Without a screen reader
+    the note is shown in a window.
+  - Document view: references are marked as superscript, and the footnotes follow the document
+    under a "Footnotes" heading.
+  - Saving: real Word footnotes and endnotes (Word shows and numbers them), HTML footnote links
+    and a footnotes section, Markdown footnotes; RTF, text and braille get a "Footnotes"
+    section at the end; the notes of a PDF page follow that page.
+- **Document view (like Word)** for Word, RTF, HTML and Markdown files (View, Document view,
+  Ctrl+Shift+E; on by default, Preferences, General). The whole document is shown in the Edge
+  WebView2 control with real headings, bulleted and numbered lists, tables and inline bold,
+  italic and underline, so NVDA reads and navigates it as in Word (browse mode H, T, L,
+  NVDA+F7, Ctrl+Alt+arrows in tables, NVDA+F). Editing with the Format menu, Tab between table
+  cells (a new row from the last cell), find and replace with all options, structural
+  navigation, where am I, saving. Program keys are passed out of the control; browser keys that
+  would reload or leave the page are blocked and every navigation away is refused.
+- **Inline formatting kept**: bold, italic and underlined words (not only whole paragraphs) are
+  read from Word, HTML and Markdown files and saved to Word, HTML and Markdown; numbered lists
+  stay numbered. Headings 4 to 6 (Ctrl+4 to Ctrl+6), numbered list (Ctrl+Alt+N).
+- **Lines as in the document**: the lines of PDF, text and Markdown files and of OCR text are
+  shown one below the other as in the file, instead of being joined into one paragraph line
+  (Preferences, General, "Keep the line breaks of the document"; C core flag
+  `SHARADA_AT_KEEP_LINES`, new `sharada_structure_lines_ex`).
+- **File types** page in Preferences: choose which file types Sharada Reader opens; the others
+  are left out of the Open dialog, refused from recent documents, drag and drop and the command
+  line, and removed from the Windows "Open with" menu of the current user.
+- **NVDA**: the controller client is looked for in the running NVDA's own folder first, then the
+  copy in `lib`.
+- **Licence**: GNU GPL version 3 or later (`LICENSE`, licence page in the setup, About box).
+- Tests: `tests/docview_check.py` runs every menu command in every state (nothing open,
+  document view, page view, text file, PDF, after closing) and checks footnotes and the
+  document view; `tests/footnote_samples.py` makes documents with footnotes.
+
+### Fixed
+- Closing the program from the document view could be slow or not finish (the Edge control was
+  given a new page while it was being closed).
+- **Gemini "model no longer available" (404)**: the model is now chosen automatically from the
+  models the key may use (newest stable Flash); a retired model is replaced by the one Google
+  names and the page is read again. *Choose a model* on the Gemini page lists the key's models.
+- **OCR all pages left pages unread**: scanned pages whose text layer is only a page number or
+  a watermark are now treated as scanned pages; "Pages without text" uses the same rule; online
+  engines wait and ask again on "too many requests" (429) or a busy service (5xx), and Stop
+  works while waiting.
+- **Arrow keys across pages**: Down on the last line now says the page number and then reads the
+  first line of the next page; Up on the first line reads the last line of the previous page
+  (the screen reader did not read the new line, because the key press turned the page).
+
+### Changed
+- OCR pages dialog: the From and To page boxes appear only for Page range, and "Also recognise
+  pages that have their own existing text" only for All pages and Page range.
+- Version 3.0.0.
+
+## 2.5.0 - 2026-11-29
+
+### Added
+- **Toolbar** for mouse users: Open, Save, Previous and Next page, OCR page, OCR all pages,
+  Stop, Quick braille, Read aloud, Bigger, Smaller, OCR settings, Help (View, Toolbar hides it).
+- **Mouse wheel page turning**: scrolling on past the end of a page opens the next page (and
+  back to the previous one), with "Recognise pages reached by mouse scrolling" in OCR settings,
+  General (on by default, like Chrome's PDF reader). Preferences, General can switch it off.
+- **New OCR engines** with the user's own API key, stored encrypted:
+  - **Google Gemini** (AI vision model).
+  - **Sarvam AI** Document AI (Sarvam Vision, 22 Indian languages and English).
+- **OCR accuracy** setting: Recommended (best; a page that reads with low confidence is read a
+  second time in black and white and the better reading is kept), Fast, or Custom.
+- **Kannada and Hindi interface** (Preferences, General, Interface language). Translations live in
+  `sharadareader/locale/*.json`; untranslated texts stay in English.
+- `BUILDING.md` (developer guide, separate from the user manual), this changelog,
+  `docs/CODE_SIGNING.md`, `sign.cmd` (Authenticode signing hook in `installer.cmd`),
+  `.gitignore`, `.gitattributes` and a GitHub Actions workflow that builds and tests.
+
+### Changed
+- OCR settings reorganised: General, Tesseract (document language first: Auto detected, User
+  selected languages - recommended for Indian languages - or one language; the list of languages
+  appears only for "User selected"; then the engine and language data), Performance, Chrome,
+  Gemini, Sarvam AI, Google Vision.
+- Closing the program no longer asks "Exit?"; it only asks whether to save recognised or edited
+  text.
+- Braille options: the fourth tab is now called "Automatic braille tables".
+
+## 2.0.0 - 2026-11-25
+
+### Changed
+- **Renamed to Sharada Reader** everywhere: program, folders (`%APPDATA%\SharadaReader`,
+  `C:\Program Files\Sharada Reader`), files and package names. Settings, bookmarks and downloaded
+  OCR data of Odu Reader and Pathaka are taken over; the setup replaces older installations.
+- Progress windows speak less (text changes at most every two seconds) and have a focused
+  **Stop** button (Stop recognition, Stop download, Stop training); Escape also stops.
+- OCR, training and the Chrome OCR helper run at lower priority with a core left free, so the
+  screen reader never stalls. **OCR settings, Performance** shows the computer's cores and memory
+  and recommends a priority and number of cores (Automatic by default).
+
+### Added
+- Recognise the **next page in advance** while reading (OCR settings, General).
+- **OCR, Stop recognition** (and Escape in the text) stops a running OCR at once.
+- Editor: Enter in a list item starts the next item, Enter on an empty item ends the list, Enter
+  at the end of a heading continues with normal text.
+
+### Fixed
+- "The handle is invalid" errors in the installed program (programs were started with an invalid
+  standard input).
+- NVDA controller errors (NVDA restarted, RPC errors) no longer show error messages; the client
+  is loaded again.
+- Very large PDF pages (posters, maps) no longer use hundreds of MB of memory when rendered.
+
+## 1.2.0 - 2026-11-24
+
+### Added
+- **Chrome OCR** uses Chrome's own OCR library (Screen AI, the OCR of Chrome's PDF viewer)
+  directly: offline, about a second per page, very accurate also for Indian scripts; "Get Chrome
+  OCR" helps to download it through Chrome.
+- **OCR training**: correct OCR line by line (screen-reader friendly), then fine-tune Tesseract
+  (`lstmtraining`); trained models are used automatically.
+- **Images**: about 45 image formats (PNG, JPEG, TIFF, WebP, AVIF, JPEG 2000, BMP, GIF, TGA, PSD,
+  ICO...), camera orientation, transparency, enlarging small images, turning sideways pages, and
+  a Preferences, Images tab.
+- Separate **OCR menu**.
+
+### Changed
+- Braille options: the main options first (table as one list, cells, lines), layout, page
+  numbers and the per-script tables on their own tabs; per-script lists show only that
+  language's tables.
+- Page turns announce only the result ("Page 5 of 20"), plus "last page" / "first page".
+- Tesseract is the default OCR engine again.
+
+### Fixed
+- NVDA did not hear page changes: the NVDA controller client is now included.
+- Duplicate access keys in menus and dialogs.
+
+## 1.1.0 - 2026-11-22 (Pathaka)
+
+### Added
+- **Braille (BRF)** with liblouis: Braille ASCII for Duxbury DBT, embossers and notetakers, or
+  Unicode braille; a table per script (Bharati braille, UEB...), braille layout in C (headings,
+  alignment, verse, lists, tables, braille and print page numbers). Quick braille (Ctrl+Alt+B).
+- Ctrl+S saves an opened .txt, .md or .rtf file into itself, in its own encoding.
+- The installer can install for all users (Program Files) or only for the current user.
+
+### Changed
+- Renamed from Odu Reader to Pathaka; Tesseract and OCR languages are downloaded on demand
+  (setup 191 MB to 38 MB); simpler OCR language settings; shorter menu and dialog texts; the
+  arrow-key page turning option moved to Preferences.
+
+## 1.0.0 - 2026-11-20 (Odu Reader)
+
+### Added
+- Accessible reader for PDF, Word, RTF, text, Markdown, HTML and images, page by page in a
+  native rich edit control (NVDA, JAWS, Narrator), with structure recovery (headings, lists,
+  tables), structural navigation, bookmarks, find and replace, editing and saving as Word, RTF,
+  HTML, text and Markdown.
+- OCR with Tesseract, Google Cloud Vision and Windows OCR; Indian-language accuracy work (script
+  models, C purification, automatic script detection), leaving out page numbers and running
+  headers, old non-Unicode font detection.
+- Speech output, read aloud, low-vision themes and zoom, NSIS installer.

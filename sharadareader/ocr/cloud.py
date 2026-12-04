@@ -1,0 +1,338 @@
+"""Online OCR with AI services, each with the user's own API key (stored encrypted):
+
+- Google Gemini (Google AI Studio key): a vision language model reads the page image.
+- Sarvam AI Document AI (Sarvam Vision, made in India for 22 Indian languages and English).
+
+Page images are sent to the service; nothing is sent until the user adds a key and chooses
+the engine.
+"""
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import logging
+import re
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+from .. import native
+from .base import USER_AGENT, OcrCancelled, OcrEngine, OcrError
+from .indic import INDIC
+
+log = logging.getLogger(__name__)
+
+
+def get_key(config, name: str) -> str:
+    stored = config["ocr"].get(name, "")
+    try:
+        return native.lib().unprotect(stored)
+    except Exception:
+        log.warning("could not decrypt %s", name)
+        return ""
+
+
+def set_key(config, name: str, key: str):
+    config["ocr"][name] = native.lib().protect(key.strip()) if key.strip() else ""
+
+
+def _png(image, max_side: int) -> bytes:
+    img = image.convert("RGB")
+    if max(img.size) > max_side:
+        img.thumbnail((max_side, max_side))
+    buf = io.BytesIO()
+    img.save(buf, "PNG", optimize=True)
+    return buf.getvalue()
+
+
+RETRY_CODES = (429, 500, 502, 503, 504)
+
+
+def _http(req: urllib.request.Request, service: str, timeout: int = 120, cancel=None,
+          tries: int = 4) -> bytes:
+    """One request; busy or rate-limited services (429, 5xx) are asked again after a pause,
+    so a long book is not left with unread pages."""
+    for attempt in range(tries):
+        try:
+            return _http_once(req, service, timeout)
+        except OcrError as exc:
+            code = getattr(exc, "status", 0)
+            if code not in RETRY_CODES or attempt == tries - 1:
+                raise
+            m = re.search(r"retry in ([\d.]+)\s*s", str(exc), re.I)
+            wait = min(90.0, float(m.group(1)) + 1 if m else 5.0 * 2 ** attempt)
+            log.info("%s busy (%s); trying again in %.0f s", service, code, wait)
+            if cancel is not None:
+                if cancel.wait(wait):
+                    raise OcrCancelled("stopped")
+            else:
+                time.sleep(wait)
+    raise OcrError(f"{service} did not answer")
+
+
+def _http_once(req: urllib.request.Request, service: str, timeout: int = 120) -> bytes:
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = resp.read()
+            if resp.headers.get("Content-Encoding", "").lower() == "gzip":
+                data = gzip.decompress(data)
+            return data
+    except urllib.error.HTTPError as exc:
+        detail = ""
+        try:
+            body = json.loads(exc.read().decode("utf-8", "replace"))
+            err = body.get("error", body)
+            detail = err.get("message", "") if isinstance(err, dict) else str(err)
+        except Exception:
+            pass
+        if exc.code in (401, 403):
+            detail = detail or "the API key is not valid or has no access"
+        err = OcrError(f"{service} error {exc.code}: {detail or exc.reason}")
+        err.status = exc.code
+        raise err from exc
+    except urllib.error.URLError as exc:
+        raise OcrError(f"Cannot reach {service}: {exc.reason}") from exc
+
+
+def _languages(config) -> list[str]:
+    return [l for l in (config["ocr"].get("languages") or []) if l != "auto"]
+
+
+# ----------------------------------------------------------------------
+# Google Gemini
+# ----------------------------------------------------------------------
+GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_URL = GEMINI_API + "/models/{model}:generateContent"
+GEMINI_KEY_URL = "https://aistudio.google.com/apikey"
+# Google retires Gemini models often (gemini-2.5-flash: "no longer available to new users"), so
+# by default the newest Flash model the key can use is chosen from Google's own model list.
+GEMINI_DEFAULT_MODEL = "automatic"
+GEMINI_SKIP = ("tts", "image", "live", "audio", "embedding", "robotics", "computer-use",
+               "native", "learnlm", "gemma", "aqa")
+_gemini_auto: dict[str, str] = {}       # API key -> chosen model (this session)
+GEMINI_PROMPT = (
+    "You are an OCR engine. Transcribe all the text in this page image exactly as printed, in "
+    "reading order. Keep the original language and script (for example Kannada, Sanskrit, Hindi, "
+    "English) and every diacritic and conjunct. Keep line breaks of verses, a blank line between "
+    "paragraphs, list markers, and table rows with cells separated by tab characters. Do not "
+    "translate, correct, summarise or explain anything, and do not add any text of your own. "
+    "If there is no text, answer with nothing.")
+
+
+def _model_rank(name: str) -> tuple:
+    """Higher is better: stable before preview/experimental, newest version, Flash before
+    Flash-Lite, the plain name before dated variants."""
+    m = re.search(r"gemini-(\d+)(?:\.(\d+))?", name)
+    ver = (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+    unstable = any(w in name for w in ("preview", "exp", "experimental"))
+    return (not unstable, ver, "lite" not in name, not re.search(r"-\d{3,}", name), -len(name))
+
+
+def gemini_models(key: str) -> list[str]:
+    """Gemini models this key may use for reading images (generateContent), best first."""
+    names, token = [], ""
+    for _ in range(10):
+        url = GEMINI_API + "/models?pageSize=1000" + (f"&pageToken={token}" if token else "")
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT,
+                                                   "x-goog-api-key": key})
+        data = json.loads(_http(req, "Gemini", 60).decode("utf-8"))
+        for m in data.get("models") or []:
+            name = str(m.get("name", "")).removeprefix("models/")
+            if ("generateContent" in (m.get("supportedGenerationMethods") or [])
+                    and name.startswith("gemini") and not any(w in name for w in GEMINI_SKIP)):
+                names.append(name)
+        token = data.get("nextPageToken") or ""
+        if not token:
+            break
+    return sorted(set(names), key=_model_rank, reverse=True)
+
+
+def best_gemini_model(models: list[str]) -> str:
+    flash = [m for m in models if "flash" in m]
+    return (flash or models or [""])[0]
+
+
+def _suggested_model(message: str) -> str:
+    """Google's 404 text names the replacement: "... use models/gemini-3.8-flash ..."."""
+    m = re.search(r"models/(gemini[\w.\-]*\w)", message.split("is no longer")[-1])
+    return m.group(1) if m else ""
+
+
+class GeminiEngine(OcrEngine):
+    key = "gemini"
+    title = "Google Gemini OCR (online)"
+
+    def wants_preprocessing(self) -> bool:
+        return False
+
+    def check(self) -> tuple[bool, str]:
+        if not get_key(self.config, "gemini_api_key"):
+            return False, ("No Gemini API key. Add it in the OCR menu, OCR settings, Gemini.")
+        model = self.ocr.get("gemini_model") or "automatic (newest Flash model)"
+        return True, f"API key configured, model {model} (pages are sent to Google)"
+
+    def _model(self, key: str) -> str:
+        chosen = (self.ocr.get("gemini_model") or "").strip()
+        if chosen and chosen.lower() != GEMINI_DEFAULT_MODEL:
+            return chosen.removeprefix("models/")
+        if key not in _gemini_auto:
+            _gemini_auto[key] = best_gemini_model(gemini_models(key)) or "gemini-flash-latest"
+            log.info("Gemini model chosen automatically: %s", _gemini_auto[key])
+        return _gemini_auto[key]
+
+    def recognize(self, image, api_key: str | None = None) -> str:
+        key = api_key or get_key(self.config, "gemini_api_key")
+        if not key:
+            raise OcrError("The Gemini API key is not configured.")
+        model = self._model(key)
+        prompt = GEMINI_PROMPT
+        langs = [INDIC[l].english for l in _languages(self.config) if l in INDIC]
+        if langs:
+            prompt += " The page is in " + ", ".join(langs) + "."
+        body = {"contents": [{"parts": [
+                    {"text": prompt},
+                    {"inline_data": {"mime_type": "image/png",
+                                     "data": native.lib().base64(_png(image, 3072))}}]}],
+                "generationConfig": {"temperature": 0}}
+        try:
+            data = self._generate(model, body, key)
+        except OcrError as exc:
+            if getattr(exc, "status", 0) != 404:
+                raise
+            # the model was retired: take the one Google names, else the best one available
+            new = _suggested_model(str(exc))
+            if not new or new == model:
+                new = best_gemini_model([m for m in gemini_models(key) if m != model])
+            if not new:
+                raise
+            log.warning("Gemini model %s is not available (%s); using %s", model, exc, new)
+            _gemini_auto[key] = new
+            if (self.ocr.get("gemini_model") or "").strip() == model:
+                self.ocr["gemini_model"] = ""          # back to automatic
+            data = self._generate(new, body, key)
+        cands = data.get("candidates") or []
+        if not cands:
+            reason = (data.get("promptFeedback") or {}).get("blockReason", "no answer")
+            raise OcrError(f"Gemini gave no text ({reason}).")
+        parts = (cands[0].get("content") or {}).get("parts") or []
+        text = "".join(p.get("text", "") for p in parts)
+        return re.sub(r"^```[a-z]*\n|\n```\s*$", "", text.strip())   # no code fences
+
+    def _generate(self, model: str, body: dict, key: str) -> dict:
+        req = urllib.request.Request(
+            GEMINI_URL.format(model=model), data=json.dumps(body).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/json", "User-Agent": USER_AGENT,
+                     "x-goog-api-key": key})
+        return json.loads(_http(req, "Gemini", 180, self.cancel).decode("utf-8"))
+
+
+# ----------------------------------------------------------------------
+# Sarvam AI Document AI
+# ----------------------------------------------------------------------
+SARVAM_API = "https://api.sarvam.ai/doc-ai/v1"
+SARVAM_KEY_URL = "https://dashboard.sarvam.ai"
+SARVAM_TAGS = {"or": "od"}          # Sarvam writes Odia as od-IN
+
+
+def sarvam_language(config) -> str:
+    """BCP-47 language of the document for Sarvam ("kn-IN", "sa-IN"...); "" = let it decide."""
+    for l in _languages(config):
+        if l in INDIC:
+            tag = INDIC[l].bcp47
+            return f"{SARVAM_TAGS.get(tag, tag)}-IN"
+        if l == "eng":
+            return "en-IN"
+    return ""
+
+
+def _multipart(fields: dict, file_name: str, file_bytes: bytes, mime: str) -> tuple[bytes, str]:
+    boundary = "----sharada" + uuid.uuid4().hex
+    out = io.BytesIO()
+    for name, value in fields.items():
+        out.write(f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n"
+                  f"{value}\r\n".encode("utf-8"))
+    out.write(f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; "
+              f"filename=\"{file_name}\"\r\nContent-Type: {mime}\r\n\r\n".encode("utf-8"))
+    out.write(file_bytes)
+    out.write(f"\r\n--{boundary}--\r\n".encode("utf-8"))
+    return out.getvalue(), f"multipart/form-data; boundary={boundary}"
+
+
+def _html_to_text(s: str) -> str:
+    """Tables come back as HTML: rows as lines, cells separated by tabs."""
+    if "<" not in s:
+        return s
+    s = re.sub(r"</t[dh]>\s*", "\t", s, flags=re.I)
+    s = re.sub(r"</tr>|<br\s*/?>|</p>", "\n", s, flags=re.I)
+    s = re.sub(r"<[^>]+>", "", s)
+    import html
+    return "\n".join(l.rstrip("\t ") for l in html.unescape(s).splitlines())
+
+
+class SarvamEngine(OcrEngine):
+    key = "sarvam"
+    title = "Sarvam AI OCR (online, Indian languages)"
+
+    def wants_preprocessing(self) -> bool:
+        return False
+
+    def check(self) -> tuple[bool, str]:
+        if not get_key(self.config, "sarvam_api_key"):
+            return False, ("No Sarvam AI API key. Add it in the OCR menu, OCR settings, Sarvam AI.")
+        lang = sarvam_language(self.config) or "Indian languages (automatic)"
+        return True, f"API key configured, language {lang} (pages are sent to Sarvam AI)"
+
+    def _request(self, path: str, key: str, data=None, ctype=None, method="GET"):
+        headers = {"api-subscription-key": key, "User-Agent": USER_AGENT,
+                   "Accept-Encoding": "gzip"}
+        if ctype:
+            headers["Content-Type"] = ctype
+        req = urllib.request.Request(SARVAM_API + path, data=data, method=method, headers=headers)
+        return json.loads(_http(req, "Sarvam AI", 180, self.cancel).decode("utf-8"))
+
+    def recognize(self, image, api_key: str | None = None) -> str:
+        key = api_key or get_key(self.config, "sarvam_api_key")
+        if not key:
+            raise OcrError("The Sarvam AI API key is not configured.")
+        fields = {"output_format": "md", "content_type": "printed"}
+        lang = sarvam_language(self.config)
+        if lang:
+            fields["language"] = lang
+        body, ctype = _multipart(fields, "page.png", _png(image, 4000), "image/png")
+        job = self._request("/job/parse", key, body, ctype, "POST")
+        job_id = job.get("job_id")
+        if not job_id:
+            raise OcrError("Sarvam AI did not start the recognition.")
+        end = time.monotonic() + 300
+        status = job.get("status", "pending")
+        while status in ("pending", "running"):
+            if self.cancel is not None and self.cancel.wait(2):
+                raise OcrCancelled("stopped")
+            if self.cancel is None:
+                time.sleep(2)
+            if time.monotonic() > end:
+                raise OcrError("Sarvam AI took too long.")
+            status = self._request(f"/job/{job_id}/status", key).get("status", "failed")
+        if status in ("failed", "rejected"):
+            raise OcrError(f"Sarvam AI could not read the page ({status}).")
+        res = self._request(f"/job/{job_id}/results", key)
+        blocks = []
+
+        def collect(obj):
+            if isinstance(obj, dict):
+                if "text" in obj and ("reading_order" in obj or "block_id" in obj):
+                    blocks.append(obj)
+                    return
+                for v in obj.values():
+                    collect(v)
+            elif isinstance(obj, list):
+                for v in obj:
+                    collect(v)
+
+        collect(res)
+        blocks.sort(key=lambda b: (b.get("page", b.get("page_number", 0)) or 0,
+                                   b.get("reading_order", 0) or 0))
+        return "\n\n".join(_html_to_text(str(b.get("text", ""))).strip() for b in blocks
+                           if str(b.get("text", "")).strip())
