@@ -1,11 +1,24 @@
 # Builds the C core with GCC and runs the tests on every push and pull request.
-# (Tesseract, liblouis and the OCR languages are not downloaded here, so the tests that
-# need them are skipped.)
+# liblouis (64-bit, from its GitHub release, checked with SHA-256) is put into data\liblouis,
+# so the braille tests run here too and the installer contains the braille translator.
+# A version tag (v3.0.0) or "Run workflow" also makes the installer; a tag publishes a
+# GitHub release with dist\SharadaReader-<version>-setup.exe attached.
+# (Tesseract and the OCR languages are downloaded by users inside Sharada Reader.)
 name: build
 
 on:
   push:
+    branches: [main, master]
+    tags: ["v*", "V*"]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  LIBLOUIS_VERSION: "3.40.0"
+  LIBLOUIS_SHA256: "3a72c502598f3eff4692a26421754491818b280f6b8f858ef148baaa1d076bb6"
 
 jobs:
   windows:
@@ -22,6 +35,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: liblouis (braille translator)
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\liblouis.zip"
+          Invoke-WebRequest "https://github.com/liblouis/liblouis/releases/download/v$env:LIBLOUIS_VERSION/liblouis-$env:LIBLOUIS_VERSION-win64.zip" -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:LIBLOUIS_SHA256) { throw "liblouis zip has the wrong SHA-256: $hash" }
+          $tmp = "$env:RUNNER_TEMP\liblouis"
+          Expand-Archive $zip $tmp -Force
+          $dll = Get-ChildItem $tmp -Recurse -Filter liblouis.dll | Select-Object -First 1
+          $tables = Get-ChildItem $tmp -Recurse -Directory -Filter tables | Where-Object { Test-Path "$($_.FullName)\en-us-g2.ctb" } | Select-Object -First 1
+          if (-not $dll -or -not $tables) { Get-ChildItem $tmp -Recurse | Select-Object -First 50 FullName; throw "liblouis.dll or tables not found in the zip" }
+          New-Item -ItemType Directory -Force data\liblouis | Out-Null
+          Copy-Item $dll.FullName data\liblouis\
+          Copy-Item $tables.FullName data\liblouis\tables -Recurse
+          "liblouis ${env:LIBLOUIS_VERSION}: $($dll.FullName), $((Get-ChildItem data\liblouis\tables).Count) tables"
+
       - name: Build the C core and the Python environment
         shell: cmd
         env:
@@ -37,3 +67,32 @@ jobs:
         run: |
           for /f "delims=" %%M in ('msys2 -c "cygpath -w /mingw64/bin"') do set "PATH=%%M;%PATH%"
           call test.cmd
+
+      - name: NSIS
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+
+      - name: Program and installer
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        shell: cmd
+        env:
+          SHARADA_NOPAUSE: "1"
+        run: |
+          for /f "delims=" %%M in ('msys2 -c "cygpath -w /mingw64/bin"') do set "PATH=%%M;%PATH%"
+          call installer.cmd notest
+
+      - name: Upload the installer
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SharadaReader-setup
+          path: dist/SharadaReader-*-setup.exe
+          if-no-files-found: error
+
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/SharadaReader-*-setup.exe

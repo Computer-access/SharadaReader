@@ -199,22 +199,28 @@ class Sapi:
             log.debug("voice lookup failed", exc_info=True)
         return False
 
+    # SAPI raises COM errors when there is no sound output (no audio device, a removed headset,
+    # a Remote Desktop session without sound); reading must not stop the program then.
+    def _call(self, what: str, *args):
+        if not self.voice:
+            return
+        try:
+            getattr(self.voice, what)(*args)
+        except Exception:
+            log.warning("SAPI %s failed (no sound output?)", what, exc_info=True)
+
     def speak(self, text: str, interrupt: bool = True):
-        if self.voice:
-            flags = SVSF_ASYNC | SVSF_IS_NOT_XML | (SVSF_PURGE if interrupt else 0)
-            self.voice.Speak(text, flags)
+        flags = SVSF_ASYNC | SVSF_IS_NOT_XML | (SVSF_PURGE if interrupt else 0)
+        self._call("Speak", text, flags)
 
     def stop(self):
-        if self.voice:
-            self.voice.Speak("", SVSF_ASYNC | SVSF_PURGE)
+        self._call("Speak", "", SVSF_ASYNC | SVSF_PURGE)
 
     def pause(self):
-        if self.voice:
-            self.voice.Pause()
+        self._call("Pause")
 
     def resume(self):
-        if self.voice:
-            self.voice.Resume()
+        self._call("Resume")
 
     def is_speaking(self) -> bool:
         if not self.voice:

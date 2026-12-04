@@ -277,6 +277,7 @@ class OcrTests(unittest.TestCase):
         self.assertLess(abs(lib.estimate_skew(fixed.tobytes(), *fixed.size)), 0.6)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    @unittest.skipIf(os.environ.get("CI"), "Chrome OCR is not set up on build machines")
     def test_chrome_windows_ocr(self):
         from sharadareader.ocr import ChromeOcrEngine, recognize_image
         eng = ChromeOcrEngine(self.cfg)
