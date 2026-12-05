@@ -5,6 +5,9 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
 
 ## Unreleased
 
+- Code signing policy (SignPath Foundation) and privacy policy in the README; the release build sends
+  the setup for free signing once the project is approved.
+
 ### Added
 - **Scan with camera** (File menu, Ctrl+Shift+K): photos of pages with a webcam, document camera or a
   phone used as a webcam, through the camera system of Windows (nothing to install). The pages are kept

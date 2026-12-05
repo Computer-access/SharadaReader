@@ -17,10 +17,27 @@ yours). Requirements, in short:
    computer, so SignPath can verify that the signed file comes from the published sources.
 3. Apply at https://signpath.org/apply with the repository address.
 
-After approval: add the SignPath GitHub Action to the release workflow (a step after
-`installer.cmd` that submits `dist\SharadaReader\SharadaReader.exe` and the setup for signing),
-following the SignPath documentation for GitHub Actions. The repository's
-`.github/workflows/build.yml` already builds and tests on every push and is the starting point.
+Already prepared in this repository:
+- the README has the **Code signing policy** section (attribution line, team roles) and the privacy
+  policy (also `PRIVACY.md`);
+- the setup and `SharadaReader.exe` carry the same product name (`Sharada Reader`) and version, both
+  from `sharadareader/config.py` (`APP_NAME`, `APP_VERSION`);
+- `.github/workflows/build.yml` sends the setup to SignPath on a version tag, and releases the signed
+  setup. The step is skipped until the repository variable `SIGNPATH_ORGANIZATION_ID` exists.
+
+Conditions for the team: two-factor sign-in (MFA) for everyone with write access and every SignPath
+user, and every release signing request approved by hand in SignPath by an approver (an owner of
+Computer-access).
+
+After approval, once:
+1. In the SignPath web app: a project with the slug `sharada-reader`; a signing policy `release-signing`;
+   an artifact configuration `setup` with the content of `.signpath/setup-artifact-configuration.xml`;
+   link the project to this GitHub repository (Trusted Build System: GitHub.com).
+2. On GitHub, Settings, Secrets and variables, Actions: secret `SIGNPATH_API_TOKEN` (API token of a
+   SignPath CI user) and variable `SIGNPATH_ORGANIZATION_ID`.
+3. Make a release with a version tag (for example v3.1.0). Approve the signing request in SignPath.
+
+The Microsoft Store package (MSIX) is not signed here: Microsoft signs it when it is published.
 
 ## Signing with your own certificate
 

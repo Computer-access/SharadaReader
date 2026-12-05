@@ -77,6 +77,25 @@ double-click `build_test_run.cmd`; `installer.cmd` makes the setup.
 - [CHANGELOG.md](CHANGELOG.md) - what changed in every version
 - [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md) - signing the program and the setup
 
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by
+[SignPath Foundation](https://signpath.org).
+
+- Committers and reviewers: [members of Computer-access](https://github.com/orgs/Computer-access/people)
+- Approvers: [owners of Computer-access](https://github.com/orgs/Computer-access/people?query=role%3Aowner)
+
+Only setup files built by GitHub Actions from the source code in this repository are signed. Every signing
+request is approved by hand by an approver. The Microsoft Store version (MSIX) is signed by Microsoft.
+Details: [docs/CODE_SIGNING.md](docs/CODE_SIGNING.md).
+
+## Privacy policy
+
+This program will not transfer any information to other networked systems unless specifically requested by
+the user or the person installing or operating it. Documents, recognised text and camera photos stay on your
+computer; online OCR, downloads and web searches happen only when you choose them. See
+[PRIVACY.md](PRIVACY.md).
+
 ## Licence
 
 Copyright (C) 2026 the Sharada Reader contributors.

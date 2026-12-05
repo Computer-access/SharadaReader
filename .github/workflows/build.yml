@@ -84,11 +84,35 @@ jobs:
           call installer.cmd notest
 
       - name: Upload the installer
+        id: upload-setup
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@v4
         with:
           name: SharadaReader-setup
           path: dist/SharadaReader-*-setup.exe
+          if-no-files-found: error
+
+      # Free code signing by SignPath Foundation (docs/CODE_SIGNING.md). Skipped until the repository
+      # variable SIGNPATH_ORGANIZATION_ID exists; until then the unsigned setup is released.
+      - name: Sign the setup (SignPath Foundation)
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') }}
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: sharada-reader
+          signing-policy-slug: release-signing
+          artifact-configuration-slug: setup
+          github-artifact-id: ${{ steps.upload-setup.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Upload the signed setup
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: SharadaReader-setup-signed
+          path: signed/*.exe
           if-no-files-found: error
 
       # Microsoft Store package (MSIX). The Store signs it; it is uploaded in Partner Center, not
@@ -116,4 +140,4 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/SharadaReader-*-setup.exe
+          files: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && 'signed/*.exe' || 'dist/SharadaReader-*-setup.exe' }}
