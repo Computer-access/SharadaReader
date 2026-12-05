@@ -14,7 +14,7 @@ from pathlib import Path
 import wx
 
 from . import exporters, native
-from .config import APP_NAME, APP_TAGLINE, APP_VERSION, LOG_FILE_NAME, PROGRAM_DIR, log_dir
+from .config import APP_NAME, APP_TAGLINE, APP_VERSION, LOG_FILE_NAME, PROGRAM_DIR, explorer_path, log_dir
 from .dialogs import (FIND_ALL, FIND_NEXT, REPLACE, REPLACE_ALL, BrailleDialog, ChoiceListDialog,
                       ProgressWindow, TrainingLinesDialog,
                       ElementsDialog, FeedbackDialog, FindDialog, FindState, OcrConfigDialog,
@@ -249,6 +249,8 @@ class MainFrame(wx.Frame):
         mb.Append(self._menu("&File", [
             ("&Open...\tCtrl+O", self.on_open, "Open a PDF, Word, RTF, text, HTML or image file"),
             ("&Recent documents", self.recent_menu),
+            ("Scan with ca&mera...\tCtrl+Shift+K", self.on_camera_scan,
+             "Take photos of pages with a camera and read them"),
             ("&Close\tCtrl+W", lambda e: self.close_document(), "Close the document"),
             None,
             ("&Save\tCtrl+S", self.on_save, "Save changes"),
@@ -424,7 +426,7 @@ class MainFrame(wx.Frame):
             None,
             ("Send &feedback...", self.on_feedback, "Report a problem or an idea"),
             ("Save &log...", self.on_save_log, "Save the log file for support"),
-            ("&Open log folder", lambda e: os.startfile(str(log_dir())), "Folder with the log files"),
+            ("&Open log folder", lambda e: os.startfile(str(explorer_path(log_dir()))), "Folder with the log files"),
             None,
             ("&About Sharada Reader", self.on_about, "Version information"),
         ]), "&Help")
@@ -886,6 +888,18 @@ class MainFrame(wx.Frame):
             if d.ShowModal() == wx.ID_OK:
                 self.open_path(d.GetPath())
 
+    def on_camera_scan(self, evt=None):
+        """File, Scan with camera: photos of pages become one image file that is opened and read."""
+        from .dialogs import CameraScanDialog
+        dlg = CameraScanDialog(self, self.config, self.announce)
+        try:
+            ok = dlg.ShowModal() == wx.ID_OK and dlg.result
+            path = dlg.result
+        finally:
+            dlg.Destroy()
+        if ok:
+            self.open_path(path, check_type=False)     # also when images are off in File types
+
     def on_recent(self, evt):
         path = self.history.GetHistoryFile(evt.GetId() - wx.ID_FILE1)
         if not os.path.exists(path):
@@ -910,8 +924,8 @@ class MainFrame(wx.Frame):
                                     "Password required") as d:
             return d.GetValue() if d.ShowModal() == wx.ID_OK else None
 
-    def open_path(self, path: str):
-        if not is_supported(path, self.config):
+    def open_path(self, path: str, check_type: bool = True):
+        if check_type and not is_supported(path, self.config):
             group = group_of(path)
             if group is not None or not is_supported("x.txt", self.config):
                 what = tr(group_label(group) if group else "Other files")

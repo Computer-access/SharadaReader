@@ -42,6 +42,55 @@ def log_dir() -> Path:
     return d
 
 
+_family: str | None = None
+
+
+def package_family_name() -> str:
+    """The MSIX package family name when Sharada Reader runs from the Microsoft Store package,
+    else "" (installed with the setup program, or run from the project folder)."""
+    global _family
+    if _family is None:
+        _family = ""
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                n = wintypes.UINT(0)
+                k32 = ctypes.windll.kernel32
+                if k32.GetCurrentPackageFamilyName(ctypes.byref(n), None) == 122:   # buffer too small
+                    buf = ctypes.create_unicode_buffer(n.value)
+                    if k32.GetCurrentPackageFamilyName(ctypes.byref(n), buf) == 0:
+                        _family = buf.value
+            except (AttributeError, OSError):
+                pass
+    return _family
+
+
+def is_packaged() -> bool:
+    return bool(package_family_name())
+
+
+def explorer_path(p: Path) -> Path:
+    """The folder as File Explorer sees it. In the Store package, Windows keeps what the program
+    writes under AppData in the package's own folder (...\\Packages\\<family>\\LocalCache\\...);
+    Explorer, outside the package, finds it only there."""
+    family = package_family_name()
+    local = os.environ.get("LOCALAPPDATA", "")
+    if not family or not local:
+        return p
+    cache = Path(local) / "Packages" / family / "LocalCache"
+    for env, sub in (("APPDATA", "Roaming"), ("LOCALAPPDATA", "Local")):
+        base = os.environ.get(env, "")
+        try:
+            rel = Path(p).resolve().relative_to(Path(base).resolve()) if base else None
+        except ValueError:
+            rel = None
+        if rel is not None:
+            mapped = cache / sub / rel
+            return mapped if mapped.exists() else p
+    return p
+
+
 FROZEN = bool(getattr(sys, "frozen", False))      # installed build (PyInstaller)
 # folder that holds docs\, data\ and lib\: the project folder, or the folder of SharadaReader.exe
 PROGRAM_DIR = Path(sys.executable).resolve().parent if FROZEN \
@@ -197,6 +246,13 @@ DEFAULTS: dict = {
         "enlarge": True,            # enlarge small images (screenshots) before OCR
         "exif_rotate": True,        # turn photos the way the camera recorded
         "detect_rotation": True,    # turn sideways / upside-down images (Tesseract OSD)
+        "camera_id": "",            # camera for File, Scan with camera; "" = automatic
+        "camera_name": "",          # its name, to say which one is missing
+        "camera_delay": 2,          # seconds before each photo (steady the page, let it focus)
+        "camera_auto_capture": True,  # Guide me takes the photo by itself when the page is in place
+        "camera_turn": "auto",      # turn camera photos: auto | 0 | 90 | 180 | 270 (degrees clockwise)
+        "camera_turns": {},         # what Automatic found for each camera: id -> degrees
+        "camera_folder": "",        # where camera scans are kept; "" = Documents\Sharada Reader\Camera scans
     },
     "braille": {
         "output": "brf",            # brf (Braille ASCII) | unicode (Unicode braille text)

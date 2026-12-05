@@ -13,6 +13,7 @@ a = Analysis(
     binaries=[(str(ROOT / "build" / "sharada_native.dll"), "sharadareader")] +
              collect_dynamic_libs("wx"),
     datas=[(str(ROOT / "sharadareader" / "ocr" / "winocr.ps1"), "sharadareader/ocr"),
+           (str(ROOT / "sharadareader" / "camera.ps1"), "sharadareader"),
            (str(ROOT / "sharadareader" / "locale" / "*.json"), "sharadareader/locale")],
     hiddenimports=["win32com.client", "win32gui", "pythoncom", "pywintypes",
                    "sharadareader.app", "sharadareader.dialogs", "sharadareader.docview",

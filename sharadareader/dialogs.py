@@ -15,8 +15,9 @@ import wx
 from . import ocr as ocr_pkg
 from pathlib import Path
 
-from .config import APP_NAME, data_dirs, tessdata_dir
+from .config import APP_NAME, data_dirs, explorer_path, tessdata_dir
 from .editor import THEMES
+from .i18n import tr
 from .ocr import chrome_ocr, google_vision, tesseract
 from .ocr.indic import INDIC
 from .ocr.tesseract import TesseractEngine
@@ -726,7 +727,7 @@ class OcrConfigDialog(wx.Dialog):
         psm = int(self.o.get("psm", 3))
         self.t_psm.SetSelection(psm_keys.index(psm) if psm in psm_keys else 1)
         folder = wx.Button(p, label="Open language data f&older")
-        folder.Bind(wx.EVT_BUTTON, lambda e: os.startfile(str(tessdata_dir())))
+        folder.Bind(wx.EVT_BUTTON, lambda e: os.startfile(str(explorer_path(tessdata_dir()))))
         s.Add(folder, 0, wx.ALL, 6)
         p.SetSizer(s)
         self.t_scripts.Bind(wx.EVT_CHECKBOX, lambda e: self._t_refresh())
@@ -1475,8 +1476,32 @@ class PreferencesDialog(wx.Dialog):
                                     im.get("exif_rotate", True))
         self.img_rotate = self._check(p, ps, "Turn &sideways or upside-down images",
                                       im.get("detect_rotation", True))
+        # File, Scan with camera
+        # (id, name, shown label); the list of connected cameras fills in the background
+        self._cameras = [("", "", "")]
+        saved_id, saved_name = im.get("camera_id", ""), im.get("camera_name", "")
+        if saved_id:
+            self._cameras.append((saved_id, saved_name or saved_id, saved_name or saved_id))
+        self.camera = add_field(p, ps, "Ca&mera for scanning pages:", lambda: wx.Choice(p, choices=[
+            "Automatic (the back camera, or the first one)"] + [s for _, _, s in self._cameras[1:]]))
+        self.camera.SetSelection(1 if saved_id else 0)
+        self._turns = ["auto", "0", "180", "90", "270"]
+        self.camera_turn = add_field(p, ps, "&Turn camera photos:", lambda: wx.Choice(p, choices=[
+            "Automatic (found with the first photo of each camera)", "Do not turn",
+            "Upside down", "A quarter to the right", "A quarter to the left"]))
+        t = str(im.get("camera_turn", "auto"))
+        self.camera_turn.SetSelection(self._turns.index(t) if t in self._turns else 0)
+        self.camera_delay = add_field(p, ps, "&Wait before each photo (seconds):", lambda: wx.SpinCtrl(
+            p, min=0, max=10, initial=int(im.get("camera_delay", 2))), False)
+        from . import camera as camera_mod
+        self.camera_folder = add_field(p, ps, "Keep camera scans in this &folder:", lambda: wx.TextCtrl(
+            p, value=str(camera_mod.scans_folder(config))))
+        b = wx.Button(p, label="C&hoose folder...")
+        b.Bind(wx.EVT_BUTTON, self.on_camera_folder)
+        ps.Add(b, 0, wx.ALL, 6)
         p.SetSizer(ps)
         nb.AddPage(p, "Images")
+        threading.Thread(target=self._list_cameras, daemon=True).start()
 
         # file types
         from . import associations, importers
@@ -1518,6 +1543,32 @@ class PreferencesDialog(wx.Dialog):
         cb.SetValue(bool(value))
         sizer.Add(cb, 0, wx.ALL, 6)
         return cb
+
+    def _list_cameras(self):
+        from . import camera as camera_mod
+        try:
+            cams = camera_mod.list_cameras()
+        except camera_mod.CameraError:
+            cams = []
+        wx.CallAfter(self._cameras_listed, cams)
+
+    def _cameras_listed(self, cams):
+        """The connected cameras; a chosen camera that is not connected now stays in the list."""
+        if not self or not self.camera:
+            return
+        current = self._cameras[self.camera.GetSelection()][0] if self.camera.GetSelection() >= 0 else ""
+        items = [("", "", "")] + [(c.id, c.label, c.label) for c in cams]
+        if current and current not in [i for i, _, _ in items]:
+            name = next((n for i, n, _ in self._cameras if i == current), current)
+            items.append((current, name, tr("{name} (not connected)").format(name=name)))
+        self._cameras = items
+        self.camera.Set([tr("Automatic (the back camera, or the first one)")] + [s for _, _, s in items[1:]])
+        self.camera.SetSelection(next((k for k, (i, _, _) in enumerate(items) if i == current), 0))
+
+    def on_camera_folder(self, evt):
+        with wx.DirDialog(self, "Keep camera scans in this folder", self.camera_folder.GetValue()) as d:
+            if d.ShowModal() == wx.ID_OK:
+                self.camera_folder.SetValue(d.GetPath())
 
     def on_ok(self, evt):
         g, v, sp, ex = (self.config["general"], self.config["view"], self.config["speech"],
@@ -1570,6 +1621,17 @@ class PreferencesDialog(wx.Dialog):
         im["enlarge"] = self.img_enlarge.GetValue()
         im["exif_rotate"] = self.img_exif.GetValue()
         im["detect_rotation"] = self.img_rotate.GetValue()
+        cam_id, cam_name, _shown = self._cameras[max(0, self.camera.GetSelection())]
+        im["camera_id"] = cam_id
+        im["camera_name"] = cam_name if cam_id else ""
+        im["camera_delay"] = self.camera_delay.GetValue()
+        turn = self._turns[max(0, self.camera_turn.GetSelection())]
+        if turn == "auto" and im.get("camera_turn", "auto") != "auto":
+            im["camera_turns"] = {}                 # back to Automatic: find the turn again
+        im["camera_turn"] = turn
+        from . import camera as camera_mod
+        folder = self.camera_folder.GetValue().strip()
+        im["camera_folder"] = "" if not folder or folder == str(camera_mod.scans_folder(None)) else folder
         self.config.save()
         self.EndModal(wx.ID_OK)
 
@@ -1859,3 +1921,383 @@ class PageImageFrame(wx.Frame):
             self.Close()
         else:
             evt.Skip()
+
+
+# ----------------------------------------------------------------------
+# scanning with a camera
+# ----------------------------------------------------------------------
+class CameraScanDialog(wx.Dialog):
+    """Scan pages with a camera. Put a page under the camera and press Enter (Capture page);
+    repeat for every page; Finish and read keeps the pages in one file and opens it, so the text
+    is recognised like any image. After OK, .result is the path of the saved scan."""
+
+    def __init__(self, parent, config, announce: Callable[[str], None]):
+        super().__init__(parent, title="Scan with camera", size=(560, 300),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        import tempfile
+        from . import camera
+        self.camera_mod = camera
+        self.config = config
+        self.announce = announce
+        self.photos: list[str] = []
+        self.result = ""
+        self.device_id = ""
+        self.camera_label = ""
+        self.busy = False
+        self.work = Path(tempfile.mkdtemp(prefix="sharada_camera_"))
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.status = wx.StaticText(self, label="Looking for the camera...")
+        s.Add(self.status, 0, wx.ALL | wx.EXPAND, 8)
+        s.Add(wx.StaticText(self, label=(
+            "Put a page under the camera, keep it still, and press Capture page (Enter). Turn to the "
+            "next page and press it again. When all pages are taken, press Finish and read. "
+            "Check the page (F5) says whether the whole page is in the picture; Guide me keeps "
+            "telling you until it is.")),
+            0, wx.ALL | wx.EXPAND, 8)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        self.capture_btn = wx.Button(self, label="&Capture page")
+        self.check_btn = wx.Button(self, label="Chec&k the page (F5)")
+        self.guide_btn = wx.Button(self, label="&Guide me")
+        self.remove_btn = wx.Button(self, label="&Remove last page")
+        self.finish_btn = wx.Button(self, wx.ID_OK, label="&Finish and read")
+        cancel = wx.Button(self, wx.ID_CANCEL, label="Cancel")
+        for b in (self.capture_btn, self.check_btn, self.guide_btn, self.remove_btn, self.finish_btn, cancel):
+            row.Add(b, 0, wx.RIGHT, 6)
+        s.Add(row, 0, wx.ALL, 8)
+        self.auto_capture = wx.CheckBox(self, label="Capture by &itself when Guide me finds the page in place")
+        self.auto_capture.SetValue(bool(config["images"].get("camera_auto_capture", True)))
+        s.Add(self.auto_capture, 0, wx.ALL, 8)
+        self.SetSizer(s)
+        self.capture_btn.SetDefault()
+        self.capture_btn.Bind(wx.EVT_BUTTON, lambda e: self.on_capture())
+        self.check_btn.Bind(wx.EVT_BUTTON, lambda e: self.on_check())
+        self.guide_btn.Bind(wx.EVT_BUTTON, lambda e: self.on_guide())
+        self.remove_btn.Bind(wx.EVT_BUTTON, lambda e: self.on_remove())
+        self.finish_btn.Bind(wx.EVT_BUTTON, lambda e: self.on_finish())
+        self.Bind(wx.EVT_BUTTON, lambda e: self.on_cancel(), id=wx.ID_CANCEL)
+        self.Bind(wx.EVT_CLOSE, lambda e: self.on_cancel())
+        self.Bind(wx.EVT_CHAR_HOOK, self._on_key)
+        self.guiding = False
+        self._pending = ""                   # capture | cancel, once guiding has let go of the camera
+        self.auto_capture.Bind(wx.EVT_CHECKBOX, self._remember_auto)
+        self._last_said = ""
+        self._same_count = 0
+        self._ok_count = 0
+        self._enable(False)
+        self.CentreOnParent()
+        threading.Thread(target=self._find_camera, daemon=True).start()
+
+    # ----- the camera -----
+    def _find_camera(self):
+        try:
+            cams = self.camera_mod.list_cameras()
+            error = ""
+        except self.camera_mod.CameraError as exc:
+            cams, error = [], str(exc)
+        wx.CallAfter(self._camera_found, cams, error)
+
+    def _camera_found(self, cams, error):
+        if not self:
+            return
+        if error or not cams:
+            wx.MessageBox(error or self.camera_mod._message(self.camera_mod.NO_CAMERA, []),
+                          "Scan with camera", wx.ICON_WARNING, self)
+            self._discard()
+            self.EndModal(wx.ID_CANCEL)
+            return
+        im = self.config["images"]
+        chosen = next((c for c in cams if c.id == im.get("camera_id")), None)
+        note = ""
+        if chosen is None:
+            if im.get("camera_id"):
+                note = " " + tr("The chosen camera {name} is not connected.").format(
+                    name=im.get("camera_name") or "")
+            chosen = next((c for c in cams if c.panel == "back"), cams[0])   # a tablet: the back camera
+        self.device_id = chosen.id
+        self.camera_label = chosen.label
+        text = self._status_text()
+        self.status.SetLabel(text)
+        self._enable(True)
+        self.capture_btn.SetFocus()
+        self.announce(text + note + " " + tr("Press Enter to capture a page."))
+
+    def _enable(self, on: bool):
+        self.capture_btn.Enable(on)
+        self.check_btn.Enable(on)
+        self.guide_btn.Enable(on or self.guiding)
+        self.remove_btn.Enable(on and bool(self.photos))
+        self.finish_btn.Enable(on and bool(self.photos))
+
+    def _remember_auto(self, evt):
+        self.config["images"]["camera_auto_capture"] = self.auto_capture.GetValue()
+        self.config.save()
+        evt.Skip()
+
+    def _on_key(self, evt):
+        if evt.GetKeyCode() == wx.WXK_F5 and not evt.HasAnyModifiers():
+            self.on_check()
+            return
+        evt.Skip()
+
+    # ----- is the page in the picture? -----
+    def _known_turn(self):
+        """Degrees to turn this camera's photos: the Preferences choice, or what Automatic found for
+        this camera; None when Automatic has not found it yet."""
+        im = self.config["images"]
+        setting = str(im.get("camera_turn", "auto"))
+        if setting != "auto":
+            return int(setting)
+        known = (im.get("camera_turns") or {}).get(self.device_id)
+        return int(known) if known is not None else None
+
+    def _test_photo(self) -> "object":
+        """A quick, smaller photo and its check (in a worker thread). It is turned the way the
+        camera's photos are, so left and right are those of the page in front of the reader."""
+        from PIL import Image
+        path = str(self.work / "test.jpg")
+        self.camera_mod.capture(path, self.device_id, settle_ms=300, max_width=self.camera_mod.TEST_WIDTH)
+        with Image.open(path) as img:
+            return self.camera_mod.check_page(self.camera_mod.turn_image(img.convert("RGB"), self._known_turn() or 0))
+
+    def on_check(self):
+        if self.busy or self.guiding or not self.check_btn.IsEnabled():
+            return
+        self.busy = True
+        self._enable(False)
+        self.announce("Checking the page...")
+
+        def work():
+            try:
+                result, error = self._test_photo(), ""
+            except self.camera_mod.CameraError as exc:
+                result, error = None, str(exc)
+            wx.CallAfter(self._checked, result, error)
+        threading.Thread(target=work, daemon=True).start()
+
+    def _checked(self, result, error):
+        if not self:
+            return
+        self.busy = False
+        self._enable(True)
+        self.check_btn.SetFocus()
+        if error:
+            wx.MessageBox(error, "Scan with camera", wx.ICON_WARNING, self)
+            return
+        if result.ok:
+            self._tone(True)
+        self.announce(result.message(tr))
+
+    @staticmethod
+    def _tone(good: bool):
+        try:
+            import winsound
+            winsound.Beep(1046 if good else 440, 120)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def on_guide(self):
+        """Guide me: check again and again and say what changes; when the page has been in place twice
+        in a row, a tone sounds and (if chosen) the page is captured by itself."""
+        if self.guiding:
+            self.guiding = False                       # the loop ends after its current photo
+            self.announce("Guiding stopped.")
+            return
+        if self.busy:
+            return
+        self.guiding = True
+        self.busy = True
+        self._last_said, self._same_count, self._ok_count = "", 0, 0
+        self._enable(False)
+        self.guide_btn.Enable(True)
+        self.guide_btn.SetLabel("Stop &guiding")
+        self.guide_btn.SetFocus()
+        self.announce("Guiding. Move the page slowly; I will tell you when it is in place.")
+        threading.Thread(target=self._guide_loop, daemon=True).start()
+
+    def _guide_loop(self):
+        import time
+        while self.guiding:
+            try:
+                result, error = self._test_photo(), ""
+            except self.camera_mod.CameraError as exc:
+                result, error = None, str(exc)
+            except RuntimeError:            # the window closed
+                return
+            done = threading.Event()
+            wx.CallAfter(self._guided, result, error, done)
+            done.wait(5)
+            time.sleep(0.3)
+        wx.CallAfter(self._guide_ended)
+
+    def _guide_ended(self):
+        """The guiding loop has stopped and the camera is free: do what was asked meanwhile."""
+        if not self:
+            return
+        self.busy = False
+        self.guide_btn.SetLabel("&Guide me")
+        self._enable(True)
+        pending, self._pending = getattr(self, "_pending", ""), ""
+        if pending == "capture":
+            self.on_capture()
+        elif pending == "cancel":
+            self.on_cancel()
+
+    def _guided(self, result, error, done):
+        try:
+            if not self or not self.guiding:
+                return
+            if error:
+                self.guiding = False
+                wx.MessageBox(error, "Scan with camera", wx.ICON_WARNING, self)
+                return
+            message = result.message(tr)
+            self._ok_count = self._ok_count + 1 if result.ok else 0
+            if self._ok_count >= 2:                     # in place twice in a row: steady
+                self.guiding = False
+                self._tone(True)
+                if self.auto_capture.GetValue():
+                    self.announce("The page is in place. Capturing.")
+                    self._pending = "capture"           # when the loop has let go of the camera
+                else:
+                    self.announce("The page is in place. Press Enter to capture.")
+                    self.capture_btn.SetFocus()
+                return
+            if message != self._last_said or self._same_count >= 4:
+                self._last_said, self._same_count = message, 0
+                self.announce(message if not result.ok else tr("Almost. Keep it still."))
+            else:
+                self._same_count += 1
+        finally:
+            done.set()
+
+
+    def _count_text(self) -> str:
+        return tr("Pages captured: {n}.").format(n=len(self.photos))
+
+    def _status_text(self) -> str:
+        return tr("Camera: {name}.").format(name=self.camera_label) + " " + self._count_text()
+
+    # ----- buttons -----
+    def on_capture(self):
+        if self.guiding:                     # Enter while guiding: capture as soon as the camera is free
+            self.guiding = False
+            self._pending = "capture"
+            return
+        if self.busy or not self.capture_btn.IsEnabled():
+            return
+        self.busy = True
+        self._enable(False)
+        n = len(self.photos) + 1
+        delay = int(self.config["images"].get("camera_delay", 2))
+        self.announce(tr("Capturing page {n}. Keep it still.").format(n=n))
+        path = str(self.work / f"page-{n:03d}.jpg")
+        threading.Thread(target=self._capture, args=(path, delay), daemon=True).start()
+
+    def _capture(self, path: str, delay: int):
+        check, found = None, None
+        try:
+            self.camera_mod.capture(path, self.device_id, settle_ms=max(300, delay * 1000))
+            error, code = "", 0
+            turn = self._known_turn()
+            if turn is None:                              # Automatic, first photo of this camera
+                wx.CallAfter(self.announce, "Finding which way up the camera sees the page...")
+                try:
+                    found = self.camera_mod.detect_turn(path, self.config)
+                except Exception:  # noqa: BLE001
+                    log.debug("turn detection failed", exc_info=True)
+                turn = found or 0
+            try:
+                self.camera_mod.turn_file(path, turn)
+            except OSError:
+                log.debug("could not turn the photo", exc_info=True)
+            try:
+                check = self.camera_mod.check_page(path)      # was the whole page in the photo?
+            except Exception:  # noqa: BLE001
+                log.debug("page check failed", exc_info=True)
+        except self.camera_mod.CameraError as exc:
+            error, code = str(exc), exc.code
+        wx.CallAfter(self._captured, path, error, code, check, found)
+
+    def _remember_turn(self, degrees: int):
+        im = self.config["images"]
+        turns = dict(im.get("camera_turns") or {})
+        turns[self.device_id] = int(degrees)
+        im["camera_turns"] = turns
+        self.config.save()
+
+    def _captured(self, path: str, error: str, code: int, check=None, found=None):
+        if not self:
+            return
+        self.busy = False
+        if error:
+            self._enable(True)
+            if code == self.camera_mod.NOT_ALLOWED:
+                if wx.MessageBox(error + "\n\n" + tr("Open the camera settings of Windows now?"),
+                                 "Scan with camera", wx.YES_NO | wx.ICON_WARNING, self) == wx.YES:
+                    os.startfile(self.camera_mod.CAMERA_PRIVACY_PAGE)
+            else:
+                wx.MessageBox(error, "Scan with camera", wx.ICON_WARNING, self)
+            self.capture_btn.SetFocus()
+            return
+        self.photos.append(path)
+        self._enable(True)
+        self.status.SetLabel(self._status_text())
+        self.capture_btn.SetFocus()
+        said = tr("Page {n} captured.").format(n=len(self.photos))
+        if found is not None:
+            self._remember_turn(found)
+            said += " " + {0: tr("This camera gives upright photos."),
+                           180: tr("This camera gives upside-down photos; they are turned."),
+                           90: tr("This camera gives sideways photos; they are turned."),
+                           270: tr("This camera gives sideways photos; they are turned.")}[found]
+        if check is not None and not check.ok:
+            self._tone(False)
+            said += " " + tr("But:") + " " + check.message(tr) + " " + tr(
+                "To take it again, press Remove last page (Alt+R), then Capture page.")
+        self.announce(said)
+
+    def on_remove(self):
+        if self.busy or not self.photos:
+            return
+        path = self.photos.pop()
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        self._enable(True)
+        self.status.SetLabel(self._status_text())
+        self.announce(tr("Last page removed.") + " " + self._count_text())
+
+    def on_finish(self):
+        if self.busy or not self.photos:
+            return
+        folder = self.camera_mod.scans_folder(self.config)
+        target = str(folder / (self.camera_mod.new_scan_name() + ".tif"))
+        try:
+            with wx.BusyCursor():
+                self.result = self.camera_mod.save_pages(self.photos, target)
+        except (OSError, self.camera_mod.CameraError) as exc:
+            wx.MessageBox(tr("The pages could not be saved: {err}").format(err=exc),
+                          "Scan with camera", wx.ICON_ERROR, self)
+            return
+        self._discard()
+        self.EndModal(wx.ID_OK)
+
+    def on_cancel(self):
+        if self.guiding:                     # stop guiding first; close when the camera is free
+            self.guiding = False
+            self._pending = "cancel"
+            return
+        if self.busy:
+            self.announce("Please wait until the photo is taken.")
+            return
+        if self.photos and wx.MessageBox(
+                tr("Discard the {n} captured pages?").format(n=len(self.photos)), "Scan with camera",
+                wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION, self) != wx.YES:
+            return
+        self._discard()
+        self.EndModal(wx.ID_CANCEL)
+
+    def _discard(self):
+        import shutil
+        shutil.rmtree(self.work, ignore_errors=True)

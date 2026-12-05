@@ -91,6 +91,27 @@ jobs:
           path: dist/SharadaReader-*-setup.exe
           if-no-files-found: error
 
+      # Microsoft Store package (MSIX). The Store signs it; it is uploaded in Partner Center, not
+      # offered for download. The identity comes from the repository variables MSIX_IDENTITY_NAME,
+      # MSIX_PUBLISHER and MSIX_PUBLISHER_DISPLAY_NAME (Partner Center, Product identity); without
+      # them a -test.msix is made, which the Store refuses.
+      - name: MSIX package for the Microsoft Store
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        shell: cmd
+        env:
+          MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+          MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+        run: .venv\Scripts\python installer\msix\make_msix.py
+
+      - name: Upload the MSIX package
+        if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: SharadaReader-msix
+          path: dist/SharadaReader-*.msix
+          if-no-files-found: error
+
       - name: Release (tags only)
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2

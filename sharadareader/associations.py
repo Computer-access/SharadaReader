@@ -29,8 +29,11 @@ OPEN_WITH = {
 
 
 def available() -> bool:
-    """Only the installed program (SharadaReader.exe) registers itself."""
-    return sys.platform == "win32" and bool(getattr(sys, "frozen", False))
+    """Only the program installed with the setup program (SharadaReader.exe) registers itself. The
+    Microsoft Store package declares its file types in its package (AppxManifest.xml) instead:
+    registry entries written from inside a package would stay hidden in the package."""
+    from .config import is_packaged
+    return sys.platform == "win32" and bool(getattr(sys, "frozen", False)) and not is_packaged()
 
 
 def sync(enabled: list[str]) -> bool:

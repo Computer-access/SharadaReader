@@ -371,6 +371,10 @@ def run():
             closing["left"] -= 1
             wx.CallLater(100, wait_closed)
             return
+        if f:                                # say where closing waits, and what was asked last
+            import faulthandler
+            faulthandler.dump_traceback(all_threads=True)
+            print("last messages:", _msgs[-4:], "document:", getattr(f.doc, "title", None))
         check(not f, "the main window closes")
         finish()
 

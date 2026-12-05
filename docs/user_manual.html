@@ -347,6 +347,43 @@ is found.</li>
 <li>Turn photos the way the camera was held, and turn sideways or upside-down images.</li>
 </ul>
 <p>Transparent images are put on a white background before recognition.</p>
+<h3>Scanning pages with a camera</h3>
+<p><em>File, Scan with camera</em> (<kbd>Ctrl+Shift+K</kbd>) reads printed pages with a camera: a
+webcam, a document camera, or a phone used as a webcam (Windows 11 Phone Link can do this). Nothing
+extra has to be installed: the camera system of Windows is used.</p>
+<ol>
+<li>Put the page under the camera, printed side up, on a darker surface if you can, with a light on.</li>
+<li><strong>Check the page</strong> (<kbd>F5</kbd>) takes a quick test photo and says whether the whole
+page is in the picture: "The whole page is visible and sharp", or what to change: the page is cut off
+at the left, right, top or bottom of the picture; the page is small (bring the camera closer); too
+dark; too much light or a reflection; the picture is blurred; no text found (the printed side does
+not face the camera); no page found.</li>
+<li><strong>Guide me</strong> checks again and again and says only what changes, while you move the page
+slowly. When the page has been in place twice in a row, a high tone sounds and the page is captured
+by itself (turn off <em>Capture by itself</em> to press Enter yourself). Press Guide me again, Enter,
+or Escape to stop guiding.</li>
+<li><strong>Capture page</strong> (<kbd>Enter</kbd>) takes the photo after the wait chosen in Preferences.
+Every photo is checked too: if the page was cut off or blurred, you hear "But: ..." and a low tone;
+<strong>Remove last page</strong> (<kbd>Alt+R</kbd>) and capture it again.</li>
+<li>Turn to the next page and repeat. <strong>Finish and read</strong> keeps all pages in one TIFF
+file (in <em>Documents\Sharada Reader\Camera scans</em>) and opens it: the text is recognised as for
+any image, with the settings of <em>Tools, Preferences, Images</em>. Save the text as usual.</li>
+</ol>
+<p><em>Tools, Preferences, Images</em> has the camera settings: <em>Camera for scanning pages</em>
+(Automatic uses the back camera of a tablet, or the first camera; a chosen camera that is not connected
+is shown as not connected and Automatic is used meanwhile), <em>Turn camera photos</em>, <em>Wait before
+each photo</em> (0 to 10 seconds, to hold the page still and let the camera focus) and the folder for
+camera scans.</p>
+<p><strong>Turn camera photos.</strong> A document camera that looks at the page from your side of the
+table gives upside-down photos. With <em>Automatic</em> (the default), the first photo of each camera is
+read in every direction (about 10 seconds, with Tesseract) and you hear for example "This camera gives
+upside-down photos; they are turned"; the answer is remembered for that camera, so later pages are
+turned at once. You can also choose Do not turn, Upside down, or a quarter to the right or left; choosing
+Automatic again finds the direction afresh. Check the page and Guide me use the same direction, so
+"left" and "right" are those of the page in front of you.</p>
+<p>If Windows does not allow programs to use the camera, Sharada Reader says so and offers to open
+<em>Windows Settings, Privacy and security, Camera</em>: turn on Camera access and Let desktop apps
+access your camera. If another program (a video call) uses the camera, close it first.</p>
 <h3>Indian languages (Sanskrit, Hindi, Kannada, Telugu, Tamil, Malayalam and more)</h3>
 <p>Sharada Reader is tuned for Indian scripts:</p>
 <ul>
@@ -534,6 +571,7 @@ open in your e-mail program.</li>
 <thead><tr><th scope="col">Keys</th><th scope="col">Action</th></tr></thead>
 <tbody>
 <tr><td>Ctrl+O / Ctrl+W</td><td>Open / close document</td></tr>
+<tr><td>Ctrl+Shift+K</td><td>Scan with camera (in it: Enter captures, F5 checks the page)</td></tr>
 <tr><td>Ctrl+S / Ctrl+Shift+S</td><td>Save / save as</td></tr>
 <tr><td>Ctrl+Alt+B / Ctrl+Shift+B</td><td>Quick braille / braille options and save</td></tr>
 <tr><td>Alt+Enter</td><td>Document properties</td></tr>

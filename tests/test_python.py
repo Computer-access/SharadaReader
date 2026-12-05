@@ -856,6 +856,452 @@ class ImageTests(unittest.TestCase):
         self.assertIn("Sharada", text)                           # turned upright first
 
 
+class CameraTests(unittest.TestCase):
+    """File, Scan with camera, and the camera choice of Preferences, Images. A stand-in camera is
+    used, so no real camera is needed (the real camera.ps1 is run only to check "no camera")."""
+
+    @staticmethod
+    def _page_photo(path, n):
+        from PIL import Image, ImageDraw
+        img = Image.new("RGB", (800, 1000), "white")
+        ImageDraw.Draw(img).text((50, 50 + 20 * n), f"Page {n}", fill="black")
+        img.save(path, "JPEG")
+
+    def test_camera_list(self):
+        from sharadareader import camera
+        cams = camera.parse_list(["\\\\?\\USB#VID_046D#cam1\tHD Webcam C270\t\tTrue",
+                                  "\\\\?\\DISPLAY#back\tRear Camera\tback\tTrue",
+                                  "\\\\?\\x\tOld camera\t\tFalse", "ERROR\tsomething", ""])
+        self.assertEqual([c.name for c in cams], ["HD Webcam C270", "Rear Camera", "Old camera"])
+        self.assertEqual(cams[1].label, "Rear Camera (back)")
+        self.assertFalse(cams[2].enabled)
+
+    def test_pages_become_one_image_document(self):
+        from sharadareader import camera
+        photos = []
+        for n in (1, 2, 3):
+            path = TMP / f"cam-page-{n}.jpg"
+            self._page_photo(path, n)
+            photos.append(str(path))
+        target = camera.save_pages(photos, str(TMP / "scans" / (camera.new_scan_name() + ".tif")))
+        cfg = Config(TMP / "camera.json")
+        doc = importers.load_document(target, cfg)
+        try:
+            self.assertEqual(doc.kind, "image")
+            self.assertEqual(doc.page_count, 3)                  # one page per photo
+            pages = [doc.ensure_page(i) for i in range(doc.page_count)]
+            self.assertTrue(all(p.needs_ocr and p.has_image for p in pages))   # read with OCR
+            self.assertIsNotNone(doc.render_image(2, 300))
+        finally:
+            doc.close()
+        self.assertTrue(camera.new_scan_name().startswith("Camera scan "))
+        self.assertTrue(str(camera.scans_folder(None)).endswith(os.path.join("Sharada Reader", "Camera scans")))
+        cfg["images"]["camera_folder"] = str(TMP / "mine")
+        self.assertEqual(camera.scans_folder(cfg), TMP / "mine")
+
+    def test_no_camera_message(self):
+        from sharadareader import camera
+        if camera.list_cameras():
+            self.skipTest("this computer has a camera; the no-camera message cannot be checked")
+        with self.assertRaises(camera.CameraError) as err:
+            camera.capture(str(TMP / "none.jpg"))
+        self.assertEqual(err.exception.code, camera.NO_CAMERA)
+        self.assertIn("No camera was found", str(err.exception))
+
+    @staticmethod
+    def desk_photo(page_box=(260, 120, 1020, 1100), desk=70, light=1.0, text=True, blur=0):
+        """A made-up photo of a printed page lying on a desk."""
+        from PIL import Image, ImageDraw, ImageFilter
+        img = Image.new("L", (1280, 1200), desk)
+        d = ImageDraw.Draw(img)
+        d.rectangle(page_box, fill=235)
+        if text:
+            x0, y0, x1, y1 = page_box
+            for y in range(y0 + 60, y1 - 60, 40):
+                for x in range(x0 + 50, x1 - 80, 45):
+                    d.rectangle((x, y, x + 30, y + 14), fill=30)
+        if blur:
+            img = img.filter(ImageFilter.GaussianBlur(blur))
+        if light != 1.0:
+            img = img.point(lambda v: min(255, int(v * light)))
+        return img.convert("RGB")
+
+    def test_page_check(self):
+        """Said in words: is the whole page in the picture, and sharp?"""
+        from PIL import Image
+        from sharadareader import camera
+        cases = {
+            "good": (self.desk_photo(), [], []),
+            "cut left": (self.desk_photo(page_box=(-200, 120, 600, 1100)), ["cut"], ["left"]),
+            "cut right, bottom": (self.desk_photo(page_box=(700, 400, 1500, 1500)), ["cut"], ["right", "bottom"]),
+            "small": (self.desk_photo(page_box=(560, 500, 760, 760)), ["small"], []),
+            "page fills the picture": (self.desk_photo(page_box=(-10, -10, 1290, 1210)), [], []),
+            "text runs off": (self.desk_photo(page_box=(-300, -10, 1290, 1210)), ["cut"], ["left"]),
+            "dark": (self.desk_photo(light=0.15), ["dark"], []),
+            "blurred": (self.desk_photo(blur=6), ["blurred"], []),
+            "blank": (self.desk_photo(text=False), ["no_text"], []),
+            "no page": (Image.new("RGB", (1280, 1200), (70, 70, 70)), ["no_page"], []),
+            "white desk": (self.desk_photo(desk=225), [], []),
+        }
+        for name, (img, problems, cut) in cases.items():
+            r = camera.check_page(img)
+            self.assertEqual((r.problems, r.cut), (problems, cut), name)
+        msg = camera.check_page(cases["cut right, bottom"][0]).message()
+        self.assertIn("cut off at the right and the bottom of the picture", msg)
+        self.assertTrue(camera.check_page(cases["good"][0]).message().startswith("The whole page is visible"))
+
+    def _fake_camera(self, cams, tests=None):
+        """A stand-in camera. tests: the quick test photos it returns one after another."""
+        from sharadareader import camera
+        taken = []
+
+        def capture(path, device_id="", settle_ms=0, max_width=0):
+            if max_width:
+                img = (tests or [self.desk_photo()]).pop(0) if tests and len(tests) > 1 else \
+                    (tests[0] if tests else self.desk_photo())
+                img.save(path, "JPEG")
+                return path
+            taken.append(device_id)
+            self.desk_photo().save(path, "JPEG")
+            return path
+        saved = camera.list_cameras, camera.capture, camera.detect_turn
+        camera.list_cameras, camera.capture = (lambda: list(cams)), capture
+        camera.detect_turn = lambda path, config, read=None: 0     # the stand-in camera is upright
+        self.addCleanup(lambda: (setattr(camera, "list_cameras", saved[0]), setattr(camera, "capture", saved[1]),
+                                 setattr(camera, "detect_turn", saved[2])))
+        return taken
+
+    @staticmethod
+    def _pump(until, seconds=10):
+        import time
+        import wx
+        end = time.time() + seconds
+        while time.time() < end and not until():
+            wx.Yield()
+            time.sleep(0.02)
+
+    def test_camera_window(self):
+        import wx
+        from sharadareader import camera
+        from sharadareader.dialogs import CameraScanDialog
+        cams = [camera.Camera("front-id", "Front Camera", "front"), camera.Camera("back-id", "Rear Camera", "back")]
+        taken = self._fake_camera(cams)
+        app = wx.App(False)
+        cfg = Config(TMP / "camwin.json")
+        cfg["images"]["camera_folder"] = str(TMP / "camscans")
+        cfg["images"]["camera_delay"] = 0
+        said = []
+        dlg = CameraScanDialog(None, cfg, said.append)
+        ended = []
+        dlg.EndModal = ended.append
+        try:
+            self._pump(lambda: dlg.capture_btn.IsEnabled())
+            self.assertEqual(dlg.device_id, "back-id")            # automatic: the back camera
+            self.assertIn("Rear Camera (back)", said[-1])
+            self.assertFalse(dlg.finish_btn.IsEnabled())          # nothing to finish yet
+            for n in (1, 2, 3):
+                dlg.on_capture()
+                self._pump(lambda: len(dlg.photos) == n and not dlg.busy)
+            self.assertEqual(len(dlg.photos), 3)
+            self.assertTrue(said[-1].startswith("Page 3 captured."), said[-1])
+            dlg.on_remove()
+            self.assertEqual(len(dlg.photos), 2)
+            self.assertIn("Pages captured: 2.", dlg.status.GetLabel())
+            dlg.on_finish()
+            self.assertEqual(ended, [wx.ID_OK])
+            self.assertTrue(dlg.result.endswith(".tif") and os.path.isfile(dlg.result))
+            self.assertTrue(dlg.result.startswith(str(TMP / "camscans")))
+            doc = importers.load_document(dlg.result, cfg)
+            self.assertEqual(doc.page_count, 2)
+            doc.close()
+            self.assertFalse(dlg.work.exists())                   # the single photos are removed
+            self.assertEqual(taken, ["back-id"] * 3)
+        finally:
+            dlg.Destroy()
+        # the camera chosen in Preferences is used; one that is not connected falls back
+        cfg["images"]["camera_id"] = "front-id"
+        dlg = CameraScanDialog(None, cfg, said.append)
+        dlg.EndModal = ended.append
+        try:
+            self._pump(lambda: dlg.capture_btn.IsEnabled())
+            self.assertEqual(dlg.device_id, "front-id")
+        finally:
+            dlg.Destroy()
+        cfg["images"]["camera_id"], cfg["images"]["camera_name"] = "gone-id", "Old Cam"
+        dlg = CameraScanDialog(None, cfg, said.append)
+        dlg.EndModal = ended.append
+        try:
+            self._pump(lambda: dlg.capture_btn.IsEnabled())
+            self.assertEqual(dlg.device_id, "back-id")
+            self.assertIn("Old Cam is not connected", said[-1])
+        finally:
+            dlg.Destroy()
+        app.Destroy() if hasattr(app, "Destroy") else None
+
+    def test_check_and_guide(self):
+        import wx
+        from sharadareader import camera
+        from sharadareader.dialogs import CameraScanDialog
+        cut = self.desk_photo(page_box=(-200, 120, 600, 1100))
+        tests = [cut, cut, self.desk_photo(), self.desk_photo()]
+        self._fake_camera([camera.Camera("c1", "Desk Camera")], tests)
+        app = wx.App(False)
+        cfg = Config(TMP / "guide.json")
+        cfg["images"]["camera_folder"] = str(TMP / "guidescans")
+        cfg["images"]["camera_delay"] = 0
+        said = []
+        dlg = CameraScanDialog(None, cfg, said.append)
+        dlg.EndModal = lambda code: None
+        dlg._tone = lambda good: None
+        try:
+            self._pump(lambda: dlg.capture_btn.IsEnabled())
+            # Check the page (F5): the test photo is cut off at the left
+            dlg.on_check()
+            self._pump(lambda: not dlg.busy)
+            self.assertIn("cut off at the left", said[-1])
+            # Guide me: says the problem, then the page is in place twice: captured by itself
+            dlg.on_guide()
+            self.assertTrue(dlg.guiding)
+            self._pump(lambda: len(dlg.photos) == 1 and not dlg.busy and not dlg.guiding, 30)
+            self.assertEqual(len(dlg.photos), 1)
+            self.assertTrue(any("cut off at the left" in s for s in said[-6:]), said)
+            self.assertIn("The page is in place. Capturing.", said)
+            self.assertTrue(said[-1].startswith("Page 1 captured."), said[-1])
+            # Enter while guiding: guiding stops and the page is captured when the camera is free
+            tests[:] = [cut]
+            dlg.on_guide()
+            self._pump(lambda: False, 0.5)
+            dlg.on_capture()
+            self._pump(lambda: len(dlg.photos) == 2 and not dlg.busy, 30)
+            self.assertEqual(len(dlg.photos), 2)
+            self.assertFalse(dlg.guiding)
+            # without "Capture by itself" the page is only announced
+            dlg.auto_capture.SetValue(False)
+            tests[:] = [self.desk_photo()]
+            dlg.on_guide()
+            self._pump(lambda: not dlg.guiding and not dlg.busy, 30)
+            self.assertEqual(len(dlg.photos), 2)
+            self.assertIn("The page is in place. Press Enter to capture.", said)
+            # Cancel while guiding closes once the camera is free
+            tests[:] = [cut]
+            dlg.on_guide()
+            self._pump(lambda: False, 0.5)
+            ended = []
+            dlg.EndModal = ended.append
+            saved = wx.MessageBox
+            wx.MessageBox = lambda *a, **k: wx.YES           # yes, discard the pages
+            try:
+                dlg.on_cancel()
+                self._pump(lambda: ended, 30)
+            finally:
+                wx.MessageBox = saved
+            self.assertEqual(ended, [wx.ID_CANCEL])
+        finally:
+            dlg.Destroy()
+
+    def test_turn_detection(self):
+        """A camera that looks at the page from the reader's side gives upside-down photos."""
+        from PIL import Image
+        from sharadareader import camera
+        upright = self.desk_photo()
+        marker = Image.new("RGB", (40, 40), "red")
+
+        def make(img):                                    # a red mark where the top left of the page is
+            img = img.copy()
+            img.paste(marker, (0, 0))
+            return img
+        seen = []
+
+        def read(im):                                     # reads well only when the mark is top left
+            seen.append(im.size)
+            r, g, b = im.convert("RGB").getpixel((5, 5)) if im.mode != "L" else (im.getpixel((5, 5)),) * 3
+            return 80.0 if r > 60 and g < 60 else 20.0
+        # detect_turn works on a grey middle part: give it the mark in the grey picture too
+        upside = camera.turn_image(make(upright), 180)
+        grey_read = lambda im: 80.0 if im.getpixel((2, 2)) < 100 else 20.0   # noqa: E731
+        base = Image.new("L", (900, 900), 255)
+        base.paste(0, (0, 0, 450, 450))                   # dark corner = the top left of the page
+        self.assertEqual(camera.detect_turn(base, None, read=grey_read), 0)
+        self.assertEqual(camera.detect_turn(base.rotate(180), None, read=grey_read), 180)
+        self.assertEqual(camera.detect_turn(base.rotate(90, expand=True), None, read=grey_read), 90)
+        self.assertIsNone(camera.detect_turn(base, None, read=lambda im: 20.0))   # nothing reads well
+        # turning a saved photo
+        path = TMP / "turn.jpg"
+        make(upright).save(path, "JPEG")
+        camera.turn_file(str(path), 180)
+        with Image.open(path) as img:
+            r, g, b = img.getpixel((img.width - 5, img.height - 5))
+        self.assertTrue(r > 150 and g < 100, (r, g, b))     # the mark is now bottom right
+        del upside, read, seen
+
+    def test_photos_turned_in_the_window(self):
+        import wx
+        from sharadareader import camera
+        from sharadareader.dialogs import CameraScanDialog
+        self._fake_camera([camera.Camera("kibo", "Kibo USB2.0 8M Camera")])
+        saved = camera.detect_turn
+        camera.detect_turn = lambda path, config, read=None: 180
+        self.addCleanup(lambda: setattr(camera, "detect_turn", saved))
+        turned = []
+        saved_turn = camera.turn_file
+        camera.turn_file = lambda path, deg: turned.append(deg) or saved_turn(path, deg)
+        self.addCleanup(lambda: setattr(camera, "turn_file", saved_turn))
+        app = wx.App(False)
+        cfg = Config(TMP / "turnwin.json")
+        cfg["images"]["camera_delay"] = 0
+        said = []
+        dlg = CameraScanDialog(None, cfg, said.append)
+        dlg.EndModal = lambda code: None
+        try:
+            self._pump(lambda: dlg.capture_btn.IsEnabled())
+            dlg.on_capture()                                  # Automatic: found with the first photo
+            self._pump(lambda: len(dlg.photos) == 1 and not dlg.busy)
+            self.assertIn("upside-down photos; they are turned", said[-1])
+            self.assertEqual(cfg["images"]["camera_turns"], {"kibo": 180})
+            camera.detect_turn = lambda *a, **k: self.fail("found again")
+            dlg.on_capture()                                  # remembered: just turned
+            self._pump(lambda: len(dlg.photos) == 2 and not dlg.busy)
+            self.assertEqual(turned, [180, 180])
+            self.assertNotIn("they are turned", said[-1])
+            cfg["images"]["camera_turn"] = "0"                # Preferences: Do not turn
+            dlg.on_capture()
+            self._pump(lambda: len(dlg.photos) == 3 and not dlg.busy)
+            self.assertEqual(turned[-1], 0)
+        finally:
+            dlg.Destroy()
+
+    def test_no_camera_window_closes(self):
+        import wx
+        from sharadareader.dialogs import CameraScanDialog
+        self._fake_camera([])
+        app = wx.App(False)
+        shown = []
+        saved = wx.MessageBox
+        wx.MessageBox = lambda msg, *a, **k: shown.append(msg) or wx.OK
+        try:
+            dlg = CameraScanDialog(None, Config(TMP / "nocam.json"), lambda m: None)
+            ended = []
+            dlg.EndModal = ended.append
+            self._pump(lambda: ended)
+            self.assertEqual(ended, [wx.ID_CANCEL])
+            self.assertIn("No camera was found", shown[0])
+            dlg.Destroy()
+        finally:
+            wx.MessageBox = saved
+
+    def test_camera_in_preferences(self):
+        import wx
+        from sharadareader import camera
+        from sharadareader.dialogs import PreferencesDialog
+        self._fake_camera([camera.Camera("cam-a", "Desk Camera"), camera.Camera("cam-b", "Rear Camera", "back")])
+        app = wx.App(False)
+        cfg = Config(TMP / "camprefs.json")
+        cfg["images"]["camera_id"], cfg["images"]["camera_name"] = "old-id", "Old Cam"
+        dlg = PreferencesDialog(None, cfg, [])
+        dlg.EndModal = lambda code: None
+        try:
+            self._pump(lambda: dlg.camera.GetCount() == 4)
+            items = [dlg.camera.GetString(i) for i in range(dlg.camera.GetCount())]
+            self.assertEqual(items[1:], ["Desk Camera", "Rear Camera (back)", "Old Cam (not connected)"])
+            self.assertEqual(dlg.camera.GetSelection(), 3)        # the saved choice stays chosen
+            dlg.camera.SetSelection(2)
+            dlg.camera_delay.SetValue(4)
+            dlg.on_ok(None)
+            im = cfg["images"]
+            self.assertEqual((im["camera_id"], im["camera_name"], im["camera_delay"]),
+                             ("cam-b", "Rear Camera (back)", 4))
+            self.assertEqual(im["camera_folder"], "")             # the default folder is not stored
+        finally:
+            dlg.Destroy()
+
+
+class MsixTests(unittest.TestCase):
+    """The Microsoft Store package: its folder, package description and icons (made from a stand-in
+    program folder; makeappx is not needed), and the program's behaviour inside a package."""
+
+    def _make(self, env=None):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("make_msix", Path("installer") / "msix" / "make_msix.py")
+        mm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mm)
+        dist = TMP / "msix-dist"
+        (dist / "_internal").mkdir(parents=True, exist_ok=True)
+        (dist / "SharadaReader.exe").write_bytes(b"MZ")
+        layout = TMP / "msix-layout"
+        saved = {k: os.environ.get(k) for k in ("MSIX_IDENTITY_NAME", "MSIX_PUBLISHER", "MSIX_PUBLISHER_DISPLAY_NAME")}
+        try:
+            for k in saved:
+                os.environ.pop(k, None)
+            os.environ.update(env or {})
+            self.assertEqual(mm.main(["--dist", str(dist), "--layout", str(layout), "--layout-only"]), 0)
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        return mm, layout
+
+    def test_package_folder(self):
+        from xml.etree import ElementTree
+        from PIL import Image
+        mm, layout = self._make({"MSIX_IDENTITY_NAME": "123Acme.SharadaReader",
+                                 "MSIX_PUBLISHER": "CN=AAAA-BBBB", "MSIX_PUBLISHER_DISPLAY_NAME": "A & B"})
+        ns = {"m": "http://schemas.microsoft.com/appx/manifest/foundation/windows10",
+              "uap": "http://schemas.microsoft.com/appx/manifest/uap/windows10"}
+        root = ElementTree.parse(layout / "AppxManifest.xml").getroot()
+        ident = root.find("m:Identity", ns)
+        self.assertEqual((ident.get("Name"), ident.get("Publisher")), ("123Acme.SharadaReader", "CN=AAAA-BBBB"))
+        self.assertRegex(ident.get("Version"), r"^\d+\.\d+\.\d+\.0$")
+        self.assertEqual(root.find("m:Properties/m:PublisherDisplayName", ns).text, "A & B")
+        app = root.find("m:Applications/m:Application", ns)
+        self.assertEqual(app.get("Executable"), "SharadaReader.exe")
+        types = [t.text for t in root.iter("{%s}FileType" % ns["uap"])]
+        self.assertIn(".pdf", types)
+        self.assertIn(".docx", types)
+        self.assertIn(".png", types)
+        caps = [c.get("Name") for c in root.iter() if c.tag.endswith("Capability")]
+        self.assertEqual(sorted(caps), ["internetClient", "runFullTrust", "webcam"])
+        for name, w, h in mm.ASSETS:
+            with Image.open(layout / "Assets" / name) as img:
+                self.assertEqual(img.size, (w, h), name)
+        for f in ("SharadaReader.exe", "docs/user_manual.html", "LICENSE.txt", "samples/sample.pdf"):
+            self.assertTrue((layout / f).is_file(), f)
+        self.assertNotIn("{", (layout / "AppxManifest.xml").read_text("utf-8"))
+
+    def test_test_identity_without_values(self):
+        from xml.etree import ElementTree
+        mm, layout = self._make()
+        root = ElementTree.parse(layout / "AppxManifest.xml").getroot()
+        ident = root.find("{http://schemas.microsoft.com/appx/manifest/foundation/windows10}Identity")
+        self.assertEqual(ident.get("Name"), mm.TEST_IDENTITY[0])
+
+    def test_inside_a_package(self):
+        from sharadareader import associations, config
+        self.assertFalse(config.is_packaged())                  # tests do not run in a package
+        saved = config._family
+        local = TMP / "msix-local"
+        roaming = TMP / "msix-roaming"
+        env = {"LOCALAPPDATA": str(local), "APPDATA": str(roaming)}
+        old = {k: os.environ.get(k) for k in env}
+        try:
+            os.environ.update(env)
+            config._family = "Acme.SharadaReader_abc123"
+            self.assertTrue(config.is_packaged())
+            self.assertFalse(associations.available())           # the package declares file types
+            logs = roaming / "SharadaReader" / "logs"
+            self.assertEqual(config.explorer_path(logs), logs)   # not written in the package yet
+            hidden = local / "Packages" / "Acme.SharadaReader_abc123" / "LocalCache" / "Roaming" / "SharadaReader" / "logs"
+            hidden.mkdir(parents=True)
+            self.assertEqual(config.explorer_path(logs), hidden)  # Explorer is sent where it really is
+            docs = TMP / "elsewhere"
+            self.assertEqual(config.explorer_path(docs), docs)
+        finally:
+            config._family = saved
+            for k, v in old.items():
+                os.environ[k] = v if v is not None else ""
+
+
 class ScreenAiTests(unittest.TestCase):
     """Chrome's own OCR library (only when Chrome has downloaded it)."""
 

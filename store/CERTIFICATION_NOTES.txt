@@ -1,0 +1,19 @@
+Notes for certification (paste into Partner Center, Submission options, Notes for certification; max 2,000 characters)
+
+Sharada Reader is an accessible document reader (PDF, Word, RTF, text, HTML, images) for blind, low-vision and sighted readers, with OCR for Indian languages and braille (BRF) output.
+
+Silent install: SharadaReader-<version>-setup.exe /S /CurrentUser
+(per-user, no administrator rights; /S /AllUsers installs for all users with UAC).
+Uninstall: Settings, Apps, Sharada Reader.
+
+How to test:
+1. Start Sharada Reader from the Start menu. The user manual opens with F1.
+2. File, Open (Ctrl+O): open any PDF or Word file; Ctrl+Page Down turns pages.
+3. For OCR: open a scanned PDF or a photo of a printed page; the text is recognised with Windows OCR or Chrome OCR offline. Tesseract and its languages are downloaded (from GitHub) only when the user chooses them.
+4. File, Braille, Quick braille saves a .brf braille file.
+5. File, Scan with camera (Ctrl+Shift+K) uses a webcam if one is connected; without a camera it says so.
+
+Online services: only if the user chooses Google Gemini, Sarvam AI or Google Cloud Vision as OCR engine and enters their own API key are page images sent to that service; no key is included with the app. The privacy policy explains this.
+
+Requirements: Windows 10/11 64-bit; Microsoft Edge WebView2 Runtime (part of Windows 11) for the document view.
+The app is fully usable with the keyboard and with screen readers (NVDA, JAWS, Narrator). Free and open source (GPL v3): https://github.com/Computer-access/SharadaReader

@@ -3,6 +3,18 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
+## Unreleased
+
+### Added
+- **Scan with camera** (File menu, Ctrl+Shift+K): photos of pages with a webcam, document camera or a
+  phone used as a webcam, through the camera system of Windows (nothing to install). The pages are kept
+  in one TIFF file in Documents\Sharada Reader\Camera scans and read with OCR like any image.
+- **Is the page in the picture?** Check the page (F5) says whether the whole page is visible, or that
+  it is cut off at the left, right, top or bottom, small, too dark, too bright, blurred, or has no
+  text. Guide me keeps telling you while you move the page and, when it is in place, captures by itself.
+  Every captured photo is checked too.
+- Preferences, Images: the camera for scanning, the wait before each photo, and the folder for scans.
+
 ## 3.0.0 - 2026-12-01
 
 ### Added
