@@ -102,6 +102,50 @@ class ProgressWindow(wx.Dialog):
             self.text.SetLabel(message)
 
 
+def get_chrome_ocr(parent, ask: bool = True) -> bool:
+    """Downloads Chrome's OCR library straight from Google's update server (as Chrome does),
+    with a progress window. Returns True when Chrome OCR is ready afterwards."""
+    from .ocr import screenai_download
+    from .ocr.base import OcrCancelled
+    if chrome_ocr.find_library():
+        wx.MessageBox("Chrome OCR is already on this computer.", "Chrome OCR", wx.ICON_INFORMATION, parent)
+        return True
+    try:
+        comp = run_with_progress(parent, "Chrome OCR", "Asking Google for Chrome OCR...",
+                                 lambda prog, cancel: screenai_download.check_latest())
+    except OcrCancelled:
+        return False
+    except Exception as exc:  # noqa: BLE001 - shown to the user
+        wx.MessageBox(f"Google's update server could not be reached: {exc}\n\nCheck the internet "
+                      "connection and try again.", "Chrome OCR", wx.ICON_ERROR, parent)
+        return False
+    size = comp.size // 1048576 or 120
+    if ask and wx.MessageBox(
+            f"Download Chrome OCR {comp.version} ({size} MB) from Google now?\n\nIt is the OCR that "
+            "Google Chrome uses: offline, fast and very accurate, also for Indian scripts. Chrome does "
+            "not need to be open or installed. The file is checked before it is used.",
+            "Get Chrome OCR", wx.YES_NO | wx.ICON_QUESTION, parent) != wx.YES:
+        return False
+    try:
+        folder = run_with_progress(parent, "Chrome OCR", f"Downloading Chrome OCR {comp.version}",
+                                   lambda prog, cancel: screenai_download.install(prog, cancel, comp))
+    except OcrCancelled:
+        wx.MessageBox("The download was stopped. Nothing was installed.", "Chrome OCR",
+                      wx.ICON_INFORMATION, parent)
+        return False
+    except Exception as exc:  # noqa: BLE001 - shown to the user
+        log.exception("Chrome OCR download failed")
+        wx.MessageBox(f"Chrome OCR could not be installed: {exc}", "Chrome OCR", wx.ICON_ERROR, parent)
+        return False
+    log.info("Chrome OCR ready in %s", folder)
+    top = wx.GetTopLevelParent(parent)
+    if hasattr(top, "announce"):
+        top.announce("Chrome OCR is ready.")
+    wx.MessageBox("Chrome OCR is ready. It is used for OCR from now on when the OCR engine is Chrome OCR "
+                  "(OCR menu, OCR engine).", "Chrome OCR", wx.ICON_INFORMATION, parent)
+    return True
+
+
 def run_with_progress(parent, title: str, message: str, work, stop_label: str = "&Stop"):
     """Run work(progress, cancel) in a thread while a ProgressWindow is shown; the user can
     stop it. Raises what work raised (OcrCancelled when stopped)."""
@@ -427,13 +471,16 @@ class OcrConfigDialog(wx.Dialog):
         self.o = dict(config["ocr"])
         s = wx.BoxSizer(wx.VERTICAL)
         self.nb = wx.Notebook(self)
+        # simple settings first: General, the offline engines (no key), Performance, then the online services
         self.nb.AddPage(self._general(self.nb), "General")
+        self.nb.AddPage(self._chrome(self.nb), "Chrome")
         self.nb.AddPage(self._tesseract(self.nb), "Tesseract")     # with its languages
         self.nb.AddPage(self._performance(self.nb), "Performance")
-        self.nb.AddPage(self._chrome(self.nb), "Chrome")
         self.nb.AddPage(self._gemini(self.nb), "Gemini")
         self.nb.AddPage(self._sarvam(self.nb), "Sarvam AI")
+        self.nb.AddPage(self._claude(self.nb), "Claude")
         self.nb.AddPage(self._google(self.nb), "Google Vision")
+        self.nb.AddPage(self._azure(self.nb), "Azure")
         self._t_refresh()
         s.Add(self.nb, 1, wx.EXPAND | wx.ALL, 6)
         std_buttons(self, s)
@@ -461,23 +508,6 @@ class OcrConfigDialog(wx.Dialog):
         a = self.o.get("accuracy", "recommended")
         self.accuracy.SetSelection(self._accuracies.index(a) if a in self._accuracies else 0)
         self.accuracy.Bind(wx.EVT_CHOICE, lambda e: self._a_update())
-        self.dpi = add_field(p, s, "Page image &resolution (DPI, 300 is best):",
-                             lambda: wx.SpinCtrl(p, min=100, max=600,
-                                                 initial=int(self.o.get("dpi", 300))), False)
-        box = wx.StaticBoxSizer(wx.VERTICAL, p, "Image preparation")
-        sb = box.GetStaticBox()
-        self.pre = {}
-        for key, label in (("contrast", "Improve &contrast"),
-                           ("auto_invert", "Light text on dark &background"),
-                           ("deskew", "Straighten tilted pages (&deskew)"),
-                           ("denoise", "Remove &noise"),
-                           ("sharpen", "Sharpen blurry &text"),
-                           ("binarize", "Black and &white")):
-            cb = wx.CheckBox(sb, label=label)
-            cb.SetValue(bool(self.o.get(key)))
-            box.Add(cb, 0, wx.ALL, 3)
-            self.pre[key] = cb
-        s.Add(box, 0, wx.EXPAND | wx.ALL, 6)
         self.auto = wx.CheckBox(p, label="Recognise PDF pages without text &automatically")
         self.auto.SetValue(bool(self.config["general"].get("auto_ocr_empty_pages", True)))
         s.Add(self.auto, 0, wx.ALL, 6)
@@ -496,6 +526,24 @@ class OcrConfigDialog(wx.Dialog):
         self.no_headers = wx.CheckBox(p, label="Leave out running &headers and footers")
         self.no_headers.SetValue(bool(self.o.get("remove_page_headers", True)))
         s.Add(self.no_headers, 0, wx.ALL, 6)
+        # advanced: used only when OCR accuracy is Custom
+        self.dpi = add_field(p, s, "Page image &resolution (DPI, 300 is best):",
+                             lambda: wx.SpinCtrl(p, min=100, max=600,
+                                                 initial=int(self.o.get("dpi", 300))), False)
+        box = wx.StaticBoxSizer(wx.VERTICAL, p, "Image preparation")
+        sb = box.GetStaticBox()
+        self.pre = {}
+        for key, label in (("contrast", "Improve &contrast"),
+                           ("auto_invert", "Light text on dark &background"),
+                           ("deskew", "Straighten tilted pages (&deskew)"),
+                           ("denoise", "Remove &noise"),
+                           ("sharpen", "Sharpen blurry &text"),
+                           ("binarize", "Black and &white")):
+            cb = wx.CheckBox(sb, label=label)
+            cb.SetValue(bool(self.o.get(key)))
+            box.Add(cb, 0, wx.ALL, 3)
+            self.pre[key] = cb
+        s.Add(box, 0, wx.EXPAND | wx.ALL, 6)
         st = wx.Button(p, label="Engine &status")
         st.Bind(wx.EVT_BUTTON, lambda e: show_engine_status(self, self._apply_to_copy()))
         s.Add(st, 0, wx.ALL, 6)
@@ -846,6 +894,34 @@ class OcrConfigDialog(wx.Dialog):
         p.SetSizer(s)
         return p
 
+    def _claude(self, nb):
+        from .ocr import cloud
+        p, s, self.cl_key = self._key_page(
+            nb, "Claude (Anthropic) reads the page image with an AI model: accurate for printed and "
+                "handwritten text, also in Indian languages. Needs an Anthropic API key (paid per "
+                "page); page images are sent to Anthropic. The key is stored encrypted.",
+            "claude_api_key", lambda e: self._cloud_test("claude", self.cl_key, "Claude"),
+            [("&Get a key (browser)", lambda e: webbrowser.open(cloud.CLAUDE_KEY_URL))])
+        self.cl_model = add_field(p, s, f"&Model (empty = {cloud.CLAUDE_DEFAULT_MODEL}):",
+                                  lambda: wx.TextCtrl(p, value=self.o.get("claude_model", "")))
+        p.SetSizer(s)
+        return p
+
+    def _azure(self, nb):
+        from .ocr import cloud
+        p, s, self.az_key = self._key_page(
+            nb, "Microsoft Azure AI Vision (Read) recognises printed and handwritten text in many "
+                "languages, among them Hindi, Marathi and Nepali. Needs an Azure AI services (Foundry) "
+                "or Computer Vision resource; page images are sent to Microsoft. After the resource is "
+                "made, open it in the Azure portal: Resource Management, Keys and Endpoint lists KEY 1 "
+                "and the Endpoint. Paste both here. The key is stored encrypted.",
+            "azure_api_key", lambda e: self._cloud_test("azure", self.az_key, "Azure"),
+            [("&Create a resource (browser)", lambda e: webbrowser.open(cloud.AZURE_KEY_URL))])
+        self.az_endpoint = add_field(p, s, "&Endpoint (https://<name>.cognitiveservices.azure.com):",
+                                     lambda: wx.TextCtrl(p, value=self.o.get("azure_endpoint", "")))
+        p.SetSizer(s)
+        return p
+
     def _cloud_test(self, engine_key, field, name):
         key = field.GetValue().strip()
         if not key:
@@ -933,9 +1009,6 @@ class OcrConfigDialog(wx.Dialog):
         get = wx.Button(p, label="&Get Chrome OCR...")
         get.Bind(wx.EVT_BUTTON, self._c_get)
         s.Add(get, 0, wx.ALL, 6)
-        self._c_timer = wx.Timer(self)
-        self.Bind(wx.EVT_TIMER, self._c_poll, self._c_timer)
-        self.Bind(wx.EVT_WINDOW_DESTROY, lambda e: (self._c_timer.Stop(), e.Skip()))
         self._c_show()
         self.c_path = add_field(p, s, "Chrome or Edge &program (empty = find automatically):",
                                 lambda: wx.TextCtrl(p, value=self.o.get("chrome_path", "")))
@@ -957,53 +1030,12 @@ class OcrConfigDialog(wx.Dialog):
             "Uses the OCR of Google Chrome (the one its PDF viewer uses): offline, fast and very "
             "accurate, also for Indian scripts. " +
             (f"Ready: Chrome OCR library {lib.name}." if lib else
-             "Not on this computer yet: press Get Chrome OCR. Until then the Windows OCR engine "
-             "is used, which cannot read Indian scripts."))
+             "Not on this computer yet: press Get Chrome OCR. Sharada Reader downloads it from Google "
+             "(about 120 MB); Chrome does not need to be open or installed."))
 
     def _c_get(self, evt):
-        if chrome_ocr.find_library():
-            wx.MessageBox("Chrome OCR is already on this computer.", "Chrome OCR",
-                          wx.ICON_INFORMATION, self)
-            return
-        chrome = chrome_ocr.find_chrome(self.c_path.GetValue().strip())
-        if not chrome or not chrome.lower().endswith("chrome.exe"):
-            if wx.MessageBox("Chrome OCR comes with Google Chrome, which is not installed. Open "
-                             "the Google Chrome download page?", "Chrome OCR",
-                             wx.YES_NO | wx.ICON_QUESTION, self) == wx.YES:
-                webbrowser.open("https://www.google.com/chrome/")
-            return
-        msg = ("Google Chrome downloads its OCR (about 120 MB) itself; Sharada Reader then uses it.\n\n"
-               "Chrome will open its Accessibility settings. Turn on the option to extract text "
-               "from PDF files (the PDF text or OCR option), then leave Chrome open for a few "
-               "minutes. Sharada Reader tells you when Chrome OCR is ready.\n\n"
-               "If it does not arrive: in Chrome open the address chrome://components, find "
-               "'Screen AI Library' and press 'Check for update'.\n\nOpen Chrome now?")
-        if wx.MessageBox(msg, "Get Chrome OCR", wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
-            return
-        try:
-            subprocess.Popen([chrome, "chrome://settings/accessibility"], stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as exc:
-            wx.MessageBox(f"Chrome could not be started: {exc}", "Chrome OCR", wx.ICON_ERROR,
-                          self)
-            return
-        self._c_waited = 0
-        self._c_timer.Start(5000)
-        self.c_status.SetValue("Waiting for Chrome to download its OCR...")
-
-    def _c_poll(self, evt):
-        self._c_waited += 5
-        if chrome_ocr.find_library():
-            self._c_timer.Stop()
-            self._c_show()
-            parent = self.GetParent()
-            if hasattr(parent, "announce"):
-                parent.announce("Chrome OCR is ready.")
-            wx.MessageBox("Chrome OCR is ready. Choose it in the OCR menu, OCR engine, Chrome OCR (or "
-                          "on the General page here).", "Chrome OCR", wx.ICON_INFORMATION, self)
-        elif self._c_waited >= 20 * 60:
-            self._c_timer.Stop()
-            self._c_show()
+        get_chrome_ocr(self)
+        self._c_show()
 
     def _c_browse(self, evt):
         with wx.FileDialog(self, "Select chrome.exe or msedge.exe", wildcard="Programs (*.exe)|*.exe",
@@ -1061,6 +1093,8 @@ class OcrConfigDialog(wx.Dialog):
         o["ocr_on_scroll"] = self.on_scroll.GetValue()
         o["accuracy"] = self._accuracies[max(0, self.accuracy.GetSelection())]
         o["gemini_model"] = self.gm_model.GetValue().strip()
+        o["claude_model"] = self.cl_model.GetValue().strip()
+        o["azure_endpoint"] = self.az_endpoint.GetValue().strip()
         o["priority"] = self.PRIORITIES[max(0, self.p_priority.GetSelection())]
         o["threads"] = self.p_threads.GetValue()
         o["psm"] = self._psm_keys[self.t_psm.GetSelection()]
@@ -1086,6 +1120,8 @@ class OcrConfigDialog(wx.Dialog):
         from .ocr import cloud
         cloud.set_key(_Cfg(data), "gemini_api_key", self.gm_key.GetValue())
         cloud.set_key(_Cfg(data), "sarvam_api_key", self.sv_key.GetValue())
+        cloud.set_key(_Cfg(data), "claude_api_key", self.cl_key.GetValue())
+        cloud.set_key(_Cfg(data), "azure_api_key", self.az_key.GetValue())
         return _Cfg(data)
 
     def on_ok(self, evt):
@@ -1094,6 +1130,8 @@ class OcrConfigDialog(wx.Dialog):
         from .ocr import cloud
         cloud.set_key(self.config, "gemini_api_key", self.gm_key.GetValue())
         cloud.set_key(self.config, "sarvam_api_key", self.sv_key.GetValue())
+        cloud.set_key(self.config, "claude_api_key", self.cl_key.GetValue())
+        cloud.set_key(self.config, "azure_api_key", self.az_key.GetValue())
         self.config["general"]["auto_ocr_empty_pages"] = self.auto.GetValue()
         self.config["general"]["clean_ocr_text"] = self.clean.GetValue()
         self.config.save()

@@ -3,12 +3,26 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
-## Unreleased
+## 4.0.0 - unreleased
 
-- Code signing policy (SignPath Foundation) and privacy policy in the README; the release build sends
-  the setup for free signing once the project is approved.
+A major version: many new features since 3.0.0 (the v3.1.0 tag was a release of unchanged 3.0.0 files).
 
 ### Added
+- **Chrome OCR in one step**: Get Chrome OCR downloads Chrome's OCR library straight from Google's
+  update server (checked with its SHA-256) and unpacks it for Sharada Reader. Chrome does not have to
+  be opened or installed. Choosing Chrome OCR without it offers the download.
+- **More OCR services**: Claude (Anthropic) and Microsoft Azure AI Vision (Read), each with your own key
+  (stored encrypted), on their own pages of OCR settings.
+- **Better scanning of photos and difficult pages**: uneven light and shadows are evened out, small
+  text is enlarged to the size OCR reads best, and a white margin keeps text at the edge. Measured on a
+  shaded photo with small text: 41 of 42 words read instead of none; clean pages read as before.
+- **Document view, page by page**: a "Page N" line where every page starts (not part of the text).
+- **Save as audio (WAV)**: the document read aloud with a Windows voice into one file, one file per
+  page, or only this page; with the voice on Automatic, each script gets a voice of its language.
+- **Save as DAISY book**: a DAISY 2.02 talking book (full text and full audio) with navigation by
+  headings and print pages, for DAISY players such as AMIS, Victor Reader and EasyReader.
+- Code signing policy (SignPath Foundation) and privacy policy in the README; the release build sends
+  the setup for free signing once the project is approved.
 - **Scan with camera** (File menu, Ctrl+Shift+K): photos of pages with a webcam, document camera or a
   phone used as a webcam, through the camera system of Windows (nothing to install). The pages are kept
   in one TIFF file in Documents\Sharada Reader\Camera scans and read with OCR like any image.
@@ -17,6 +31,22 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   text. Guide me keeps telling you while you move the page and, when it is in place, captures by itself.
   Every captured photo is checked too.
 - Preferences, Images: the camera for scanning, the wait before each photo, and the folder for scans.
+
+### Changed
+- **OCR settings, simplest first**: the engines are listed Chrome OCR, Tesseract, then the online
+  services (Azure last); the tabs are General, Chrome, Tesseract, Performance, then the services; on
+  the General page the resolution and image preparation (used only with Custom) come last.
+- **Accurate by default**: the OCR engine is Chrome OCR (Tesseract where its library is missing), with
+  the recommended accuracy and the best language models. Older settings are moved over once.
+
+### Fixed
+- Text and RTF files: blank lines are shown as real empty lines and line breaks as real lines (screen
+  readers said "vertical tab" before); saving the file back keeps them.
+- No more surprise "Sharada Reader Error" windows from wxWidgets' own messages (for example "SetFocus
+  failed"): they go into the log file. This window also kept the program from closing now and then.
+- Release builds on GitHub: the Microsoft Store package failed (a file of python-docx has a name the
+  package keeps for itself), which also stopped the release. That file is left out now, the setup is
+  released first, and a tag that does not match the version stops the build with a clear message.
 
 ## 3.0.0 - 2026-12-01
 

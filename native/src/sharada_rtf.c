@@ -22,7 +22,7 @@ typedef struct {
 } rtf_state;
 
 typedef struct {
-    char   kind;     /* 'P', 'T', 'B' */
+    char   kind;     /* 'P', 'T', 'B', 'E' (an empty paragraph: a blank line) */
     char  *text;
     char   align;
     int    outline;  /* -1 = none */
@@ -150,7 +150,16 @@ static void end_paragraph(rtf_ctx *c)
         p.fs_sum = c->fs_sum;
         push_para(c, p);
     } else {
+        /* an empty paragraph is a blank line the author typed: keep it as a marker ('E'),
+           the program turns it into the blank lines before the next paragraph */
         free(t);
+        rtf_para e;
+        memset(&e, 0, sizeof e);
+        e.kind = 'E';
+        e.align = 'l';
+        e.outline = -1;
+        e.text = sharada_strndup("", 0);
+        if (e.text) push_para(c, e);
     }
     reset_text(c);
 }
@@ -378,6 +387,7 @@ SHARADA_API char *sharada_import_rtf(const char *data, size_t len)
     for (size_t i = 0; i < c->npara; i++) {
         rtf_para *pp = &c->paras[i];
         if (pp->kind == 'B') { blocks_emit(&out, 'B', 0, 'l', 0, "", 0); continue; }
+        if (pp->kind == 'E') { blocks_emit(&out, 'E', 0, 'l', 0, "", 0); continue; }
         if (pp->kind == 'T') { blocks_emit(&out, 'T', 0, 'l', 0, pp->text, strlen(pp->text)); continue; }
         size_t tl = strlen(pp->text);
         int all_bold = pp->chars && pp->bold_chars * 10 >= pp->chars * 9;

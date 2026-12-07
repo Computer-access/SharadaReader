@@ -46,7 +46,7 @@ and as braille (BRF). It works with NVDA, JAWS and Narrator.</p>
 <section id="start">
 <h2>1. Getting started</h2>
 <h3>Installing</h3>
-<p>Run <strong>SharadaReader-3.0.0-setup.exe</strong> and choose who may use Sharada Reader:
+<p>Run <strong>SharadaReader-4.0.0-setup.exe</strong> and choose who may use Sharada Reader:
 <strong>all users</strong> installs it in <code>C:\Program Files\Sharada Reader</code> (Windows asks
 for administrator permission), <strong>only for me</strong> installs it in
 <code>%LOCALAPPDATA%\Programs\Sharada Reader</code> without administrator rights. The OCR engine and
@@ -96,7 +96,9 @@ it. Every button is also in the menus with a shortcut key.</li>
 into "virtual pages" of about 4000 characters (change this in Preferences).</p>
 <h3>Lines as in the document</h3>
 <p>The lines of a document are shown one below the other exactly as they are in the file, in
-PDF, text and Markdown files and in OCR text. To have the lines of a paragraph joined into one
+PDF, text and Markdown files and in OCR text. In text and RTF files the blank lines are shown as
+real empty lines too (your screen reader says "blank"), and they are kept when you save the file
+back. To have the lines of a paragraph joined into one
 long line instead, turn off <em>Keep the line breaks of the document</em> in <em>Tools,
 Preferences, General</em> and open the document again.</p>
 <h3>Which file types open</h3>
@@ -227,6 +229,17 @@ tables with a repeating header row, alignment, page breaks and a font for Indian
 <li>Plain text: optional line width and encoding (UTF-8, UTF-8 with BOM, UTF-16, Windows-1252).</li>
 </ul>
 <p>Fonts, page breaks, language and text options are under <em>Tools, Preferences, Saving</em>.</p>
+<h3>Audio and DAISY talking books</h3>
+<p><em>File, Save as audio (WAV)</em> reads the document aloud into an audio file with a Windows
+voice: the whole document in one file, one file per page, or only this page. <em>File, Save as
+DAISY book</em> makes a DAISY 2.02 talking book in a new folder: the text and its audio together,
+with navigation by headings and by the print pages. Open its <code>ncc.html</code> in a DAISY
+player (for example AMIS, Victor Reader or Dolphin EasyReader): the player shows the text that is
+being read.</p>
+<p>The voice is the one of <em>Tools, Preferences, Speech</em>; on Automatic, a voice of each
+paragraph's script is used when Windows has one (add voices in Windows Settings, Time and
+language, Speech). If a language has no voice, Sharada Reader says so at the end.
+<em>Stop</em> cancels; an unfinished DAISY book is removed.</p>
 </section>
 
 <section id="braille">
@@ -317,11 +330,13 @@ menu, OCR settings</em>. Recognising the next page in advance can be turned off 
 settings, General</em>.</p>
 <h3>OCR settings</h3>
 <ul>
-<li><strong>General</strong>: the default engine; <strong>OCR accuracy</strong>: Recommended
+<li><strong>General</strong>, the simple settings first: the default engine (Chrome OCR first,
+then Tesseract, then the online services, Azure last); <strong>OCR accuracy</strong>: Recommended
 (best accuracy: a page that reads with low confidence is read a second time in black and white,
-and the better reading is kept), Fast, or Custom (then the image preparation settings below it
-are used); automatic recognition of pages without text, of the next page and of pages reached by
-mouse scrolling; clean-up, page numbers and running headers.</li>
+and the better reading is kept), Fast, or Custom; automatic recognition of pages without text, of
+the next page and of pages reached by mouse scrolling; clean-up, page numbers and running headers.
+At the end, the page resolution and image preparation, which are used only with Custom.</li>
+<li><strong>Chrome</strong>: Chrome OCR and its download (see below).</li>
 <li><strong>Tesseract</strong>: first the document language, then the Tesseract engine and its
 language data (see below).</li>
 <li><strong>Performance</strong>: the computer's processor cores and memory, and the recommended
@@ -329,8 +344,9 @@ priority and number of cores for OCR and training. <em>Automatic</em> (the defau
 the recommendation. Low keeps the screen reader smooth even on a slow computer; Normal makes OCR
 fastest but the screen reader may slow down. <em>Use recommended settings</em> goes back to the
 recommendation.</li>
-<li><strong>Chrome</strong>, <strong>Gemini</strong>, <strong>Sarvam AI</strong> and
-<strong>Google Vision</strong>: the other engines.</li>
+<li><strong>Gemini</strong>, <strong>Sarvam AI</strong>, <strong>Claude</strong>,
+<strong>Google Vision</strong> and <strong>Azure</strong>: the online services, each with its own
+key.</li>
 </ul>
 <h3>Image files</h3>
 <p>Sharada Reader opens photos, scans and screenshots in almost every format: PNG, JPEG, TIFF (several
@@ -474,14 +490,26 @@ uses this library directly: it is offline, fast (about a second per page) and ve
 also for Sanskrit, Hindi, Kannada, Telugu, Tamil, Malayalam and other Indian scripts, and it
 needs no downloads in Sharada Reader. Choose it in <em>OCR menu, OCR engine, Chrome OCR</em>. When
 Tesseract is not installed, Sharada Reader uses it automatically.</p>
-<p>The library comes with Google Chrome (about 120 MB, downloaded by Chrome). If it is not on
-the computer yet, press <em>Get Chrome OCR</em> in <em>OCR menu, OCR settings, Chrome</em>: Chrome
-opens its Accessibility settings; turn on the option to extract text from PDF files and leave
-Chrome open for a few minutes. Sharada Reader tells you as soon as Chrome OCR is ready. If it does not
-arrive, open <code>chrome://components</code> in Chrome and press <em>Check for update</em> under
-"Screen AI Library". Without it, the Windows OCR engine is used, which cannot read Indian
-scripts.</p>
+<p>Chrome OCR is the default engine. Its library (about 120 MB) is downloaded by Sharada Reader
+itself, from the same Google update server Chrome uses: press <em>Get Chrome OCR</em> in <em>OCR
+menu, OCR settings, Chrome</em> (or answer Yes when you choose Chrome OCR and it is missing). Chrome
+does not need to be open or even installed. The download is checked before it is used, and
+<em>Stop</em> cancels it. A copy that Google Chrome downloaded itself is used too. Until the
+library is there, Indian pages are read with Tesseract.</p>
 <p><em>OCR menu, OCR status</em> shows whether each engine is ready.</p>
+<h3>Claude (online, AI) and Microsoft Azure (online)</h3>
+<p><strong>Claude</strong> (Anthropic) reads the page image with an AI model, like Gemini: add an
+Anthropic API key on the <em>Claude</em> tab of OCR settings (paid per page). <strong>Microsoft
+Azure AI Vision</strong> (Read) needs the key and the endpoint of an Azure AI services (Foundry)
+or Computer Vision resource on the <em>Azure</em> tab: <em>Create a resource</em> opens the Azure
+portal page for it; afterwards the resource's <em>Resource Management, Keys and Endpoint</em> page
+lists KEY 1 and the Endpoint; it reads many languages, among them Hindi, Marathi
+and Nepali. Both keys are stored encrypted, page images are sent to that service only when it is
+the OCR engine, and <em>Test key</em> checks the key.</p>
+<h3>Photos and difficult pages</h3>
+<p>Before OCR, Sharada Reader evens out uneven light and shadows (camera photos, curved book
+pages), enlarges small text to the size OCR reads best, and adds a white margin so that text at
+the edge is not lost. Clean scans are left as they are.</p>
 <h3>OCR training: teach Tesseract your books</h3>
 <p>Old prints, special fonts or Sanskrit with many conjuncts may give the same mistakes on
 every page. You can teach Tesseract the right text, without seeing the page:</p>

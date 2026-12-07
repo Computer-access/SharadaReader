@@ -40,6 +40,8 @@ from sharadareader.document import (BOLD, HEADING, ITALIC, LIST_ITEM, NUMBERED, 
 
 TMP = Path(tempfile.mkdtemp(prefix="sharada_dv_"))
 app = wx.App(False)
+from sharadareader import wxlog  # noqa: E402
+wxlog.install()                   # as the program does: no wx "Error" window keeps it from closing
 
 # every dialog is cancelled at once, nothing outside the program is opened
 _msgs: list[str] = []
@@ -190,6 +192,12 @@ def run():
     check(said[-1].startswith(f"Page {f.docview.pages} of"), f"last page: {said[-1:]}")
     f.on_where_am_i(None)
     check(f"Page {f.docview.pages} of" in said[-1], f"where am I tells the page: {said[-1:]}")
+    # page by page: a visible "Page N" line at every page start, never part of the saved text
+    shown = f.docview.call("flat") or ""
+    check("Page 2" in shown and f"Page {f.docview.pages}" in shown, "every page start shows 'Page N'")
+    back = f.docview.blocks()
+    check(back and not any(b.text.strip().startswith("Page ") for b in back),
+          f"the page lines are not read back as text: {[b.text[:12] for b in back[:3]]}")
     f.doc.modified = False
     f.docview.dirty = False
     f.close_document()
@@ -364,13 +372,18 @@ def run():
     f.close_document()
     all_commands("after closing")
     f.Close()
-    closing = {"left": 50}
+    # The window is destroyed when Windows is idle, after the Edge document view has shut down;
+    # with the ~20 tool windows the commands opened that took over 5 s now and then.
+    import time as _t
+    closing = {"left": 150, "start": _t.monotonic()}
 
     def wait_closed():                       # the main window must really close (Exit works)
         if f and closing["left"] > 0:
             closing["left"] -= 1
             wx.CallLater(100, wait_closed)
             return
+        print(f"main window closed after {_t.monotonic() - closing['start']:.1f} s" if not f else
+              "main window still open after 15 s")
         if f:                                # say where closing waits, and what was asked last
             import faulthandler
             faulthandler.dump_traceback(all_threads=True)

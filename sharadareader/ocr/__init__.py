@@ -9,7 +9,7 @@ from .. import native
 from ..document import Block, parse
 from .base import OcrCancelled, OcrEngine, OcrError
 from .chrome_ocr import ChromeOcrEngine
-from .cloud import GeminiEngine, SarvamEngine
+from .cloud import AzureVisionEngine, ClaudeEngine, GeminiEngine, SarvamEngine
 from .google_vision import GoogleVisionEngine
 from .indic import clean_indic, is_indic
 from .preprocess import prepare
@@ -18,12 +18,16 @@ from .tesseract import TesseractEngine
 
 log = logging.getLogger(__name__)
 
+# Simplest first (menus and OCR settings show them in this order): the offline engines that need no key,
+# then the online services from the simplest to set up; Azure, which needs a key and an endpoint, last.
 ENGINES = {
-    TesseractEngine.key: TesseractEngine,
     ChromeOcrEngine.key: ChromeOcrEngine,
+    TesseractEngine.key: TesseractEngine,
     GeminiEngine.key: GeminiEngine,
     SarvamEngine.key: SarvamEngine,
+    ClaudeEngine.key: ClaudeEngine,
     GoogleVisionEngine.key: GoogleVisionEngine,
+    AzureVisionEngine.key: AzureVisionEngine,
 }
 ENGINE_TITLES = {k: v.title for k, v in ENGINES.items()}
 

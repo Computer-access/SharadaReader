@@ -257,6 +257,10 @@ class MainFrame(wx.Frame):
             ("Save &as...\tCtrl+Shift+S", lambda e: self.save_as(), "Save as Word, RTF, HTML, text or Markdown"),
             ("Save &page as...", lambda e: self.save_as(current_only=True), "Save only this page"),
             ("&Braille (BRF)", braille_menu),
+            ("Save as a&udio (WAV)...", self.on_save_audio,
+             "Read the document aloud into audio files with a Windows voice"),
+            ("Save as &DAISY book...", self.on_save_daisy,
+             "Make a DAISY 2.02 talking book: the text with its audio, by headings and pages"),
             None,
             ("Proper&ties\tAlt+Enter", self.on_properties, "Information about the document"),
             None,
@@ -1055,6 +1059,8 @@ class MainFrame(wx.Frame):
 
     def render_current(self, caret: int = 0):
         page = self.doc.ensure_page(self.page_index)
+        # text and RTF files: their lines and blank lines exactly as in the file
+        self.view.plain_lines = self.doc.kind in ("txt", "rtf")
         if page.blocks:
             self.view.render(page.blocks)
             self.view.ctrl.SetEditable(True)
@@ -2016,12 +2022,15 @@ class MainFrame(wx.Frame):
         self.config.save()
         self._engine_items[key].Check()
         msg = f"OCR engine: {ENGINE_TITLES[key]}"
+        self.announce(msg)
         if key == "chrome":
             from .ocr.screenai import ScreenAi
             if not ScreenAi.available():
-                msg += (". Chrome's OCR library is not on this computer; Indian pages are read "
-                        "with Tesseract. See OCR settings, Chrome.")
-        self.announce(msg)
+                from .dialogs import get_chrome_ocr
+                if wx.MessageBox("Chrome's OCR library is not on this computer yet; until it is, Indian "
+                                 "pages are read with Tesseract. Download Chrome OCR from Google now?",
+                                 "Chrome OCR", wx.YES_NO | wx.ICON_QUESTION, self) == wx.YES:
+                    get_chrome_ocr(self, ask=False)
 
     def on_ocr_config(self, evt):
         dlg = OcrConfigDialog(self, self.config)
@@ -2679,6 +2688,117 @@ class MainFrame(wx.Frame):
         if not path.lower().endswith(ext):
             path += ext
         self._export_checked(path, fmt, None, cfg)
+
+    # ------------------------------------------------------------------
+    # speech into files: audio and DAISY books
+    # ------------------------------------------------------------------
+    def _spoken_pages(self, then) -> bool:
+        """All pages with their text, then then() (pages without text are recognised first)."""
+        if not self.doc:
+            self.announce("No document open")
+            return False
+        self.sync_page()
+        if not self.load_all_pages():
+            return False
+        pending = [i for i, p in enumerate(self.doc.pages) if p.needs_ocr]
+        if pending and self.doc.image_renderer:
+            ans = wx.MessageBox(f"{len(pending)} page(s) have no text yet. Recognise them with OCR first?",
+                                APP_NAME, wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION, self)
+            if ans == wx.CANCEL:
+                return False
+            if ans == wx.YES:
+                self.ocr_pages(pending, on_done=then)
+                return False
+        then()
+        return True
+
+    def _speech_done(self, what: str, synth_missing: set | None = None):
+        msg = what
+        if synth_missing:
+            msg += (" " + tr("No Windows voice is installed for {lang}; those parts were read with "
+                             "another voice.").format(lang=", ".join(sorted(synth_missing))))
+        self.announce(msg)
+
+    def on_save_audio(self, evt):
+        self._spoken_pages(self._save_audio)
+
+    def _save_audio(self):
+        from . import audiobook
+        choices = [tr("The whole document, one audio file"), tr("The whole document, one file per page"),
+                   tr("Only this page")]
+        with wx.SingleChoiceDialog(self, tr("What should be read into audio?"), tr("Save as audio"),
+                                   choices) as d:
+            if d.ShowModal() != wx.ID_OK:
+                return
+            scope = d.GetSelection()
+        src = self.doc.save_path or self.doc.path
+        stem = Path(self.doc.path).stem + (f" - page {self.page_index + 1}" if scope == 2 else "")
+        with wx.FileDialog(self, tr("Save as audio"), defaultDir=os.path.dirname(src),
+                           defaultFile=stem + ".wav", wildcard="WAV audio (*.wav)|*.wav",
+                           style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as d:
+            if d.ShowModal() != wx.ID_OK:
+                return
+            path = d.GetPath()
+        if not path.lower().endswith(".wav"):
+            path += ".wav"
+        pages = [self.doc.pages[self.page_index].blocks or []] if scope == 2 else \
+            [p.blocks or [] for p in self.doc.pages]
+        speech = dict(self.config["speech"])
+        report: dict = {}
+        self.reader.stop()
+        try:
+            files = run_with_progress(self, tr("Save as audio"), tr("Reading into audio"),
+                                      lambda prog, cancel: audiobook.save_audio(
+                                          pages, path, speech, per_page=(scope == 1), progress=prog,
+                                          cancel=cancel, report=report))
+        except (audiobook.Cancelled, OcrCancelled):
+            self.announce("Stopped. The audio file is not complete.")
+            return
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            log.exception("save audio failed")
+            wx.MessageBox(f"{tr('The audio could not be made')}: {exc}", APP_NAME, wx.ICON_ERROR, self)
+            return
+        self._speech_done(tr("Saved {n} audio file(s).").format(n=len(files)), report.get("missing"))
+
+    def on_save_daisy(self, evt):
+        self._spoken_pages(self._save_daisy)
+
+    def _save_daisy(self):
+        from . import audiobook
+        from .ocr.indic import language_tag
+        src = self.doc.save_path or self.doc.path
+        with wx.DirDialog(self, tr("Where should the DAISY book be saved? A new folder is made there."),
+                          defaultPath=os.path.dirname(src)) as d:
+            if d.ShowModal() != wx.ID_OK:
+                return
+            parent = Path(d.GetPath())
+        folder = parent / f"{Path(self.doc.path).stem} - DAISY"
+        n = 2
+        while folder.exists() and any(folder.iterdir()):
+            folder = parent / f"{Path(self.doc.path).stem} - DAISY {n}"
+            n += 1
+        pages = [p.blocks or [] for p in self.doc.pages]
+        labels = [p.label or str(i + 1) for i, p in enumerate(self.doc.pages)]
+        lang = self.config["export"].get("html_lang", "auto")
+        if not lang or lang == "auto":
+            lang = language_tag(" ".join(b.plain() for page in pages for b in page)[:20000])
+        speech = dict(self.config["speech"])
+        report: dict = {}
+        self.reader.stop()
+        try:
+            run_with_progress(self, tr("DAISY book"), tr("Making the DAISY book"),
+                              lambda prog, cancel: audiobook.export_daisy(
+                                  pages, str(folder), self.doc.title, speech, lang, labels, prog, cancel,
+                                  report=report))
+        except (audiobook.Cancelled, OcrCancelled):
+            self.announce("Stopped. No DAISY book was made.")
+            return
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            log.exception("DAISY export failed")
+            wx.MessageBox(f"{tr('The DAISY book could not be made')}: {exc}", APP_NAME, wx.ICON_ERROR, self)
+            return
+        self._speech_done(tr("DAISY book saved in {folder}. Open its ncc.html in a DAISY player.")
+                          .format(folder=folder.name), report.get("missing"))
 
     def _export_checked(self, path, fmt, pages, braille_cfg=None) -> bool:
         self.sync_page()

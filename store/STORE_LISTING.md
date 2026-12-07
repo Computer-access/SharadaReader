@@ -25,7 +25,7 @@ Copy each field into Partner Center. English is the main listing; add Kannada (k
 
 | Field | Value |
 |---|---|
-| Package URL | https://github.com/Computer-access/SharadaReader/releases/download/v3.1.0/SharadaReader-3.1.0-setup.exe (the signed installer of the new release; the address must never change after submission) |
+| Package URL | https://github.com/Computer-access/SharadaReader/releases/download/v4.0.0/SharadaReader-4.0.0-setup.exe (the signed installer of the new release; the address must never change after submission) |
 | Architecture | x64 |
 | Installer type | EXE |
 | Installer parameters (silent) | /S /CurrentUser |

@@ -8,8 +8,8 @@ from pathlib import Path
 
 from . import native
 from .ocr.indic import language_tag
-from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK, PARAGRAPH, TABLE,
-                       UNDERLINE, Block, serialize_pages)
+from .document import (BOLD, EMPTY_LINE, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK,
+                       PARAGRAPH, TABLE, UNDERLINE, Block, serialize_pages)
 
 log = logging.getLogger(__name__)
 
@@ -54,8 +54,14 @@ def _md_inline(b: Block) -> str:
     return "".join(out)
 
 
-def source_text(pages: list[list[Block]], markdown: bool = False) -> str:
-    """Blocks -> plain text or Markdown as a person would type it."""
+def _expand_gaps(pages: list[list[Block]]) -> list[list[Block]]:
+    """The blank lines of an RTF file (Block.gap) as empty paragraphs again."""
+    return [[e for b in page for e in [Block(EMPTY_LINE)] * b.gap + [b]] for page in pages]
+
+
+def source_text(pages: list[list[Block]], markdown: bool = False, keep_gaps: bool = False) -> str:
+    """Blocks -> plain text or Markdown as a person would type it. keep_gaps: the blank lines
+    the text file had (Block.gap), instead of one blank line between paragraphs."""
     out: list[str] = []
     prev = None
     number = 0
@@ -87,7 +93,9 @@ def source_text(pages: list[list[Block]], markdown: bool = False) -> str:
                 text = "- " + body
         else:
             text = _md_inline(b) if markdown else b.text
-        if out:
+        if out and keep_gaps:
+            out.append("\n" * (1 + b.gap))
+        elif out:
             out.append("\n" if prev == LIST_ITEM and b.kind == LIST_ITEM else "\n\n")
         out.append(text)
         prev = b.kind
@@ -152,12 +160,12 @@ def export(pages: list[list[Block]], path: str, fmt: str, title: str, config,
             if fmt == "src-md":
                 text = _markdown_notes(source_text(pages, markdown=True), notes)
             else:
-                text = source_text(_with_notes_section(pages, notes))
+                text = source_text(_with_notes_section(pages, notes), keep_gaps=True)
             with open(tmp, "wb") as fh:
                 fh.write(encode_text(text, source.get("encoding", "utf-8"),
                                      source.get("newline", "\r\n")))
         elif fmt == "src-rtf":
-            stream = serialize_pages(_with_notes_section(pages, notes), False)
+            stream = serialize_pages(_expand_gaps(_with_notes_section(pages, notes)), False)
             data = native.lib().export_rtf(stream, title, ex.get("docx_font", "Calibri"),
                                            int(ex.get("docx_font_size", 11)))
             with open(tmp, "wb") as fh:

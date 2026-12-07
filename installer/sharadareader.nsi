@@ -1,6 +1,6 @@
 ; ======================================================================
 ;  Sharada Reader - NSIS installer script
-;  Built by installer.cmd:  makensis /DVERSION=3.0.0 installer\sharadareader.nsi
+;  Built by installer.cmd:  makensis /DVERSION=<APP_VERSION of config.py> installer\sharadareader.nsi
 ;  Installs for all users in C:\Program Files\Sharada Reader (administrator rights),
 ;  or for the current user only in %LOCALAPPDATA%\Programs\Sharada Reader (no rights
 ;  needed). Silent: setup.exe /S [/AllUsers | /CurrentUser] [/D=folder]
@@ -11,7 +11,7 @@ SetCompressorDictSize 64
 ManifestDPIAware true
 
 !ifndef VERSION
-  !define VERSION "3.0.0"
+  !define VERSION "4.0.0"
 !endif
 !define APP      "Sharada Reader"
 !define EXE      "SharadaReader.exe"

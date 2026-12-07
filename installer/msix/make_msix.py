@@ -38,6 +38,11 @@ EXTRAS = [("docs/user_manual.html", "docs/user_manual.html"), ("lib/README.txt",
           ("samples/sample_indic.pdf", "samples/sample_indic.pdf"),
           ("README.md", "README.md"), ("LICENSE", "LICENSE.txt"),
           ("installer/liblouis-README.txt", "data/liblouis/README.txt")]
+# Names an MSIX package keeps for itself (it is an OPC zip, like a .docx). A payload file with one of
+# these names makes makeappx stop with 0x8007007b. python-docx ships an unpacked template folder
+# with a [Content_Types].xml in it; the program only uses templates\default.docx.
+RESERVED_NAMES = {"[content_types].xml", "appxblockmap.xml", "appxsignature.p7x", "appxmanifest.xml"}
+UNUSED_FOLDERS = ["_internal/docx/templates/default-docx-template"]
 # (file name, width, height)
 ASSETS = [("StoreLogo.png", 50, 50), ("Square44x44Logo.png", 44, 44),
           ("Square150x150Logo.png", 150, 150), ("Wide310x150Logo.png", 310, 150)]
@@ -101,6 +106,22 @@ def find_makeappx() -> Path | None:
     return found[-1] if found else None
 
 
+def clean_payload(layout: Path) -> list[str]:
+    """Removes what makeappx refuses: unused folders, and files with a name the package itself uses.
+    Returns what was removed (printed in the build log)."""
+    removed = []
+    for rel in UNUSED_FOLDERS:
+        folder = layout / rel
+        if folder.is_dir():
+            shutil.rmtree(folder)
+            removed.append(f"left out the unused folder {rel}")
+    for path in sorted(layout.rglob("*")):
+        if path.is_file() and path.name.lower() in RESERVED_NAMES and path.parent != layout:
+            path.unlink()
+            removed.append(f"left out {path.relative_to(layout)} (a name the package uses itself)")
+    return removed
+
+
 def build_layout(dist: Path, layout: Path, name: str, publisher: str, display: str) -> Path:
     if not (dist / "SharadaReader.exe").is_file():
         raise SystemExit(f"{dist}\\SharadaReader.exe is missing: run installer.cmd (PyInstaller) first.")
@@ -118,6 +139,8 @@ def build_layout(dist: Path, layout: Path, name: str, publisher: str, display: s
         shutil.copytree(louis / "tables", layout / "data" / "liblouis" / "tables", dirs_exist_ok=True)
     else:
         print("note: data\\liblouis is missing: the package has no braille translator")
+    for problem in clean_payload(layout):
+        print(f"note: {problem}")
     make_assets(layout / "Assets")
     (layout / "AppxManifest.xml").write_text(manifest(name, publisher, display, package_version()), "utf-8")
     return layout

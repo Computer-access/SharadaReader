@@ -92,9 +92,19 @@ def blocks_to_html(blocks: list[Block], sep: str = "", notes: dict | None = None
     out: list[str] = []
     open_list = None                         # "ul" / "ol" while list items run
     starts = page_starts or {}
+    marks = mode == "view" and len(starts) > 1
     for bi, b in enumerate(blocks):
         # the document view marks where each page of the document starts (go to page)
         pg = f' data-page="{starts[bi]}"' if bi in starts else ""
+        if marks and bi in starts:
+            # a visible "Page N" line, page by page as in the page view; not part of the text
+            # (not editable, left out when the view is read back)
+            from .i18n import tr
+            if open_list:
+                out.append(f"</{open_list}>")
+                open_list = None
+            label = html.escape(tr(f"Page {starts[bi]}"), quote=False)
+            out.append(f'<p class="page-mark" contenteditable="false"{pg}>{label}</p>')
         if b.kind == LIST_ITEM:
             tag = "ol" if b.flags & NUMBERED else "ul"
             if open_list != tag:

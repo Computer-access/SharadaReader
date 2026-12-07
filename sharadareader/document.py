@@ -10,6 +10,8 @@ RS, US, GS, FS = "\x1e", "\x1f", "\x1d", "\x1c"
 _CTRL = str.maketrans({RS: " ", US: " ", GS: " ", FS: " ", "\x00": " "})
 
 HEADING, PARAGRAPH, LIST_ITEM, TABLE, PAGE_BREAK = "H", "P", "L", "T", "B"
+EMPTY_LINE = "E"        # from the RTF reader only: an empty paragraph (see blank_lines_to_gaps)
+MAX_GAP = 9             # more blank lines in a row than this are shown as this many
 KIND_NAMES = {HEADING: "Heading", PARAGRAPH: "Paragraph", LIST_ITEM: "List item",
               TABLE: "Table"}
 
@@ -34,6 +36,8 @@ class Block:
     # are exactly `text`. None = the whole block has `flags`. Kept only while it matches the
     # text; anything that changes the text without updating runs must call set_text().
     runs: Optional[list[list]] = None
+    # Blank lines before this block in a plain text or RTF file, shown as real empty lines.
+    gap: int = 0
 
     def set_text(self, text: str):
         if text != self.text:
@@ -263,6 +267,54 @@ def parse(stream: str) -> list[Block]:
             b.rows = [r.split(FS) for r in text.split(GS)]
             b.text = ""
         blocks.append(b)
+    return blocks
+
+
+def blank_lines_to_gaps(blocks: list[Block]) -> list[Block]:
+    """Empty-line markers (EMPTY_LINE) become the gap of the block after them."""
+    out: list[Block] = []
+    pending = 0
+    for b in blocks:
+        if b.kind == EMPTY_LINE:
+            pending += 1
+            continue
+        if out and b.kind != PAGE_BREAK:            # none before the first block
+            b.gap = min(MAX_GAP, pending)
+        pending = 0 if b.kind != PAGE_BREAK else pending
+        out.append(b)
+    return out
+
+
+def _key(s: str) -> str:
+    return re.sub(r"\W+", "", s)[:24]
+
+
+def text_gaps(text: str, blocks: list[Block]) -> list[Block]:
+    """Sets every block's gap to the blank lines that come before it in the plain text it was
+    made from (the paragraph reader joins lines and drops the blank lines between them)."""
+    lines = text.splitlines()
+    i = 0
+    for n, b in enumerate(blocks):
+        first = b.plain().split("\n", 1)[0]
+        key = _key(first)
+        if not key:
+            continue
+        def same(line: str) -> bool:                  # the block starts on this source line
+            k = _key(line)
+            return bool(k) and (k[:12] == key[:12] or key.startswith(k) or k.startswith(key))
+
+        j = i
+        while j < len(lines) and not same(lines[j]):
+            j += 1
+        if j >= len(lines):
+            continue                                  # not found: leave the gap as it is
+        blank, k = 0, j - 1
+        while k >= i and not lines[k].strip():
+            blank += 1
+            k -= 1
+        if n:
+            b.gap = min(MAX_GAP, blank)
+        i = j + max(1, b.plain().count("\n") + 1)
     return blocks
 
 

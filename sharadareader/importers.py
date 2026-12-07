@@ -11,6 +11,7 @@ from typing import Callable, Optional
 
 from . import native
 from .ocr.indic import looks_garbled
+from .document import blank_lines_to_gaps, text_gaps  # noqa: E402  (blank lines of txt / rtf)
 from .document import (BOLD, FS, GS, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK,
                        PARAGRAPH, TABLE, UNDERLINE, US, RS, Block, Document, Page, clean,
                        make_runs, paginate, parse, roman)
@@ -110,7 +111,7 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
             doc = _from_blocks(p, "docx", blocks, title, page_chars)
             doc.footnotes = notes
         elif ext in RTF_EXT:
-            blocks = parse(native.lib().import_rtf(p.read_bytes()))
+            blocks = blank_lines_to_gaps(parse(native.lib().import_rtf(p.read_bytes())))
             doc = _from_blocks(p, "rtf", blocks, "", page_chars)
         elif ext in HTML_EXT:
             text = native.lib().decode_text(p.read_bytes())
@@ -129,7 +130,7 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
             text = lib.decode_text(data)
             notes: dict = {}
             blocks = (markdown_to_blocks(text, notes) if ext in (".md", ".markdown")
-                      else text_to_blocks(text))
+                      else text_gaps(text, text_to_blocks(text)))
             doc = _from_blocks(p, "md" if ext in (".md", ".markdown") else "txt", blocks, "",
                                page_chars)
             doc.footnotes = notes

@@ -43,9 +43,14 @@ def find_library() -> Optional[Path]:
         return p if (p / "chrome_screen_ai.dll").is_file() else None
     local = os.environ.get("LOCALAPPDATA", "")
     found = []
-    for sub in (r"Google\Chrome", r"Google\Chrome Beta", r"Google\Chrome Dev",
-                r"Google\Chrome SxS", "Chromium"):
-        root = Path(local) / sub / "User Data" / "screen_ai"
+    roots = [Path(local) / sub / "User Data" / "screen_ai" for sub in
+             (r"Google\Chrome", r"Google\Chrome Beta", r"Google\Chrome Dev", r"Google\Chrome SxS", "Chromium")]
+    try:                                    # the copy Sharada Reader downloads itself (screenai_download)
+        from .screenai_download import library_root
+        roots.append(library_root())
+    except Exception:                       # noqa: BLE001 - finding must never fail
+        pass
+    for root in roots:
         if root.is_dir():
             for d in root.iterdir():
                 if (d / "chrome_screen_ai.dll").is_file() and (d / "files_list_ocr.txt").is_file():

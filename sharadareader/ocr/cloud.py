@@ -2,6 +2,8 @@
 
 - Google Gemini (Google AI Studio key): a vision language model reads the page image.
 - Sarvam AI Document AI (Sarvam Vision, made in India for 22 Indian languages and English).
+- Claude (Anthropic API key): Anthropic's vision model reads the page image.
+- Microsoft Azure AI Vision, Read (key and endpoint of an Azure "Computer Vision" resource).
 
 Page images are sent to the service; nothing is sent until the user adds a key and chooses
 the engine.
@@ -336,3 +338,115 @@ class SarvamEngine(OcrEngine):
                                    b.get("reading_order", 0) or 0))
         return "\n\n".join(_html_to_text(str(b.get("text", ""))).strip() for b in blocks
                            if str(b.get("text", "")).strip())
+
+
+# ----------------------------------------------------------------------
+# Claude (Anthropic)
+# ----------------------------------------------------------------------
+CLAUDE_KEY_URL = "https://platform.claude.com/settings/keys"
+CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
+
+
+class ClaudeEngine(OcrEngine):
+    """Anthropic's Claude reads the page image (official anthropic SDK, imported only when used)."""
+    key = "claude"
+    title = "Claude OCR (online, Anthropic)"
+
+    def wants_preprocessing(self) -> bool:
+        return False
+
+    def check(self) -> tuple[bool, str]:
+        if not get_key(self.config, "claude_api_key"):
+            return False, "No Claude API key. Add it in the OCR menu, OCR settings, Claude."
+        return True, f"API key configured, model {self._model()} (pages are sent to Anthropic)"
+
+    def _model(self) -> str:
+        return (self.ocr.get("claude_model") or "").strip() or CLAUDE_DEFAULT_MODEL
+
+    def recognize(self, image, api_key: str | None = None) -> str:
+        key = api_key or get_key(self.config, "claude_api_key")
+        if not key:
+            raise OcrError("The Claude API key is not configured.")
+        try:
+            import anthropic
+        except ImportError as exc:
+            raise OcrError("Claude OCR needs the 'anthropic' package, which this copy of "
+                           "Sharada Reader does not have.") from exc
+        prompt = GEMINI_PROMPT                  # the same transcription rules as Gemini
+        langs = [INDIC[l].english for l in _languages(self.config) if l in INDIC]
+        if langs:
+            prompt += " The page is in " + ", ".join(langs) + "."
+        client = anthropic.Anthropic(api_key=key, max_retries=4, timeout=180)
+        try:
+            resp = client.beta.messages.create(
+                model=self._model(),
+                max_tokens=16000,
+                betas=["server-side-fallback-2026-07-01"],
+                fallbacks="default",                       # a declined page is retried on a fallback model
+                output_config={"effort": "low"},           # copying text needs little thinking
+                system=prompt,
+                messages=[{"role": "user", "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                                 "data": native.lib().base64(_png(image, 2576))}},
+                    {"type": "text", "text": "Transcribe this page."}]}],
+            )
+        except anthropic.AuthenticationError as exc:
+            raise OcrError("Claude: the API key is not valid.") from exc
+        except anthropic.PermissionDeniedError as exc:
+            raise OcrError("Claude: the API key has no access to this model.") from exc
+        except anthropic.RateLimitError as exc:
+            raise OcrError("Claude: too many requests or no credit left; try again later.") from exc
+        except anthropic.APIStatusError as exc:
+            raise OcrError(f"Claude error {exc.status_code}: {exc.message}") from exc
+        except anthropic.APIConnectionError as exc:
+            raise OcrError("Cannot reach Claude: check the internet connection.") from exc
+        if resp.stop_reason == "refusal":
+            raise OcrError("Claude declined to read this page.")
+        text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+        if resp.stop_reason == "max_tokens":
+            log.warning("Claude OCR: the page was longer than the answer limit")
+        return re.sub(r"^```[a-z]*\n|\n```\s*$", "", text.strip())
+
+
+# ----------------------------------------------------------------------
+# Microsoft Azure AI Vision, Read (Image Analysis 4.0)
+# ----------------------------------------------------------------------
+# Microsoft's current "create a Foundry (Azure AI services) resource" page; its key and endpoint also
+# serve Vision Read. (The older #create/Microsoft.CognitiveServicesComputerVision link now ends in the
+# portal error "Invalid argument: uiDefinition".)
+AZURE_KEY_URL = "https://portal.azure.com/#create/Microsoft.CognitiveServicesAIFoundry"
+AZURE_API_VERSION = "2024-02-01"
+
+
+def azure_read_text(result: dict) -> str:
+    """readResult.blocks[].lines[].text -> lines of text, a blank line between blocks."""
+    blocks = ((result or {}).get("readResult") or {}).get("blocks") or []
+    return "\n\n".join("\n".join(str(l.get("text", "")) for l in b.get("lines") or [])
+                       for b in blocks).strip()
+
+
+class AzureVisionEngine(OcrEngine):
+    key = "azure"
+    title = "Microsoft Azure OCR (online)"
+
+    def wants_preprocessing(self) -> bool:
+        return False
+
+    def _endpoint(self) -> str:
+        return (self.ocr.get("azure_endpoint") or "").strip().rstrip("/")
+
+    def check(self) -> tuple[bool, str]:
+        if not get_key(self.config, "azure_api_key") or not self._endpoint():
+            return False, "No Azure key or endpoint. Add them in the OCR menu, OCR settings, Azure."
+        return True, "Key and endpoint configured (pages are sent to Microsoft Azure)"
+
+    def recognize(self, image, api_key: str | None = None) -> str:
+        key = api_key or get_key(self.config, "azure_api_key")
+        endpoint = self._endpoint()
+        if not key or not endpoint.startswith("https://"):
+            raise OcrError("The Azure key or the https endpoint is not configured.")
+        url = f"{endpoint}/computervision/imageanalysis:analyze?api-version={AZURE_API_VERSION}&features=read"
+        req = urllib.request.Request(url, data=_png(image, 10000), method="POST", headers={
+            "Ocp-Apim-Subscription-Key": key, "Content-Type": "application/octet-stream",
+            "User-Agent": USER_AGENT})
+        return azure_read_text(json.loads(_http(req, "Azure", 120, self.cancel).decode("utf-8")))

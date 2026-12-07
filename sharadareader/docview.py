@@ -282,6 +282,7 @@ function serialize() {
       const t = n.tagName;
       if (t === 'BR') { pieces.push(['\n', 0]); continue; }
       if (t === 'SCRIPT' || t === 'STYLE') continue;
+      if (n.classList.contains('page-mark')) continue;      // "Page N": shown, never saved
       if (!BLOCKS.has(t) && !hasBlock(n)) { inlineInto(n, container, pieces); continue; }
       flush();
       block(n);
@@ -595,6 +596,9 @@ html, body { margin: 0; padding: 0; }
 #doc th, #doc td { border: 1px solid; padding: 0.2em 0.6em; vertical-align: top; text-align: left;
                    white-space: pre-wrap; }
 #doc hr.page-break { border: 0; border-top: 2px dashed; margin: 1.5em 0; }
+#doc p.page-mark { margin: 1.8em 0 0.6em; padding-top: 0.4em; border-top: 1px solid;
+                   font-size: 85%; font-weight: bold; opacity: 0.8; user-select: none; }
+#doc p.page-mark:first-child { margin-top: 0; border-top: 0; }
 sup.fn { font-size: 75%; }
 #notes { padding: 0.6em 1.2em 3em; border-top: 1px solid; font-size: 90%; }
 """

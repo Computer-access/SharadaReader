@@ -19,6 +19,8 @@ def main(argv=None) -> int:
     import wx
     app = wx.App(False)
     app.SetAppName(APP_NAME)
+    from . import wxlog
+    wxlog.install()                         # wx messages into the log file, never an "Error" window
 
     def excepthook(etype, value, tb):
         log.error("unhandled exception:\n%s", "".join(traceback.format_exception(etype, value, tb)))

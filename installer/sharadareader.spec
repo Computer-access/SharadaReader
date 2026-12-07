@@ -17,7 +17,7 @@ a = Analysis(
            (str(ROOT / "sharadareader" / "locale" / "*.json"), "sharadareader/locale")],
     hiddenimports=["win32com.client", "win32gui", "pythoncom", "pywintypes",
                    "sharadareader.app", "sharadareader.dialogs", "sharadareader.docview",
-                   "wx.html2"],
+                   "wx.html2", "anthropic"],
     excludes=["tkinter", "numpy", "fitz", "PyInstaller", "setuptools", "pip", "pydoc_data",
               "test", "lib2to3", "idlelib", "accessible_output2"],
     noarchive=False,

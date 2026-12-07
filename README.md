@@ -1,7 +1,7 @@
 # Sharada Reader (ಶಾರದಾ ರೀಡರ್)
 
 **An accessible document reader for blind, low-vision and sighted readers**, with OCR for
-Indian languages and braille output. Version 3.0.0. Formerly "Odu Reader" and "Pathaka".
+Indian languages and braille output. Version 4.0.0. Formerly "Odu Reader" and "Pathaka".
 
 Sharada Reader opens PDF, Word, RTF, text, Markdown, HTML and image files and shows their text
 page by page in a native Windows text control that NVDA, JAWS and Narrator read well. Scanned
@@ -64,7 +64,7 @@ liblouis is installed with Sharada Reader (setup part "braille translator").
 
 ## Getting Sharada Reader
 
-Run `SharadaReader-3.0.0-setup.exe` and choose "all users" (Program Files) or "only for me". The
+Run `SharadaReader-4.0.0-setup.exe` and choose "all users" (Program Files) or "only for me". The
 user manual is in the Start menu and opens with F1.
 
 To build it yourself, see **[BUILDING.md](BUILDING.md)**: in short, install Python and GCC, then

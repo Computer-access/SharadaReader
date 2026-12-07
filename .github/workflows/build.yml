@@ -35,6 +35,18 @@ jobs:
         with:
           python-version: "3.12"
 
+      # A release tag (v3.2.0) must match APP_VERSION in sharadareader/config.py, so the tag, the
+      # setup's file name and the version inside the program are the same (code signing requires it).
+      - name: Tag matches the version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}" -replace '^[vV]', ''
+          $line = Select-String -Path sharadareader/config.py -Pattern '^APP_VERSION\s*=\s*"([^"]+)"'
+          $version = $line.Matches[0].Groups[1].Value
+          if ($tag -ne $version) { throw "The tag says $tag but sharadareader/config.py says APP_VERSION = $version. Change APP_VERSION, push, and tag again." }
+          "Tag and version agree: $version"
+
       - name: liblouis (braille translator)
         shell: pwsh
         run: |
@@ -115,12 +127,20 @@ jobs:
           path: signed/*.exe
           if-no-files-found: error
 
+      # The release comes before the Store package, so a problem there never stops the setup's release.
+      - name: Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && 'signed/*.exe' || 'dist/SharadaReader-*-setup.exe' }}
+
       # Microsoft Store package (MSIX). The Store signs it; it is uploaded in Partner Center, not
       # offered for download. The identity comes from the repository variables MSIX_IDENTITY_NAME,
       # MSIX_PUBLISHER and MSIX_PUBLISHER_DISPLAY_NAME (Partner Center, Product identity); without
       # them a -test.msix is made, which the Store refuses.
       - name: MSIX package for the Microsoft Store
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
         shell: cmd
         env:
           MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
@@ -134,10 +154,5 @@ jobs:
         with:
           name: SharadaReader-msix
           path: dist/SharadaReader-*.msix
-          if-no-files-found: error
+          if-no-files-found: warn
 
-      - name: Release (tags only)
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && 'signed/*.exe' || 'dist/SharadaReader-*-setup.exe' }}

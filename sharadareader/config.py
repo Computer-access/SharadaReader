@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "Sharada Reader"           # shown to the user
 APP_ID = "SharadaReader"              # folders, files, registry
-APP_VERSION = "3.0.0"
+APP_VERSION = "4.0.0"                 # raise with every change: new feature = minor, fix = patch; a release tag must be v + this
 APP_TAGLINE = "Accessible document reader"
 # settings folders of the earlier names: Pathaka (1.1-1.2) and Odu Reader (1.0)
 OLD_APP_FOLDERS = ("Pathaka", "OduReader")
@@ -154,7 +154,7 @@ def tessdata_dir() -> Path:
 
 LOG_FILE_NAME = "sharadareader.log"
 
-CONFIG_VERSION = 3
+CONFIG_VERSION = 4
 
 DEFAULTS: dict = {
     "version": CONFIG_VERSION,
@@ -194,7 +194,7 @@ DEFAULTS: dict = {
         "highlight_reading": True,
     },
     "ocr": {
-        "engine": "tesseract",      # tesseract | google | chrome
+        "engine": "chrome",         # chrome (most accurate; Tesseract when its library is missing) | tesseract | gemini | sarvam | google
         "languages": ["auto"],      # "auto" = detect the script of every page
         "use_script_models": True,  # pair Indian languages with their script model
         "devanagari_language": "auto",  # when auto finds Devanagari: auto/hin/san/mar/nep
@@ -214,10 +214,17 @@ DEFAULTS: dict = {
         "auto_invert": True,
         "sharpen": False,
         "deskew": True,
+        "flatten_light": True,      # even out shadows and light falling off to one side
+        "normalize_size": True,     # enlarge small text to the size OCR reads best
+        "pad": True,                # white margin around the page
         "google_api_key": "",       # stored protected (DPAPI)
         "gemini_api_key": "",       # stored protected (DPAPI)
         "gemini_model": "",         # empty = automatic (newest Flash model of the key)
         "sarvam_api_key": "",       # stored protected (DPAPI)
+        "claude_api_key": "",       # stored protected (DPAPI)
+        "claude_model": "",         # empty = cloud.CLAUDE_DEFAULT_MODEL
+        "azure_api_key": "",        # stored protected (DPAPI)
+        "azure_endpoint": "",       # https://<resource>.cognitiveservices.azure.com
         "accuracy": "recommended",  # recommended (best) | fast | custom (the settings below)
         "ocr_on_scroll": True,      # recognise a page reached with the mouse wheel
         "google_language_hints": "",   # empty = taken from the OCR languages
@@ -325,6 +332,14 @@ class Config:
             # Chrome / Windows OCR cannot read Indian scripts; Tesseract is now bundled
             if self.data["ocr"].get("engine") == "chrome":
                 self.data["ocr"]["engine"] = "tesseract"
+        if old < 4:
+            # accurate by default: Chrome's own OCR library (downloaded by Sharada Reader itself now,
+            # Tesseract when it is missing) and the recommended accuracy settings
+            o = self.data["ocr"]
+            if o.get("engine") == "tesseract":
+                o["engine"] = "chrome"
+            o["accuracy"] = "recommended"
+            o["tessdata_quality"] = "best"
         self.data["version"] = CONFIG_VERSION
 
     def save(self):

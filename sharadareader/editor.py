@@ -11,7 +11,8 @@ import re
 
 import wx
 
-from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, PARAGRAPH, TABLE, UNDERLINE, Block)
+from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, MAX_GAP, PARAGRAPH, TABLE, UNDERLINE,
+                       Block)
 
 BULLET = "• "
 HEADING_PCT = {1: 180, 2: 155, 3: 135, 4: 120, 5: 112, 6: 106}
@@ -34,11 +35,14 @@ WX_TO_ALIGN = {v: k for k, v in ALIGN_TO_WX.items()}
 _ASTRAL = re.compile("[\U00010000-\U0010FFFF]")
 
 
-def block_display_text(b: Block) -> str:
+def block_display_text(b: Block, plain_lines: bool = False) -> str:
+    """The text of a block as shown. Line breaks inside a paragraph are soft breaks (\\v) so
+    every block stays one paragraph of the control; in plain_lines mode (text and RTF files)
+    they are real lines, which screen readers read as lines (a \\v is read as "vertical tab")."""
     if b.kind == TABLE:
         return "\n".join("\t".join(c.replace("\t", " ").replace("\n", " ") for c in r)
                          for r in (b.rows or []))
-    text = b.text.replace("\r", "").replace("\n", "\v")
+    text = b.text.replace("\r", "").replace("\n", "\n" if plain_lines else "\v")
     return BULLET + text if b.kind == LIST_ITEM else text
 
 
@@ -55,6 +59,8 @@ class PageView:
         self.blocks: list[Block] = []
         self.placeholder = False
         self.dirty = False
+        # text and RTF files: line breaks as real lines, blank lines (Block.gap) as empty lines
+        self.plain_lines = False
         self.on_created = None          # callback(ctrl) after the control is recreated
         self._create()
 
@@ -162,9 +168,14 @@ class PageView:
             c.SetValue("")
             pos = 0
             for i, b in enumerate(self.blocks):
-                text = block_display_text(b)
+                text = block_display_text(b, self.plain_lines)
                 if i < len(self.blocks) - 1:
                     text += "\n"
+                if self.plain_lines and i and b.gap > 0:        # the file's blank lines
+                    lead = "\n" * b.gap
+                    c.SetDefaultStyle(self._attr(Block()))
+                    c.AppendText(lead)
+                    pos += len(lead)
                 c.SetDefaultStyle(self._attr(b))
                 c.AppendText(text)
                 end = pos + len(text.rstrip("\n"))
@@ -261,6 +272,7 @@ class PageView:
         spans: list[tuple[int, int, int]] = []
         rows: list[list[str]] = []
         row_start = 0
+        table_gap = 0                  # blank lines before the table (plain_lines mode)
         pos = 0
 
         def flush_table(end_pos):
@@ -270,17 +282,31 @@ class PageView:
                     blocks.append(Block(PARAGRAPH, rows[0][0] if rows[0] else ""))
                 else:
                     blocks.append(Block(TABLE, rows=rows))
+                if self.plain_lines:
+                    blocks[-1].gap = table_gap
                 spans.append((row_start, end_pos, len(blocks) - 1))
                 rows = []
+
+        blank = 0                      # empty lines just before this line (plain_lines mode)
 
         for line in value.split("\n"):
             start, pos = pos, pos + len(line) + 1
             if not line.strip():
                 flush_table(start - 1)
+                blank += 1
+                continue
+            gap, blank = (min(MAX_GAP, blank) if blocks else 0), 0
+            if self.plain_lines and not gap and blocks and blocks[-1].kind == PARAGRAPH and \
+                    "\t" not in line and not line.startswith(BULLET) and not rows and \
+                    not self._is_heading_at(start):
+                prev = blocks[-1]                 # a line of the same paragraph (text files)
+                prev.text += "\n" + line.rstrip()
+                s0, _e, bi = spans[-1]
+                spans[-1] = (s0, start + len(line), bi)
                 continue
             if "\t" in line and not line.startswith(BULLET):
                 if not rows:
-                    row_start = start
+                    row_start, table_gap = start, gap
                 rows.append(line.split("\t"))
                 continue
             flush_table(start - 1)
@@ -300,6 +326,8 @@ class PageView:
             else:
                 flags = (BOLD if bold else 0) | (ITALIC if italic else 0) | (UNDERLINE if under else 0)
                 blocks.append(Block(PARAGRAPH, text, 0, align, flags))
+            if self.plain_lines:
+                blocks[-1].gap = gap
             spans.append((start, start + len(line), len(blocks) - 1))
         flush_table(len(value))
         return blocks, spans

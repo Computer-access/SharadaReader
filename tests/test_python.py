@@ -391,10 +391,16 @@ class IndicTests(unittest.TestCase):
                                          "engine": "chrome"},
                                  "view": {"font_face": "Segoe UI"}}), "utf-8")
         cfg = Config(p)
-        self.assertEqual(cfg["ocr"]["engine"], "tesseract")
+        self.assertEqual(cfg["ocr"]["engine"], "chrome", "accurate by default (Tesseract when Chrome OCR is missing)")
         self.assertEqual(cfg["ocr"]["languages"], ["auto"])
         self.assertEqual(cfg["ocr"]["tessdata_quality"], "best")
         self.assertEqual(cfg["view"]["font_face"], "Nirmala UI")
+        p.write_text(json.dumps({"version": 3, "ocr": {"engine": "tesseract", "accuracy": "fast"}}), "utf-8")
+        cfg = Config(p)
+        self.assertEqual((cfg["ocr"]["engine"], cfg["ocr"]["accuracy"]), ("chrome", "recommended"))
+        self.assertTrue(cfg["ocr"]["flatten_light"] and cfg["ocr"]["normalize_size"])
+        p.write_text(json.dumps({"version": 4, "ocr": {"engine": "tesseract"}}), "utf-8")
+        self.assertEqual(Config(p)["ocr"]["engine"], "tesseract", "a choice made after version 4 stays")
 
     def test_old_font_pdf_is_ocrd(self):
         """A PDF whose text layer is Nudi-font garbage must be treated as needing OCR,
@@ -1227,6 +1233,14 @@ class MsixTests(unittest.TestCase):
         dist = TMP / "msix-dist"
         (dist / "_internal").mkdir(parents=True, exist_ok=True)
         (dist / "SharadaReader.exe").write_bytes(b"MZ")
+        # as python-docx installs itself: the template the program uses, and an unpacked copy whose
+        # [Content_Types].xml made makeappx fail with 0x8007007b
+        templates = dist / "_internal" / "docx" / "templates"
+        (templates / "default-docx-template").mkdir(parents=True, exist_ok=True)
+        (templates / "default-docx-template" / "[Content_Types].xml").write_text("<Types/>", "utf-8")
+        (templates / "default.docx").write_bytes(b"PK")
+        (dist / "_internal" / "other").mkdir(exist_ok=True)
+        (dist / "_internal" / "other" / "[Content_Types].xml").write_text("<Types/>", "utf-8")
         layout = TMP / "msix-layout"
         saved = {k: os.environ.get(k) for k in ("MSIX_IDENTITY_NAME", "MSIX_PUBLISHER", "MSIX_PUBLISHER_DISPLAY_NAME")}
         try:
@@ -1241,6 +1255,15 @@ class MsixTests(unittest.TestCase):
                 else:
                     os.environ[k] = v
         return mm, layout
+
+    def test_reserved_names_left_out(self):
+        _mm, layout = self._make()
+        templates = layout / "_internal" / "docx" / "templates"
+        self.assertTrue((templates / "default.docx").is_file(), "the template python-docx uses stays")
+        self.assertFalse((templates / "default-docx-template").exists(), "the unused unpacked copy is left out")
+        self.assertFalse((layout / "_internal" / "other" / "[Content_Types].xml").exists())
+        self.assertEqual([p for p in layout.rglob("*") if p.name.lower() == "[content_types].xml"], [])
+        self.assertTrue((layout / "AppxManifest.xml").is_file(), "the package's own manifest stays")
 
     def test_package_folder(self):
         from xml.etree import ElementTree
@@ -1856,6 +1879,354 @@ class GuiSmokeTest(unittest.TestCase):
             for _ in range(5):              # let wx really delete the windows before exit
                 wx.Yield()
             app.Destroy()
+
+
+class _FakeSynth:
+    """Stands for a SAPI voice: 0.01 s of silence per character, so timings are predictable."""
+
+    def __init__(self, cfg):
+        self.name, self.missing, self.spoken = "Test voice", set(), []
+
+    def for_text(self, text):
+        pass
+
+    def to_wav(self, text, path):
+        import wave
+        self.spoken.append(text)
+        with wave.open(str(path), "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(22050)
+            w.writeframes(b"\0\0" * int(22050 * 0.01 * len(text)))
+
+
+class AudioBookTests(unittest.TestCase):
+    """Speech into WAV files and DAISY 2.02 books (a stand-in voice; one real SAPI check)."""
+
+    PAGES = [[Block(HEADING, "Chapter One", 1), Block(PARAGRAPH, "First paragraph."),
+              Block(PARAGRAPH, "Second paragraph & more.")],
+             [Block(PARAGRAPH, "Still chapter one, page two."), Block(HEADING, "A part", 3),
+              Block(TABLE, rows=[["a", "b"], ["c", "d"]])],
+             [Block(HEADING, "Chapter Two", 1), Block(PARAGRAPH, "Last words.")]]
+
+    def test_sections(self):
+        from sharadareader import audiobook as ab
+        secs = ab.sections(self.PAGES)
+        self.assertEqual([s.title for s in secs], ["Chapter One", "A part", "Chapter Two"])
+        self.assertEqual([s.level for s in secs], [1, 2, 1], "no level is skipped (h1 then h3)")
+        plain = ab.sections([[Block(PARAGRAPH, "x")], [Block(PARAGRAPH, "y")]])
+        self.assertEqual([s.title for s in plain], ["Page 1", "Page 2"], "no headings: one section per page")
+
+    def test_wav(self):
+        import wave
+        from sharadareader import audiobook as ab
+        out = TMP / "audio" / "book.wav"
+        out.parent.mkdir(exist_ok=True)
+        files = ab.save_audio(self.PAGES, str(out), {}, synth_factory=_FakeSynth)
+        self.assertEqual(files, [out])
+        with wave.open(str(out)) as w:
+            self.assertGreater(w.getnframes() / w.getframerate(), 1.0)
+        pages = ab.save_audio(self.PAGES, str(out), {}, per_page=True, synth_factory=_FakeSynth)
+        self.assertEqual([p.name for p in pages], ["book - page 001.wav", "book - page 002.wav",
+                                                   "book - page 003.wav"])
+
+    def test_daisy(self):
+        import wave
+        from xml.etree import ElementTree as ET
+        from sharadareader import audiobook as ab
+        folder = TMP / "daisy"
+        shutil.rmtree(folder, ignore_errors=True)
+        ab.export_daisy(self.PAGES, str(folder), "Test & Book", {}, "en", ["i", "ii", "iii"],
+                        synth_factory=_FakeSynth)
+        names = sorted(p.name for p in folder.iterdir())
+        self.assertEqual(names, ["content.html", "ncc.html", "s001.smil", "s001.wav", "s002.smil",
+                                 "s002.wav", "s003.smil", "s003.wav"])
+
+        def xml(name):                                  # well-formed, DOCTYPE left out
+            text = (folder / name).read_text("utf-8")
+            return ET.fromstring(re.sub(r"<!DOCTYPE[^>]*>", "", text))
+
+        import re
+        ns = "{http://www.w3.org/1999/xhtml}"
+        ncc, content = xml("ncc.html"), xml("content.html")
+        ids = {e.get("id") for e in content.iter() if e.get("id")}
+        heads = [e for e in ncc.iter() if e.tag in (ns + "h1", ns + "h2")]
+        self.assertEqual(heads[0].get("class"), "title")
+        pages = [e for e in ncc.iter() if e.get("class") == "page-normal"]
+        self.assertEqual(["".join(e.itertext()) for e in pages], ["i", "ii", "iii"], "print pages")
+        meta = {m.get("name"): m.get("content") for m in ncc.iter(ns + "meta") if m.get("name")}
+        self.assertEqual((meta["dc:format"], meta["ncc:multimediaType"], meta["dc:title"]),
+                         ("Daisy 2.02", "audioFullText", "Test & Book"))
+        for si in (1, 2, 3):
+            smil = xml(f"s{si:03d}.smil")
+            with wave.open(str(folder / f"s{si:03d}.wav")) as w:
+                length = w.getnframes() / w.getframerate()
+            last = -1.0
+            for a in smil.iter("audio"):
+                b = float(a.get("clip-begin")[4:-1])
+                e = float(a.get("clip-end")[4:-1])
+                self.assertTrue(last <= b < e <= length + 0.001, (si, b, e, length))
+                last = e
+            for t in smil.iter("text"):
+                self.assertIn(t.get("src").split("#")[1], ids, "every SMIL text points into the content")
+        for a in ncc.iter(ns + "a"):
+            file, frag = a.get("href").split("#")
+            self.assertIn(f'id="{frag}"', (folder / file).read_text("utf-8"))
+        with self.assertRaises(ab.AudioError):           # never into a folder that has files
+            ab.export_daisy(self.PAGES, str(folder), "x", {}, synth_factory=_FakeSynth)
+        self.assertTrue((folder / "ncc.html").exists(), "and the book there is left alone")
+
+    def test_real_voice(self):
+        """One short sentence with a real Windows voice (skipped without SAPI)."""
+        import wave
+        from sharadareader import audiobook as ab
+        try:
+            synth = ab.SapiSynth({})
+        except Exception as exc:  # noqa: BLE001
+            self.skipTest(f"no SAPI: {exc}")
+        out = TMP / "real.wav"
+        synth.to_wav("Sharada Reader.", out)
+        with wave.open(str(out)) as w:
+            self.assertEqual((w.getframerate(), w.getnchannels()), (22050, 1))
+            self.assertGreater(w.getnframes(), 22050 // 4, "about a second of speech")
+
+
+class BlankLineTests(unittest.TestCase):
+    """Text and RTF files: blank lines are shown as real empty lines (not read as "vertical tab"),
+    lines stay lines, and saving the file back keeps them."""
+
+    TXT = "Title line\n\nFirst line one\nline two\n\n\n\nAfter three blank lines\n\nLast\n\nName\tCity\nRavi\tMysuru\n"
+    RTF = (r"{\rtf1\ansi{\fonttbl\f0 Arial;}\f0 First\par\par Second after one empty\par\par\par "
+           r"Third after two empty\line soft break\par}")
+
+    def _view(self):
+        import wx
+        from sharadareader.editor import PageView
+        self.app = wx.App(False)
+        self.frame = wx.Frame(None)
+        view = PageView(self.frame, Config(TMP / "blank.json"))
+        view.plain_lines = True
+        return view
+
+    def tearDown(self):
+        import wx
+        if getattr(self, "frame", None):
+            self.frame.Destroy()
+            for _ in range(3):
+                wx.Yield()
+            self.app.Destroy()
+
+    def test_text_file(self):
+        cfg = Config(TMP / "blank.json")
+        p = TMP / "blank.txt"
+        p.write_text(self.TXT, "utf-8")
+        doc = importers.load_document(str(p), cfg)
+        blocks = doc.pages[0].blocks
+        self.assertEqual([b.gap for b in blocks], [0, 1, 3, 1, 1], "the table keeps its blank line too")
+        view = self._view()
+        view.render(blocks)
+        self.assertEqual(view.value(), self.TXT.rstrip("\n"), "shown exactly as in the file")
+        self.assertNotIn("\v", view.value())
+        view.ctrl.MarkDirty()
+        back, _ = view.to_blocks()
+        self.assertEqual([(b.text, b.gap) for b in back], [(b.text, b.gap) for b in blocks])
+        out = TMP / "blank_saved.txt"
+        exporters.export([back], str(out), "src-txt", "t", cfg, source={"encoding": "utf-8", "newline": "\n"})
+        self.assertEqual(out.read_text("utf-8"), self.TXT, "saving keeps the blank lines")
+
+    def test_rtf_file(self):
+        cfg = Config(TMP / "blank.json")
+        p = TMP / "blank.rtf"
+        p.write_text(self.RTF, "ascii")
+        doc = importers.load_document(str(p), cfg)
+        blocks = doc.pages[0].blocks
+        self.assertEqual([(b.text, b.gap) for b in blocks], [("First", 0), ("Second after one empty", 1),
+                                                             ("Third after two empty\nsoft break", 2)])
+        out = TMP / "blank_saved.rtf"
+        exporters.export([blocks], str(out), "src-rtf", "t", cfg)
+        again = importers.load_document(str(out), cfg).pages[0].blocks
+        self.assertEqual([b.gap for b in again], [0, 1, 2], "saving the RTF keeps its empty lines")
+
+
+class PreprocessTests(unittest.TestCase):
+    """Image preparation: uneven light is evened out, small text is enlarged, a clean page is left
+    as it is (measured with Tesseract: a shaded photo with small text went from 0 to 41 of 42 words)."""
+
+    @staticmethod
+    def _page(size, shade):
+        from PIL import Image, ImageChops, ImageDraw, ImageFont
+        img = Image.new("L", (1300, 420), 250)
+        d = ImageDraw.Draw(img)
+        font = ImageFont.truetype("arial.ttf", size)
+        for i in range(4):
+            d.text((40, 60 + i * 80), "Sharada Reader reads printed pages aloud.", fill=30, font=font)
+        if shade:
+            grad = Image.linear_gradient("L").rotate(90).resize(img.size).point(lambda v: 90 + v * 165 // 255)
+            img = ImageChops.multiply(img, grad)
+        return img
+
+    def test_light_and_size(self):
+        from sharadareader.ocr import preprocess as pp
+        shaded, clean = self._page(13, True), self._page(40, False)
+        self.assertGreaterEqual(pp.light_spread(shaded), pp.UNEVEN)
+        self.assertLess(pp.light_spread(clean), pp.UNEVEN)
+        flat = pp.flatten_light(shaded)
+        self.assertLess(pp.light_spread(flat), pp.UNEVEN, "the light is even afterwards")
+        self.assertGreater(pp.enlarge_factor(pp.text_line_height(flat), flat.size), 1.5, "small text is enlarged")
+        self.assertEqual(pp.enlarge_factor(pp.text_line_height(clean), clean.size), 1.0)
+        self.assertEqual(pp.enlarge_factor(5, (20000, 20000)), 1.0, "never beyond the pixel limit")
+        out = pp.prepare(clean.convert("RGB"), {"deskew": False})
+        self.assertEqual(out.size, (clean.width + 2 * pp.MARGIN, clean.height + 2 * pp.MARGIN))
+
+
+class OnlineProviderTests(unittest.TestCase):
+    """Claude and Azure OCR: the request they make and how the answer is read (no network: the
+    anthropic SDK and the HTTP call are replaced by stand-ins)."""
+
+    def _cfg(self):
+        cfg = Config(TMP / "providers.json")
+        cfg["ocr"]["languages"] = ["kan"]
+        return cfg
+
+    def test_claude(self):
+        import types
+        from PIL import Image
+        from sharadareader.ocr import ENGINES, cloud
+        sent = {}
+
+        class Err(Exception):
+            pass
+
+        def create(**kw):
+            sent.update(kw)
+            return types.SimpleNamespace(stop_reason="end_turn", content=[
+                types.SimpleNamespace(type="thinking", text="ignored"),
+                types.SimpleNamespace(type="text", text="```\nಕನ್ನಡ ಪಠ್ಯ\n```")])
+
+        fake = types.ModuleType("anthropic")
+        for name in ("AuthenticationError", "PermissionDeniedError", "RateLimitError", "APIStatusError",
+                     "APIConnectionError"):
+            setattr(fake, name, Err)
+        fake.Anthropic = lambda **kw: types.SimpleNamespace(
+            beta=types.SimpleNamespace(messages=types.SimpleNamespace(create=create)))
+        saved = sys.modules.get("anthropic")
+        sys.modules["anthropic"] = fake
+        try:
+            eng = ENGINES["claude"](self._cfg())
+            self.assertFalse(eng.check()[0], "without a key the engine says so")
+            text = eng.recognize(Image.new("RGB", (40, 20), "white"), api_key="k")
+        finally:
+            if saved is None:
+                sys.modules.pop("anthropic", None)
+            else:
+                sys.modules["anthropic"] = saved
+        self.assertEqual(text, "ಕನ್ನಡ ಪಠ್ಯ", "only the text, without code fences or thinking")
+        self.assertEqual(sent["model"], cloud.CLAUDE_DEFAULT_MODEL)
+        self.assertEqual(sent["fallbacks"], "default")
+        self.assertIn("Kannada", sent["system"])
+        self.assertEqual(sent["messages"][0]["content"][0]["type"], "image")
+
+    def test_azure(self):
+        from sharadareader.ocr import ENGINES, cloud
+        answer = {"readResult": {"blocks": [{"lines": [{"text": "first"}, {"text": "second"}]},
+                                            {"lines": [{"text": "next block"}]}]}}
+        self.assertEqual(cloud.azure_read_text(answer), "first\nsecond\n\nnext block")
+        self.assertEqual(cloud.azure_read_text({}), "")
+        cfg = self._cfg()
+        cfg["ocr"]["azure_endpoint"] = "http://not-secure.example"
+        from PIL import Image
+        with self.assertRaises(Exception):          # only an https endpoint is used
+            ENGINES["azure"](cfg).recognize(Image.new("RGB", (10, 10)), api_key="k")
+
+
+class ChromeOcrDownloadTests(unittest.TestCase):
+    """Getting Chrome's OCR library straight from Google's update server: reading the answer,
+    unpacking the CRX3 package, checking its SHA-256. Uses a small stand-in package, never the network."""
+
+    ANSWER = (")]}'\n" + '{"response":{"app":[{"appid":"x","status":"ok","updatecheck":{"status":"ok",'
+              '"urls":{"url":[{"codebase":"http://dl.example/a/"},{"codebase":"https://dl.example/a/"}]},'
+              '"manifest":{"version":"153.8","packages":{"package":[{"name":"lib_153.crx3",'
+              '"hash_sha256":"ABCD","size":1234}]}}}}]}}')
+
+    def setUp(self):
+        self.old = os.environ.get("SHARADA_LOCAL_DATA")
+        os.environ["SHARADA_LOCAL_DATA"] = str(TMP / "screenai-local")
+        shutil.rmtree(TMP / "screenai-local", ignore_errors=True)
+
+    def tearDown(self):
+        if self.old is None:
+            os.environ.pop("SHARADA_LOCAL_DATA", None)
+        else:
+            os.environ["SHARADA_LOCAL_DATA"] = self.old
+
+    @staticmethod
+    def _crx(path: Path, files: dict) -> Path:
+        import io
+        import struct
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as zf:
+            for name, data in files.items():
+                zf.writestr(name, data)
+        header = b"\x0a\x04test"                     # stands for the signed CRX3 header
+        path.write_bytes(b"Cr24" + struct.pack("<II", 3, len(header)) + header + buf.getvalue())
+        return path
+
+    def test_answer(self):
+        from sharadareader.ocr import screenai_download as sd
+        comp = sd.parse_answer(self.ANSWER)
+        self.assertEqual((comp.version, comp.size, comp.sha256), ("153.8", 1234, "abcd"))
+        self.assertEqual(comp.url, "https://dl.example/a/lib_153.crx3", "only an https address is used")
+        with self.assertRaises(Exception):
+            sd.parse_answer('{"response":{"app":[{"updatecheck":{"status":"noupdate"}}]}}')
+        body = sd.request_body()["request"]
+        self.assertEqual(body["app"][0]["appid"], sd.APP_ID)
+        self.assertEqual(body["acceptformat"], "crx3")
+
+    def test_unpack_and_found(self):
+        from sharadareader.ocr import screenai_download as sd
+        from sharadareader.ocr.screenai import find_library
+        crx = self._crx(TMP / "good.crx3", {"chrome_screen_ai.dll": b"MZ", "files_list_ocr.txt": "a\n",
+                                            "models/m.bin": b"1"})
+        target = sd.library_root() / "153.8"
+        sd.unpack(crx, target)
+        self.assertTrue((target / "models" / "m.bin").is_file())
+        old = os.environ.pop("SHARADA_SCREENAI", None), os.environ.get("LOCALAPPDATA")
+        os.environ["LOCALAPPDATA"] = str(TMP / "no-chrome")     # Chrome's own copy must not count here
+        try:
+            self.assertEqual(find_library(), target, "the downloaded copy is found like Chrome's own")
+        finally:
+            if old[0] is not None:
+                os.environ["SHARADA_SCREENAI"] = old[0]
+            if old[1] is not None:
+                os.environ["LOCALAPPDATA"] = old[1]
+        bad = self._crx(TMP / "bad.crx3", {"../evil.txt": "x", "chrome_screen_ai.dll": b"MZ"})
+        with self.assertRaises(Exception):
+            sd.unpack(bad, sd.library_root() / "9.9")
+        self.assertFalse((sd.library_root() / "evil.txt").exists())
+        (TMP / "notcrx.bin").write_bytes(b"PK\x03\x04")
+        with self.assertRaises(Exception):
+            sd.unpack(TMP / "notcrx.bin", sd.library_root() / "9.8")
+
+    def test_install_checks_sha256(self):
+        import hashlib
+        from sharadareader.ocr import screenai_download as sd
+        src = self._crx(TMP / "src.crx3", {"chrome_screen_ai.dll": b"MZ", "files_list_ocr.txt": "a\n"})
+        good = sd.Component("160.1", "https://x/lib.crx3", hashlib.sha256(src.read_bytes()).hexdigest(),
+                            src.stat().st_size, "lib.crx3")
+        saved = sd.download
+        steps = []
+        sd.download = lambda url, dest, progress=None, cancel=None, timeout=60: shutil.copyfile(src, dest)
+        try:
+            with self.assertRaises(Exception):          # a wrong checksum is refused, nothing is kept
+                sd.install(component=sd.Component("160.0", good.url, "00" * 32, good.size, "lib.crx3"))
+            self.assertFalse((sd.library_root() / "160.0").exists())
+            self.assertFalse((sd.library_root() / "lib.crx3").exists(), "the download is removed")
+            folder = sd.install(lambda d, t, m=None: steps.append(m), component=good)
+            self.assertTrue((folder / "chrome_screen_ai.dll").is_file())
+            self.assertIn("Unpacking Chrome OCR...", steps)
+        finally:
+            sd.download = saved
 
 
 if __name__ == "__main__":
