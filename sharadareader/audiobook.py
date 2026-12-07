@@ -116,7 +116,12 @@ class SapiSynth:
             self.voice.Speak(text, SVSF_IS_NOT_XML)            # synchronous
         finally:
             stream.Close()
-            self.voice.AudioOutputStream = None
+            try:
+                # back to the speakers; a computer without a sound device (a build server) refuses this, and
+                # the audiobook only ever writes files with this voice, so that is harmless
+                self.voice.AudioOutputStream = None
+            except Exception:
+                pass
 
 
 @dataclass
