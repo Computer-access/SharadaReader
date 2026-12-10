@@ -34,15 +34,28 @@ WX_TO_ALIGN = {v: k for k, v in ALIGN_TO_WX.items()}
 
 _ASTRAL = re.compile("[\U00010000-\U0010FFFF]")
 
+# A line break inside a paragraph (a soft break: Shift+Enter in Word, \\line in RTF, the lines
+# of a PDF paragraph) is shown as a real line. It is never a vertical tab character (\\v), which
+# screen readers read aloud as "vertical tab". The lines that continue a paragraph carry this
+# tiny right indent (tenths of a millimetre, too small to see and not announced by default),
+# so reading the control back keeps them in their paragraph.
+CONTINUATION_INDENT = 5
+SOFT_BREAKS = str.maketrans({"\v": "\n", "\u2028": "\n", "\u2029": "\n", "\r": None})
+
+
+def soft_breaks(text: str) -> str:
+    """Vertical tabs, Unicode line and paragraph separators -> plain line breaks."""
+    return text.translate(SOFT_BREAKS)
+
 
 def block_display_text(b: Block, plain_lines: bool = False) -> str:
-    """The text of a block as shown. Line breaks inside a paragraph are soft breaks (\\v) so
-    every block stays one paragraph of the control; in plain_lines mode (text and RTF files)
-    they are real lines, which screen readers read as lines (a \\v is read as "vertical tab")."""
+    """The text of a block as shown: line breaks inside a paragraph are real lines (screen
+    readers read them as lines; a \\v would be read as "vertical tab"). plain_lines is kept
+    for callers; the text is the same either way."""
     if b.kind == TABLE:
-        return "\n".join("\t".join(c.replace("\t", " ").replace("\n", " ") for c in r)
-                         for r in (b.rows or []))
-    text = b.text.replace("\r", "").replace("\n", "\n" if plain_lines else "\v")
+        return "\n".join("\t".join(soft_breaks(c).replace("\t", " ").replace("\n", " ")
+                                     for c in r) for r in (b.rows or []))
+    text = soft_breaks(b.text)
     return BULLET + text if b.kind == LIST_ITEM else text
 
 
@@ -59,7 +72,8 @@ class PageView:
         self.blocks: list[Block] = []
         self.placeholder = False
         self.dirty = False
-        # text and RTF files: line breaks as real lines, blank lines (Block.gap) as empty lines
+        # text and RTF files: every line until a blank line belongs to one paragraph (the file
+        # has no other paragraph marks); other documents mark the lines that continue one
         self.plain_lines = False
         self.on_created = None          # callback(ctrl) after the control is recreated
         self._create()
@@ -142,6 +156,7 @@ class PageView:
             font = self._font(self.base_size, bool(b.flags & BOLD), bool(b.flags & ITALIC),
                               bool(b.flags & UNDERLINE))
         attr = wx.TextAttr(fg, bg, font)
+        attr.SetRightIndent(0)              # not a continuation line (see CONTINUATION_INDENT)
         attr.SetAlignment(ALIGN_TO_WX.get(b.align if b.kind != TABLE else "l",
                                           wx.TEXT_ALIGNMENT_LEFT))
         if b.kind == TABLE and b.rows:
@@ -167,21 +182,34 @@ class PageView:
         try:
             c.SetValue("")
             pos = 0
+            continued: list[tuple[int, int]] = []     # lines that continue a paragraph
             for i, b in enumerate(self.blocks):
                 text = block_display_text(b, self.plain_lines)
-                if i < len(self.blocks) - 1:
-                    text += "\n"
-                if self.plain_lines and i and b.gap > 0:        # the file's blank lines
+                if i and b.gap > 0:             # the document's blank lines, as empty lines
                     lead = "\n" * b.gap
                     c.SetDefaultStyle(self._attr(Block()))
                     c.AppendText(lead)
                     pos += len(lead)
+                if not self.plain_lines and b.kind in (PARAGRAPH, LIST_ITEM) and "\n" in text:
+                    at = pos
+                    for k, line in enumerate(text.split("\n")):
+                        if k and line.strip():
+                            continued.append((at, at + len(line)))
+                        at += len(line) + 1
+                if i < len(self.blocks) - 1:
+                    text += "\n"
                 c.SetDefaultStyle(self._attr(b))
                 c.AppendText(text)
                 end = pos + len(text.rstrip("\n"))
                 self.spans.append((pos, end, i))
                 pos += len(text)
             c.SetDefaultStyle(self._attr(Block()))
+            if continued:
+                mark = wx.TextAttr()
+                mark.SetRightIndent(CONTINUATION_INDENT)
+                value = c.GetValue()
+                for s0, e0 in continued:
+                    c.SetStyle(self.to_ctrl(s0, value), self.to_ctrl(e0, value), mark)
         finally:
             c.Thaw()
         c.SetInsertionPoint(0)
@@ -282,12 +310,11 @@ class PageView:
                     blocks.append(Block(PARAGRAPH, rows[0][0] if rows[0] else ""))
                 else:
                     blocks.append(Block(TABLE, rows=rows))
-                if self.plain_lines:
-                    blocks[-1].gap = table_gap
+                blocks[-1].gap = table_gap
                 spans.append((row_start, end_pos, len(blocks) - 1))
                 rows = []
 
-        blank = 0                      # empty lines just before this line (plain_lines mode)
+        blank = 0                      # empty lines just before this line
 
         for line in value.split("\n"):
             start, pos = pos, pos + len(line) + 1
@@ -296,11 +323,20 @@ class PageView:
                 blank += 1
                 continue
             gap, blank = (min(MAX_GAP, blank) if blocks else 0), 0
-            if self.plain_lines and not gap and blocks and blocks[-1].kind == PARAGRAPH and \
-                    "\t" not in line and not line.startswith(BULLET) and not rows and \
-                    not self._is_heading_at(start):
-                prev = blocks[-1]                 # a line of the same paragraph (text files)
+            attr = wx.TextAttr()
+            self.ctrl.GetStyle(self.to_ctrl(start, value), attr)
+            if self.plain_lines:
+                # text files: every line of a paragraph until a blank line
+                joins = (blocks and blocks[-1].kind == PARAGRAPH and not line.startswith(BULLET)
+                         and not self._is_heading_at(start))
+            else:
+                # other documents: the lines marked as continuing their paragraph
+                joins = (blocks and blocks[-1].kind in (PARAGRAPH, LIST_ITEM) and
+                         attr.HasRightIndent() and attr.GetRightIndent() > 0)
+            if joins and not gap and "\t" not in line and not rows:
+                prev = blocks[-1]                 # a line of the same paragraph
                 prev.text += "\n" + line.rstrip()
+                prev.runs = None
                 s0, _e, bi = spans[-1]
                 spans[-1] = (s0, start + len(line), bi)
                 continue
@@ -310,15 +346,13 @@ class PageView:
                 rows.append(line.split("\t"))
                 continue
             flush_table(start - 1)
-            attr = wx.TextAttr()
-            self.ctrl.GetStyle(self.to_ctrl(start, value), attr)
             font = attr.GetFont() if attr.HasFont() else self._font(self.base_size)
             size = font.GetPointSize() if font.IsOk() else self.base_size
             bold = font.IsOk() and font.GetWeight() >= wx.FONTWEIGHT_BOLD
             italic = font.IsOk() and font.GetStyle() == wx.FONTSTYLE_ITALIC
             under = font.IsOk() and font.GetUnderlined()
             align = WX_TO_ALIGN.get(attr.GetAlignment(), "l") if attr.HasAlignment() else "l"
-            text = line.replace("\v", "\n").rstrip()
+            text = soft_breaks(line).rstrip()
             if line.startswith(BULLET) or line.startswith("•"):
                 blocks.append(Block(LIST_ITEM, text.lstrip("•").lstrip(), 0, align))
             elif size > self.base_size and bold:
@@ -326,8 +360,7 @@ class PageView:
             else:
                 flags = (BOLD if bold else 0) | (ITALIC if italic else 0) | (UNDERLINE if under else 0)
                 blocks.append(Block(PARAGRAPH, text, 0, align, flags))
-            if self.plain_lines:
-                blocks[-1].gap = gap
+            blocks[-1].gap = gap
             spans.append((start, start + len(line), len(blocks) - 1))
         flush_table(len(value))
         return blocks, spans

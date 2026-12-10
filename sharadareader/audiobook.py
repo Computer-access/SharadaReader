@@ -273,6 +273,12 @@ class OneCoreSynth:
                 self.proc.kill()
             except Exception:  # noqa: BLE001
                 pass
+        for pipe in (self.proc.stdout, self.proc.stderr):
+            try:
+                if pipe:
+                    pipe.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def espeak_exe(path: str = "") -> Optional[Path]:

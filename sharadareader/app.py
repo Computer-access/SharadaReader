@@ -176,6 +176,8 @@ class MainFrame(wx.Frame):
         self._ocr_background = False     # the running job goes on while the user reads
         self._ocr_total = 0
         self._ocr_done = 0
+        self._ocr_done_pages: set[int] = set()   # pages the running job has finished
+        self._ocr_store = None           # ocrstore.BookStore: recognised pages kept on disk
         self._wheel_edge = None          # (down, time, ticks) at the end of a page
         self._image_frames: list = []
         self._apply_performance()
@@ -403,7 +405,10 @@ class MainFrame(wx.Frame):
             ("OCR s&tatus", lambda e: show_engine_status(self, self.config),
              "Which OCR engines are ready"),
             ("St&op recognition (Escape)", lambda e: self.stop_ocr(),
-             "Stop the OCR that is running"),
+             "Stop the OCR that is running; the pages left can be recognised later"),
+            ("Co&ntinue recognition\tCtrl+Alt+Shift+O", lambda e: self.continue_ocr(),
+             "Recognise the pages left when recognition was stopped, also after the book was "
+             "closed and opened again"),
             None,
             ("&Correct lines for training...", self.on_training_lines,
              "Correct what OCR read on this page, line by line, to teach Tesseract"),
@@ -703,7 +708,7 @@ class MainFrame(wx.Frame):
 
     def show_welcome(self):
         self.view.show_message(
-            f"Welcome to {APP_NAME}.\vPress Ctrl+O to open a document, F1 for the user manual "
+            f"Welcome to {APP_NAME}.\nPress Ctrl+O to open a document, F1 for the user manual "
             "or Ctrl+F1 for keyboard shortcuts.")
         self.view.ctrl.SetEditable(False)
         self.update_title()
@@ -954,6 +959,7 @@ class MainFrame(wx.Frame):
             self.set_message("")
             return
         self.doc = doc
+        remembered, left = self._open_ocr_store(doc)
         if doc.kind in exporters.SOURCE_FORMATS:      # Ctrl+S saves into the file itself
             doc.save_path, doc.save_format = doc.path, exporters.SOURCE_FORMATS[doc.kind]
         self._auto_ocr_warned = False
@@ -980,6 +986,55 @@ class MainFrame(wx.Frame):
         if p.needs_ocr:
             msg += " This page has no text."
         self.announce(msg + notes)
+        if left:
+            self.announce(f"Recognition of {left} page(s) was stopped earlier. Press "
+                          "Ctrl+Alt+Shift+O to continue it.", interrupt=False)
+        elif remembered:
+            self.announce(f"{remembered} page(s) recognised earlier are ready.", interrupt=False)
+
+    def _open_ocr_store(self, doc) -> tuple[int, int]:
+        """A scanned book opened again: the pages OCR read before (kept on disk) are there at
+        once. Returns (pages remembered, pages a stopped recognition still has to read)."""
+        self._ocr_store = None
+        if not (doc.image_renderer and doc.path and doc.page_count and
+                self.config["ocr"].get("remember_pages", True)):
+            return 0, 0
+        from . import ocrstore
+        if not getattr(self, "_ocr_tidied", False):   # once a session: forget very old books
+            self._ocr_tidied = True
+            threading.Thread(target=ocrstore.tidy, name="ocr-tidy", daemon=True).start()
+        try:
+            store = ocrstore.BookStore(doc.path, doc.page_count)
+            saved = store.pages()
+        except Exception:  # noqa: BLE001 - the book opens without its saved OCR
+            log.debug("saved OCR not read", exc_info=True)
+            return 0, 0
+        self._ocr_store = store
+        for i, blocks in saved.items():
+            page = doc.pages[i]
+            page.blocks, page.source, page.needs_ocr, page.garbled = blocks, "ocr", False, False
+        store.touch()
+        left = [i for i in store.paused() if i not in saved]
+        return len(saved), len(left)
+
+    def continue_ocr(self):
+        """Recognise the pages left when recognition was stopped (also in an earlier session);
+        with none left: every page that still has no text."""
+        if not self.doc:
+            self.announce("No document open")
+            return
+        if self.ocr_thread and self.ocr_thread.is_alive() and not self._ocr_quiet:
+            self.announce("Recognition is already running")
+            return
+        left = []
+        if self._ocr_store:
+            left = [i for i in self._ocr_store.paused()
+                    if i < self.doc.page_count and self.doc.pages[i].source != "ocr"]
+        if not left:
+            self.on_ocr_all(None)
+            return
+        self.ocr_pages(left, background=len(left) > 1 and
+                       bool(self.config["ocr"].get("background", True)))
 
     def close_document(self) -> bool:
         if not self.doc:
@@ -987,9 +1042,12 @@ class MainFrame(wx.Frame):
         self.reader.stop()
         if self.ocr_thread and self.ocr_thread.is_alive():
             if not self._ocr_quiet and wx.MessageBox(
-                    "OCR is still running. Stop it and close the document?", APP_NAME,
+                    "OCR is still running. Stop it and close the document? The pages left can "
+                    "be recognised when you open it again (OCR, Continue recognition).", APP_NAME,
                     wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
                 return False
+            if not self._ocr_quiet:
+                self._remember_ocr_left()
             self._ocr_pending = None
             self.ocr_cancel.set()
             self.ocr_thread.join(30)
@@ -1059,8 +1117,9 @@ class MainFrame(wx.Frame):
 
     def render_current(self, caret: int = 0):
         page = self.doc.ensure_page(self.page_index)
-        # text and RTF files: their lines and blank lines exactly as in the file
-        self.view.plain_lines = self.doc.kind in ("txt", "rtf")
+        # every document shows its line breaks as lines and its blank lines as empty lines;
+        # in a text file every line up to a blank line is one paragraph
+        self.view.plain_lines = self.doc.kind == "txt"
         if page.blocks:
             self.view.render(page.blocks)
             self.view.ctrl.SetEditable(True)
@@ -1210,7 +1269,7 @@ class MainFrame(wx.Frame):
             return
         if self.doc_mode:
             sel = {HEADING: f"h{level}" if level else "h1,h2,h3,h4,h5,h6", TABLE: "table",
-                   LIST_ITEM: "ul,ol", PARAGRAPH: "p"}.get(kind, "p")
+                   LIST_ITEM: "ul,ol", PARAGRAPH: "p:not(.blank)"}.get(kind, "p:not(.blank)")
             found = self.docview.call("next", sel, backward)
             if found:
                 self.announce(found)
@@ -2157,6 +2216,7 @@ class MainFrame(wx.Frame):
         with self._ocr_lock:
             self._ocr_queue = list(indices)
         self._ocr_total, self._ocr_done = total, 0
+        self._ocr_done_pages = set()
         self._ocr_background = bool(background) and not auto
         if not auto and not self._ocr_background:
             self.ocr_progress = ProgressWindow(
@@ -2177,6 +2237,8 @@ class MainFrame(wx.Frame):
                 try:
                     blocks = recognize_page(doc, i, config, engine)
                 except OcrCancelled:
+                    with self._ocr_lock:
+                        self._ocr_queue.insert(0, i)   # stopped midway: still to be read
                     break
                 except Exception as exc:  # noqa: BLE001
                     log.exception("OCR failed on page %d", i + 1)
@@ -2201,6 +2263,18 @@ class MainFrame(wx.Frame):
             self.announce(f"Recognising {total} pages in the background. You can keep reading; "
                           "Ctrl+Shift+W tells the progress, Escape stops.")
         self.update_status()
+
+    def _remember_ocr_left(self) -> int:
+        """Recognition was stopped: keep the pages it still had to read (on disk, so they can
+        be recognised later, also after the book is closed). Returns how many."""
+        with self._ocr_lock:
+            left = list(self._ocr_queue)
+        cur = self._ocr_working_on
+        if cur is not None and cur not in self._ocr_done_pages and cur not in left:
+            left.insert(0, cur)
+        if self._ocr_store and left:
+            self._ocr_store.pause(left)
+        return len(left)
 
     def _ocr_to_background(self):
         """The progress window's "Continue in the background": close it, keep reading."""
@@ -2488,6 +2562,9 @@ class MainFrame(wx.Frame):
         if doc is not self.doc:
             return
         self._ocr_done += 1
+        self._ocr_done_pages.add(i)
+        if self._ocr_store:                    # kept on disk: stopping loses nothing
+            self._ocr_store.save_page(i, blocks)
         page = doc.pages[i]
         if self._ocr_background and i == self.page_index and not self.view.placeholder \
                 and not self.doc_mode:
@@ -2525,6 +2602,10 @@ class MainFrame(wx.Frame):
             self.ocr_progress.Destroy()
             self.ocr_progress = None
             self.view.ctrl.SetFocus()
+        left = 0
+        if cancelled and total > 1 and not quiet and not auto and doc is self.doc and \
+                not self._ocr_pending:
+            left = self._remember_ocr_left()
         self.ocr_thread = None
         self._ocr_working_on = None
         self._ocr_quiet = False
@@ -2545,6 +2626,9 @@ class MainFrame(wx.Frame):
             return
         if cancelled:
             self.announce(f"Recognition stopped after {done} page(s).")
+            if left:
+                self.announce(f"{left} page(s) are left. Press Ctrl+Alt+Shift+O to continue, "
+                              "now or after opening the book again.", interrupt=False)
             return
         if errors:
             first = errors[0]

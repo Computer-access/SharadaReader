@@ -11,10 +11,17 @@ from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK, T
                        UNDERLINE, Block)
 
 ALIGN_CSS = {"c": "center", "r": "right", "j": "justify"}
+_BREAKS = str.maketrans({"\v": "\n", "\u2028": "\n", "\u2029": "\n", "\r": None})
+
+
+def _soft_breaks(text: str) -> str:
+    """A vertical tab or a Unicode line separator is a line break (<br>), never a character a
+    screen reader reads aloud as "vertical tab"."""
+    return text.translate(_BREAKS)
 
 
 def _inline(text: str, flags: int) -> str:
-    s = html.escape(text, quote=False).replace("\n", "<br>")
+    s = html.escape(_soft_breaks(text), quote=False).replace("\n", "<br>")
     if flags & UNDERLINE:
         s = f"<u>{s}</u>"
     if flags & ITALIC:
@@ -105,6 +112,13 @@ def blocks_to_html(blocks: list[Block], sep: str = "", notes: dict | None = None
                 open_list = None
             label = html.escape(tr(f"Page {starts[bi]}"), quote=False)
             out.append(f'<p class="page-mark" contenteditable="false"{pg}>{label}</p>')
+        if mode == "view" and bi and b.gap > 0 and b.kind != PAGE_BREAK:
+            # the document's blank lines as empty paragraphs (read as "blank"); reading the
+            # view back turns them into the gap again
+            if open_list:
+                out.append(f"</{open_list}>")
+                open_list = None
+            out.append('<p class="blank"><br></p>' * min(b.gap, 50))
         if b.kind == LIST_ITEM:
             tag = "ol" if b.flags & NUMBERED else "ul"
             if open_list != tag:

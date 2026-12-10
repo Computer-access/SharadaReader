@@ -23,7 +23,7 @@ from pathlib import Path
 
 import wx
 
-from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK, PARAGRAPH,
+from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, MAX_GAP, NUMBERED, PAGE_BREAK, PARAGRAPH,
                        RUN_FLAGS, TABLE, UNDERLINE, Block)
 from .richhtml import blocks_to_html, notes_html
 
@@ -106,12 +106,18 @@ def exact_runs(pieces) -> tuple[str, list[list] | None, int]:
 
 def blocks_from_json(items) -> list[Block]:
     out: list[Block] = []
+    blank = 0                          # empty paragraphs (blank lines) before the next block
     for it in items or []:
         k = it.get("k")
+        if k == "E":
+            blank += 1
+            continue
+        gap, blank = (min(MAX_GAP, blank) if out else 0), 0
         if k == "T":
             rows = [[str(c) for c in r] for r in it.get("rows") or [] if r]
             if rows:
                 out.append(Block(TABLE, rows=rows))
+                out[-1].gap = gap
             continue
         if k == "B":
             if out and out[-1].kind != PAGE_BREAK:
@@ -129,6 +135,7 @@ def blocks_from_json(items) -> list[Block]:
         b = Block(kind, text, int(it.get("lv", 0)) if kind == HEADING else 0,
                   it.get("al") or "l", flags)
         b.runs = runs
+        b.gap = gap
         out.append(b)
     while out and out[-1].kind == PAGE_BREAK:
         out.pop()
@@ -309,6 +316,9 @@ function serialize() {
       return;
     }
     if (t === 'HR') { if (n.classList.contains('page-break')) out.push({k: 'B'}); return; }
+    // an empty paragraph is a blank line of the document (kept, not dropped)
+    if ((t === 'P' || t === 'DIV') && !n.textContent.replace(/[\s\u00a0\u200b]/g, '') &&
+        !n.querySelector('img,table,hr,ul,ol')) { out.push({k: 'E'}); return; }
     walk(n, 'P', {});
   }
   walk(doc, 'P', {});

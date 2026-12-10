@@ -118,7 +118,7 @@
   "Read several pages with OCR": "कई पृष्ठ OCR से पढ़ें",
   "Languages, engines and image preparation": "भाषाएँ, इंजन और छवि तैयारी",
   "Which OCR engines are ready": "कौन से OCR इंजन तैयार हैं",
-  "Stop the OCR that is running": "चल रहा OCR रोकें",
+  "Stop the OCR that is running; the pages left can be recognised later": "चल रहा OCR रोकें; बचे पृष्ठ बाद में पहचाने जा सकते हैं",
   "Read from the cursor": "कर्सर से पढ़ें",
   "Words, sentences and reading time": "शब्द, वाक्य और पढ़ने का समय",
   "General, view, speech, saving and image settings": "सामान्य, दृश्य, वाणी, सहेजना और छवि सेटिंग्स",
@@ -523,7 +523,11 @@
   "Claude": "Claude",
   "Azure": "Azure",
   "Endpoint (https://<name>.cognitiveservices.azure.com):": "एंडपॉइंट (https://<name>.cognitiveservices.azure.com):",
-  "Create a resource (browser)": "संसाधन बनाएँ (ब्राउज़र)"
+  "Create a resource (browser)": "संसाधन बनाएँ (ब्राउज़र)",
+  "Continue recognition": "पहचान जारी रखें",
+  "Recognise the pages left when recognition was stopped, also after the book was closed and opened again": "पहचान रोकने पर बचे पृष्ठ पहचानें, पुस्तक बंद करके फिर खोलने के बाद भी",
+  "Recognition is already running": "पहचान पहले से चल रही है",
+  "OCR is still running. Stop it and close the document? The pages left can be recognised when you open it again (OCR, Continue recognition).": "OCR अभी चल रहा है। इसे रोककर दस्तावेज़ बंद करें? दोबारा खोलने पर बचे पृष्ठ पहचाने जा सकते हैं (OCR, पहचान जारी रखें)।"
  },
  "patterns": [
   [
@@ -569,6 +573,18 @@
   [
    "Recognition stopped after (\\d+) page\\(s\\)\\.",
    "\\1 पृष्ठों के बाद पहचान रोकी गई।"
+  ],
+  [
+   "(\\d+) page\\(s\\) are left\\. Press Ctrl\\+Alt\\+Shift\\+O to continue, now or after opening the book again\\.",
+   "\\1 पृष्ठ बचे हैं। जारी रखने के लिए Ctrl+Alt+Shift+O दबाएँ, अभी या पुस्तक दोबारा खोलने के बाद।"
+  ],
+  [
+   "Recognition of (\\d+) page\\(s\\) was stopped earlier\\. Press Ctrl\\+Alt\\+Shift\\+O to continue it\\.",
+   "\\1 पृष्ठों की पहचान पहले रोकी गई थी। जारी रखने के लिए Ctrl+Alt+Shift+O दबाएँ।"
+  ],
+  [
+   "(\\d+) page\\(s\\) recognised earlier are ready\\.",
+   "पहले पहचाने गए \\1 पृष्ठ तैयार हैं।"
   ],
   [
    "Saved (.+)",

@@ -12,9 +12,9 @@ from typing import Callable, Optional
 from . import native
 from .ocr.indic import looks_garbled
 from .document import blank_lines_to_gaps, text_gaps  # noqa: E402  (blank lines of txt / rtf)
-from .document import (BOLD, FS, GS, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK,
-                       PARAGRAPH, TABLE, UNDERLINE, US, RS, Block, Document, Page, clean,
-                       make_runs, paginate, parse, roman)
+from .document import (BOLD, FS, GS, HEADING, ITALIC, LIST_ITEM, MAX_GAP, NUMBERED,
+                       PAGE_BREAK, PARAGRAPH, TABLE, UNDERLINE, US, RS, Block, Document, Page,
+                       clean, make_runs, paginate, parse, roman)
 
 log = logging.getLogger(__name__)
 
@@ -110,6 +110,7 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
             blocks, title, notes = _docx_blocks(p)
             doc = _from_blocks(p, "docx", blocks, title, page_chars)
             doc.footnotes = notes
+            doc.source = {"blank_lines": True}     # saving as Word keeps its empty paragraphs
         elif ext in RTF_EXT:
             blocks = blank_lines_to_gaps(parse(native.lib().import_rtf(p.read_bytes())))
             doc = _from_blocks(p, "rtf", blocks, "", page_chars)
@@ -127,7 +128,9 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
         else:
             data = p.read_bytes()
             lib = native.lib()
-            text = lib.decode_text(data)
+            # a vertical tab or a Unicode line separator is a line break (never read aloud
+            # as "vertical tab"); a form feed starts a new line too
+            text = lib.decode_text(data).translate(_LINE_BREAKS)
             notes: dict = {}
             blocks = (markdown_to_blocks(text, notes) if ext in (".md", ".markdown")
                       else text_gaps(text, text_to_blocks(text)))
@@ -146,6 +149,9 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
         doc.title = p.stem
     log.info("opened %s (%s, %d pages)", path, doc.kind, doc.page_count)
     return doc
+
+
+_LINE_BREAKS = str.maketrans({"\v": "\n", "\f": "\n", "\u2028": "\n", "\u2029": "\n"})
 
 
 def _from_blocks(p: Path, kind: str, blocks: list[Block], title: str, page_chars: int) -> Document:
@@ -485,6 +491,15 @@ def _docx_blocks(p: Path) -> tuple[list[Block], str, dict]:
     labels: dict = {}
     notes: dict = {}
     blocks: list[Block] = []
+    blank = 0                     # empty paragraphs (blank lines) before the next block
+
+    def add(b: Block):
+        nonlocal blank
+        if blocks and blocks[-1].kind != PAGE_BREAK:
+            b.gap = min(MAX_GAP, blank)
+        blank = 0
+        blocks.append(b)
+
     for child in d.element.body.iterchildren():
         tag = child.tag.rsplit("}", 1)[-1]
         if tag == "tbl":
@@ -499,7 +514,7 @@ def _docx_blocks(p: Path) -> tuple[list[Block], str, dict]:
                     cells.append(cell.text.strip())
                 rows.append(cells)
             if rows:
-                blocks.append(Block(TABLE, rows=rows))
+                add(Block(TABLE, rows=rows))
             continue
         if tag != "p":
             continue
@@ -509,18 +524,22 @@ def _docx_blocks(p: Path) -> tuple[list[Block], str, dict]:
         before = child.xpath("./w:pPr/w:pageBreakBefore")
         if (before or rendered) and blocks and blocks[-1].kind != PAGE_BREAK:
             blocks.append(Block(PAGE_BREAK))
+            blank = 0
         if child.xpath(".//w:footnoteReference|.//w:endnoteReference"):
             text, runs = _strip_pieces(_docx_pieces(para, labels, note_texts, notes))
             if text:
                 b = _docx_paragraph(para, text, d)
                 b.runs = runs
-                blocks.append(b)
+                add(b)
         else:
-            text = para.text.replace("\r", "").strip()
+            text = para.text.replace("\r", "").translate(_LINE_BREAKS).strip()
             if text:
-                blocks.append(_docx_paragraph(para, text, d))
+                add(_docx_paragraph(para, text, d))
+            elif not hard and not child.xpath(".//w:drawing|.//w:pict|.//w:object"):
+                blank += 1        # an empty paragraph: a blank line, as Word shows it
         if hard and blocks and blocks[-1].kind != PAGE_BREAK:
             blocks.append(Block(PAGE_BREAK))
+            blank = 0
     title = d.core_properties.title or ""
     return blocks, title, notes
 
