@@ -4,5 +4,7 @@ python-docx>=1.1
 Pillow>=10.0
 pywin32>=306; sys_platform == "win32"
 accessible_output2>=0.17; sys_platform == "win32"
+# MP3 audio books (File, Save as audio and Save as DAISY book); LAME inside, no other program needed
+lameenc>=1.7
 # Claude OCR (OCR settings, Claude); imported only when it is used
 anthropic

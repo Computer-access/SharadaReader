@@ -230,16 +230,30 @@ tables with a repeating header row, alignment, page breaks and a font for Indian
 </ul>
 <p>Fonts, page breaks, language and text options are under <em>Tools, Preferences, Saving</em>.</p>
 <h3>Audio and DAISY talking books</h3>
-<p><em>File, Save as audio (WAV)</em> reads the document aloud into an audio file with a Windows
-voice: the whole document in one file, one file per page, or only this page. <em>File, Save as
-DAISY book</em> makes a DAISY 2.02 talking book in a new folder: the text and its audio together,
-with navigation by headings and by the print pages. Open its <code>ncc.html</code> in a DAISY
-player (for example AMIS, Victor Reader or Dolphin EasyReader): the player shows the text that is
-being read.</p>
-<p>The voice is the one of <em>Tools, Preferences, Speech</em>; on Automatic, a voice of each
-paragraph's script is used when Windows has one (add voices in Windows Settings, Time and
-language, Speech). If a language has no voice, Sharada Reader says so at the end.
-<em>Stop</em> cancels; an unfinished DAISY book is removed.</p>
+<p><em>File, Save as audio (MP3, WAV)</em> reads the document aloud into audio files: the whole
+document in one file, one file per page, one file per chapter or section (by headings), or only this
+page. <em>File, Save as DAISY book</em> makes a DAISY 2.02 talking book in a new folder: the text and
+its audio together, with navigation by headings and by the print pages. Open its
+<code>ncc.html</code> in a DAISY player (for example AMIS, Victor Reader or Dolphin EasyReader): the
+player shows the text that is being read.</p>
+<p>Both first show their options (the choices are remembered):</p>
+<ul>
+<li><em>Split the book into sections</em> (DAISY book): by chapters (main headings only), by headings
+(chapters, sections and subsections), by headings of every level, or page by page. Every section is
+an entry in the player's navigation and its own audio file. Page by page makes every print page its
+own section and audio file; the headings stay in the navigation. A book without headings is always
+split page by page.</li>
+<li><em>Synthesizer</em>: Windows voices (SAPI 5), Windows OneCore voices (the voices of Narrator,
+Windows 10 and later; add them in Windows Settings, Time and language, Speech), or eSpeak NG when it
+is installed (it has Kannada, Hindi, Tamil, Telugu and many more languages; install it from
+github.com/espeak-ng/espeak-ng).</li>
+<li><em>Voice</em>: one voice for the whole book, or Automatic: a voice of each paragraph's language
+when the synthesizer has one. If a language has no voice, Sharada Reader says so at the end.</li>
+<li><em>Speech rate</em> and <em>Volume</em> (at first those of <em>Tools, Preferences, Speech</em>).</li>
+<li><em>Audio format</em>: MP3 (small files; choose the bit rate, 64 kbit/s is clear speech at about
+half a megabyte a minute) or WAV (best quality, about 2.6 MB a minute).</li>
+</ul>
+<p><em>Stop</em> cancels; an unfinished DAISY book is removed.</p>
 </section>
 
 <section id="braille">

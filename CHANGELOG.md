@@ -3,6 +3,22 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
+## 4.1.0 - unreleased
+
+### Added
+- **MP3 audio** for Save as audio and Save as DAISY book, with a choice of bit rate (32 to 128 kbit/s;
+  64 kbit/s is clear speech at about half a megabyte a minute). WAV is still there.
+- **How a DAISY book is split**: by chapters, by headings (as before), by headings of every level, or
+  page by page (every print page its own section and audio file, headings kept in the navigation).
+  Save as audio can also make one file per chapter or section.
+- **Choose the synthesizer and voice** for audio and DAISY books: Windows voices (SAPI 5), Windows
+  OneCore voices (the voices of Narrator) or eSpeak NG when it is installed; one voice for the whole book
+  or a voice for each paragraph's language; its own speech rate and volume. The choices are remembered.
+
+### Changed
+- With the voice on Automatic, English text after a paragraph in an Indian script is read with the
+  chosen voice again, not with the voice of the Indian language.
+
 ## 4.0.0 - unreleased
 
 A major version: many new features since 3.0.0 (the v3.1.0 tag was a release of unchanged 3.0.0 files).
