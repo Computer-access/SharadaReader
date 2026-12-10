@@ -2150,6 +2150,190 @@ class BlankLineTests(unittest.TestCase):
         again = importers.load_document(str(out), cfg).pages[0].blocks
         self.assertEqual([b.gap for b in again], [0, 1, 2], "saving the RTF keeps its empty lines")
 
+    def _word_file(self):
+        import docx
+        d = docx.Document()
+        d.add_paragraph("First paragraph.")
+        d.add_paragraph("")
+        d.add_paragraph("")
+        p = d.add_paragraph("Line one")
+        p.add_run().add_break()                   # Shift+Enter in Word
+        p.add_run("line two")
+        d.add_paragraph("")
+        d.add_paragraph("Last paragraph.")
+        path = TMP / "blank.docx"
+        d.save(str(path))
+        return path
+
+    WORD = [("First paragraph.", 0), ("Line one\nline two", 2), ("Last paragraph.", 1)]
+
+    def test_word_file(self):
+        """Empty paragraphs of a Word document are blank lines; saving as Word keeps them."""
+        cfg = Config(TMP / "blank.json")
+        doc = importers.load_document(str(self._word_file()), cfg)
+        blocks = doc.pages[0].blocks
+        self.assertEqual([(b.text, b.gap) for b in blocks], self.WORD)
+        out = TMP / "blank_saved.docx"
+        exporters.export([blocks], str(out), "docx", "t", cfg, source=doc.source)
+        again = importers.load_document(str(out), cfg).pages[0].blocks
+        self.assertEqual([(b.text, b.gap) for b in again], self.WORD)
+
+    def test_vertical_tab_in_text_file(self):
+        cfg = Config(TMP / "blank.json")
+        p = TMP / "vt.txt"
+        p.write_bytes(b"One\x0btwo\nthree\n\nFour\n")
+        blocks = importers.load_document(str(p), cfg).pages[0].blocks
+        self.assertEqual([(b.text, b.gap) for b in blocks], [("One\ntwo\nthree", 0), ("Four", 1)])
+
+    def test_document_view_blank_lines(self):
+        from sharadareader.docview import blocks_from_json
+        from sharadareader.richhtml import blocks_to_html
+        blocks = [Block(PARAGRAPH, "a"), Block(PARAGRAPH, "b\vc"), Block(PARAGRAPH, "d")]
+        blocks[1].gap, blocks[2].gap = 2, 1
+        html = blocks_to_html(blocks, mode="view")
+        self.assertEqual(html.count('<p class="blank"><br></p>'), 3)
+        self.assertIn("<p>b<br>c</p>", html)
+        self.assertNotIn("\v", html)
+        self.assertNotIn("blank", blocks_to_html(blocks), "files get no empty paragraphs")
+        back = blocks_from_json([{"k": "P", "p": [["a", 0]]}, {"k": "E"}, {"k": "E"},
+                                 {"k": "P", "p": [["b\nc", 0]]}, {"k": "E"},
+                                 {"k": "P", "p": [["d", 0]]}])
+        self.assertEqual([(b.text, b.gap) for b in back], [("a", 0), ("b\nc", 2), ("d", 1)])
+
+    def test_page_view_lines_of_other_documents(self):
+        """Word, PDF and other documents in the page view: line breaks are real lines (no
+        vertical tab), blank lines are empty lines, and reading the view back keeps every line
+        in its own paragraph."""
+        cfg = Config(TMP / "blank.json")
+        blocks = importers.load_document(str(self._word_file()), cfg).pages[0].blocks
+        pdf = [Block(HEADING, "Chapter", 1), Block(PARAGRAPH, "a line of a PDF\nits next line"),
+               Block(PARAGRAPH, "Another paragraph"), Block(LIST_ITEM, "item\nsecond line")]
+        view = self._view()
+        view.plain_lines = False
+        for want in (blocks, pdf):
+            view.render(want)
+            self.assertNotIn("\v", view.value())
+            view.ctrl.MarkDirty()
+            back, _ = view.to_blocks()
+            self.assertEqual([(b.kind, b.text, b.gap) for b in back],
+                             [(b.kind, b.text, b.gap) for b in want])
+        view.render(blocks)
+        self.assertEqual(view.value(), "First paragraph.\n\n\nLine one\nline two\n\nLast paragraph.")
+
+
+class OcrPauseTests(unittest.TestCase):
+    """OCR of a scanned PDF can be stopped and continued later, also after the book is closed:
+    every recognised page is kept on disk with the pages still to read."""
+
+    def _scan(self, name: str, pages: int = 4) -> Path:
+        import io as _io
+        import pymupdf
+        from PIL import Image
+        buf = _io.BytesIO()
+        Image.new("RGB", (300, 400), "white").save(buf, "PNG")
+        path = TMP / name
+        pdf = pymupdf.open()
+        for _ in range(pages):
+            pg = pdf.new_page()
+            pg.insert_image(pg.rect, stream=buf.getvalue())
+        pdf.save(str(path))
+        pdf.close()
+        return path
+
+    def test_book_store(self):
+        from sharadareader import ocrstore
+        path = self._scan("store.pdf")
+        root = TMP / "store-root"
+        store = ocrstore.BookStore(str(path), 4, root)
+        para = Block(PARAGRAPH, "ಒಂದು ಸಾಲು\nಇನ್ನೊಂದು")
+        para.gap = 2
+        store.pause([1, 2, 3])
+        store.save_page(1, [Block(HEADING, "Title", 1), para])
+        self.assertEqual(store.paused(), [2, 3], "a page read is no longer waiting")
+        moved = TMP / "renamed copy.pdf"
+        shutil.copyfile(path, moved)                  # found again under another name
+        again = ocrstore.BookStore(str(moved), 4, root)
+        got = again.pages()
+        self.assertEqual(list(got), [1])
+        self.assertEqual([(b.kind, b.text, b.level, b.gap) for b in got[1]],
+                         [(HEADING, "Title", 1, 0), (PARAGRAPH, "ಒಂದು ಸಾಲು\nಇನ್ನೊಂದು", 0, 2)])
+        self.assertEqual(again.paused(), [2, 3])
+        again.clear_pause()
+        self.assertEqual(again.paused(), [])
+        other = ocrstore.BookStore(str(self._scan("other.pdf", 3)), 3, root)
+        self.assertEqual(other.pages(), {}, "another book has nothing saved")
+        again.forget()
+        self.assertEqual(ocrstore.BookStore(str(path), 4, root).pages(), {})
+
+    @unittest.skipIf(os.environ.get("SHARADA_SKIP_GUI"), "GUI test disabled")
+    def test_stop_and_continue_after_reopening(self):
+        import time as _t
+        import wx
+        from sharadareader import app as appmod
+        from sharadareader.ocr import OcrCancelled
+        path = self._scan("pause.pdf")
+        cfg = Config(TMP / "pause.json")
+        cfg["general"]["auto_ocr_empty_pages"] = False
+        cfg["ocr"]["ocr_next_page"] = False
+        cfg["ocr"]["background"] = True
+        cfg["speech"]["use_screen_reader"] = False
+        cfg["general"]["document_view"] = False
+        state = {"stop_at": 2}
+
+        class FakeEngine:
+            cancel = None
+
+            def check(self):
+                return True, ""
+
+        def fake_recognize(doc, i, config, engine):
+            if i == state["stop_at"]:
+                engine.cancel.set()                   # the user stops in the middle of page 3
+                raise OcrCancelled()
+            return [Block(PARAGRAPH, f"Text of page {i + 1}")]
+
+        old = appmod.create_engine, appmod.recognize_page
+        appmod.create_engine = lambda config: FakeEngine()
+        appmod.recognize_page = fake_recognize
+        app = wx.App(False)
+        frame = appmod.MainFrame(cfg)
+
+        def wait():
+            end = _t.time() + 60
+            while frame.ocr_thread is not None and _t.time() < end:
+                wx.Yield()
+                _t.sleep(0.02)
+            for _ in range(10):
+                wx.Yield()
+
+        try:
+            frame.open_path(str(path))
+            frame.ocr_pages([0, 1, 2, 3], background=True)
+            wait()
+            texts = [p.text() for p in frame.doc.pages]
+            self.assertEqual(texts[:2], ["Text of page 1", "Text of page 2"])
+            self.assertTrue(frame.doc.pages[2].needs_ocr)
+            self.assertEqual(frame._ocr_store.paused(), [2, 3])
+            frame.doc.modified = False
+            self.assertTrue(frame.close_document())
+            frame.open_path(str(path))                # opened again: pages 1-2 are there
+            self.assertEqual(frame.doc.pages[1].source, "ocr")
+            self.assertEqual(frame.doc.pages[1].text(), "Text of page 2")
+            state["stop_at"] = -1
+            frame.continue_ocr()
+            wait()
+            self.assertEqual([p.text() for p in frame.doc.pages],
+                             [f"Text of page {i}" for i in range(1, 5)])
+            self.assertEqual(frame._ocr_store.paused(), [])
+            frame.doc.modified = False
+        finally:
+            appmod.create_engine, appmod.recognize_page = old
+            frame.close_document()
+            frame.Destroy()
+            for _ in range(3):
+                wx.Yield()
+            app.Destroy()
+
 
 class PreprocessTests(unittest.TestCase):
     """Image preparation: uneven light is evened out, small text is enlarged, a clean page is left

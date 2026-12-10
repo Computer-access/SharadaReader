@@ -149,7 +149,8 @@ def export(pages: list[list[Block]], path: str, fmt: str, title: str, config,
     source = source or {}
     try:
         if fmt == "docx":
-            _export_docx(pages, tmp, title, ex, breaks, lang, notes)
+            _export_docx(pages, tmp, title, ex, breaks, lang, notes,
+                         keep_gaps=bool(source.get("blank_lines")))
         elif fmt in ("brf", "ubrl"):
             from . import braille
             cfg = dict(braille_cfg or config["braille"])
@@ -301,7 +302,8 @@ class _DocxNotes:
         shutil.move(tmp, path)
 
 
-def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None):
+def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gaps=False):
+    """keep_gaps: the empty paragraphs (Block.gap) of an opened Word document, saved again."""
     import docx
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml import OxmlElement
@@ -331,7 +333,10 @@ def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None):
     for pi, page in enumerate(pages):
         if pi and breaks:
             d.add_page_break()
-        for b in page:
+        for bi, b in enumerate(page):
+            if keep_gaps and b.gap > 0 and b.kind != PAGE_BREAK and (bi or pi):
+                for _ in range(b.gap):
+                    d.add_paragraph()             # the document's blank lines
             if b.kind == PAGE_BREAK:
                 d.add_page_break()
             elif b.kind == HEADING:

@@ -101,7 +101,9 @@ T = [
     ("Languages, engines and image preparation", "ಭಾಷೆಗಳು, ಎಂಜಿನ್‌ಗಳು, ಚಿತ್ರ ಸಿದ್ಧತೆ",
      "भाषाएँ, इंजन और छवि तैयारी"),
     ("Which OCR engines are ready", "ಯಾವ OCR ಎಂಜಿನ್‌ಗಳು ಸಿದ್ಧ", "कौन से OCR इंजन तैयार हैं"),
-    ("Stop the OCR that is running", "ನಡೆಯುತ್ತಿರುವ OCR ನಿಲ್ಲಿಸಿ", "चल रहा OCR रोकें"),
+    ("Stop the OCR that is running; the pages left can be recognised later",
+     "ನಡೆಯುತ್ತಿರುವ OCR ನಿಲ್ಲಿಸಿ; ಉಳಿದ ಪುಟಗಳನ್ನು ನಂತರ ಗುರುತಿಸಬಹುದು",
+     "चल रहा OCR रोकें; बचे पृष्ठ बाद में पहचाने जा सकते हैं"),
     ("Read from the cursor", "ಕರ್ಸರ್‌ನಿಂದ ಓದಿ", "कर्सर से पढ़ें"),
     ("Words, sentences and reading time", "ಪದಗಳು, ವಾಕ್ಯಗಳು, ಓದುವ ಸಮಯ", "शब्द, वाक्य और पढ़ने का समय"),
     ("General, view, speech, saving and image settings", "ಸಾಮಾನ್ಯ, ನೋಟ, ಧ್ವನಿ, ಉಳಿಸುವಿಕೆ, ಚಿತ್ರ ಸೆಟ್ಟಿಂಗ್‌ಗಳು",
@@ -702,6 +704,19 @@ T = [
      "ಎಂಡ್‌ಪಾಯಿಂಟ್ (https://<name>.cognitiveservices.azure.com):",
      "एंडपॉइंट (https://<name>.cognitiveservices.azure.com):"),
     ("Create a resource (browser)", "ಸಂಪನ್ಮೂಲ ರಚಿಸಿ (ಬ್ರೌಸರ್)", "संसाधन बनाएँ (ब्राउज़र)"),
+    # ---- 4.1: OCR stopped and continued later
+    ("Continue recognition", "ಗುರುತಿಸುವಿಕೆ ಮುಂದುವರಿಸು", "पहचान जारी रखें"),
+    ("Recognise the pages left when recognition was stopped, also after the book was closed "
+     "and opened again",
+     "ಗುರುತಿಸುವಿಕೆ ನಿಲ್ಲಿಸಿದಾಗ ಉಳಿದ ಪುಟಗಳನ್ನು ಗುರುತಿಸು, ಪುಸ್ತಕವನ್ನು ಮುಚ್ಚಿ ಮತ್ತೆ ತೆರೆದ ನಂತರವೂ",
+     "पहचान रोकने पर बचे पृष्ठ पहचानें, पुस्तक बंद करके फिर खोलने के बाद भी"),
+    ("Recognition is already running", "ಗುರುತಿಸುವಿಕೆ ಈಗಾಗಲೇ ನಡೆಯುತ್ತಿದೆ", "पहचान पहले से चल रही है"),
+    ("OCR is still running. Stop it and close the document? The pages left can be recognised "
+     "when you open it again (OCR, Continue recognition).",
+     "OCR ಇನ್ನೂ ನಡೆಯುತ್ತಿದೆ. ಅದನ್ನು ನಿಲ್ಲಿಸಿ ಕಡತ ಮುಚ್ಚಬೇಕೆ? ಮತ್ತೆ ತೆರೆದಾಗ ಉಳಿದ ಪುಟಗಳನ್ನು ಗುರುತಿಸಬಹುದು "
+     "(OCR, ಗುರುತಿಸುವಿಕೆ ಮುಂದುವರಿಸು).",
+     "OCR अभी चल रहा है। इसे रोककर दस्तावेज़ बंद करें? दोबारा खोलने पर बचे पृष्ठ पहचाने जा सकते हैं "
+     "(OCR, पहचान जारी रखें)।"),
 ]
 
 PATTERNS = {
@@ -719,6 +734,14 @@ PATTERNS = {
         [r"Only this page \((\d+)\)", r"ಈ ಪುಟ ಮಾತ್ರ (\1)"],
         [r"OCR training - (.+)", r"OCR ತರಬೇತಿ - \1"],
         [r"Recognition stopped after (\d+) page\(s\)\.", r"\1 ಪುಟಗಳ ನಂತರ ಗುರುತಿಸುವಿಕೆ ನಿಲ್ಲಿಸಲಾಯಿತು."],
+        [r"(\d+) page\(s\) are left\. Press Ctrl\+Alt\+Shift\+O to continue, now or after "
+         r"opening the book again\.",
+         r"\1 ಪುಟಗಳು ಉಳಿದಿವೆ. ಮುಂದುವರಿಸಲು Ctrl+Alt+Shift+O ಒತ್ತಿರಿ, ಈಗ ಅಥವಾ ಪುಸ್ತಕವನ್ನು ಮತ್ತೆ ತೆರೆದ ನಂತರ."],
+        [r"Recognition of (\d+) page\(s\) was stopped earlier\. Press Ctrl\+Alt\+Shift\+O to "
+         r"continue it\.",
+         r"\1 ಪುಟಗಳ ಗುರುತಿಸುವಿಕೆ ಹಿಂದೆ ನಿಲ್ಲಿಸಲಾಗಿತ್ತು. ಮುಂದುವರಿಸಲು Ctrl+Alt+Shift+O ಒತ್ತಿರಿ."],
+        [r"(\d+) page\(s\) recognised earlier are ready\.",
+         r"ಹಿಂದೆ ಗುರುತಿಸಿದ \1 ಪುಟಗಳು ಸಿದ್ಧವಾಗಿವೆ."],
         [r"Saved (.+)", r"ಉಳಿಸಲಾಗಿದೆ: \1"],
         [r"Recognising page (\d+) \((\d+) of (\d+)\)", r"ಪುಟ \1 ಗುರುತಿಸಲಾಗುತ್ತಿದೆ (\2 / \3)"],
         [r"Recognising (\d+) pages in the background\. You can keep reading; Ctrl\+Shift\+W tells the progress, Escape stops\.",
@@ -758,6 +781,14 @@ PATTERNS = {
         [r"Only this page \((\d+)\)", r"केवल यह पृष्ठ (\1)"],
         [r"OCR training - (.+)", r"OCR प्रशिक्षण - \1"],
         [r"Recognition stopped after (\d+) page\(s\)\.", r"\1 पृष्ठों के बाद पहचान रोकी गई।"],
+        [r"(\d+) page\(s\) are left\. Press Ctrl\+Alt\+Shift\+O to continue, now or after "
+         r"opening the book again\.",
+         r"\1 पृष्ठ बचे हैं। जारी रखने के लिए Ctrl+Alt+Shift+O दबाएँ, अभी या पुस्तक दोबारा खोलने के बाद।"],
+        [r"Recognition of (\d+) page\(s\) was stopped earlier\. Press Ctrl\+Alt\+Shift\+O to "
+         r"continue it\.",
+         r"\1 पृष्ठों की पहचान पहले रोकी गई थी। जारी रखने के लिए Ctrl+Alt+Shift+O दबाएँ।"],
+        [r"(\d+) page\(s\) recognised earlier are ready\.",
+         r"पहले पहचाने गए \1 पृष्ठ तैयार हैं।"],
         [r"Saved (.+)", r"सहेजा गया: \1"],
         [r"Recognising page (\d+) \((\d+) of (\d+)\)", r"पृष्ठ \1 पहचाना जा रहा है (\2 / \3)"],
         [r"Recognising (\d+) pages in the background\. You can keep reading; Ctrl\+Shift\+W tells the progress, Escape stops\.",
