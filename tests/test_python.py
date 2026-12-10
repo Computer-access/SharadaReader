@@ -2292,9 +2292,12 @@ class OcrPauseTests(unittest.TestCase):
                 raise OcrCancelled()
             return [Block(PARAGRAPH, f"Text of page {i + 1}")]
 
-        old = appmod.create_engine, appmod.recognize_page
+        old = appmod.create_engine, appmod.recognize_page, wx.MessageBox
         appmod.create_engine = lambda config: FakeEngine()
         appmod.recognize_page = fake_recognize
+        boxes = []
+        # a message box would wait for a person: record it and answer No instead
+        wx.MessageBox = lambda msg, *a, **k: boxes.append(msg) or wx.NO
         app = wx.App(False)
         frame = appmod.MainFrame(cfg)
 
@@ -2312,7 +2315,7 @@ class OcrPauseTests(unittest.TestCase):
             wait()
             texts = [p.text() for p in frame.doc.pages]
             self.assertEqual(texts[:2], ["Text of page 1", "Text of page 2"])
-            self.assertTrue(frame.doc.pages[2].needs_ocr)
+            self.assertNotEqual(frame.doc.pages[2].source, "ocr")
             self.assertEqual(frame._ocr_store.paused(), [2, 3])
             frame.doc.modified = False
             self.assertTrue(frame.close_document())
@@ -2325,10 +2328,16 @@ class OcrPauseTests(unittest.TestCase):
             self.assertEqual([p.text() for p in frame.doc.pages],
                              [f"Text of page {i}" for i in range(1, 5)])
             self.assertEqual(frame._ocr_store.paused(), [])
-            frame.doc.modified = False
+            self.assertEqual(boxes, [])
         finally:
-            appmod.create_engine, appmod.recognize_page = old
+            if frame.ocr_cancel:
+                frame.ocr_cancel.set()
+            wait()
+            if frame.doc:
+                frame.view.mark_clean()
+                frame.doc.modified = False
             frame.close_document()
+            appmod.create_engine, appmod.recognize_page, wx.MessageBox = old
             frame.Destroy()
             for _ in range(3):
                 wx.Yield()
