@@ -1976,6 +1976,109 @@ class AudioBookTests(unittest.TestCase):
             ab.export_daisy(self.PAGES, str(folder), "x", {}, synth_factory=_FakeSynth)
         self.assertTrue((folder / "ncc.html").exists(), "and the book there is left alone")
 
+    def test_split_choices(self):
+        from sharadareader import audiobook as ab
+        chapters = ab.sections(self.PAGES, "chapters")
+        self.assertEqual([s.title for s in chapters], ["Chapter One", "Chapter Two"])
+        pages = ab.sections(self.PAGES, "pages", ["i", "ii", "iii"])
+        self.assertEqual([s.title for s in pages], ["Chapter One", "Page ii", "A part", "Chapter Two"],
+                         "every page starts a section; its headings stay in the navigation")
+        self.assertEqual([s.level for s in pages], [1, 2, 2, 1], "a page sits under its chapter")
+        self.assertEqual({it[1] for it in pages[1].items}, {1}, "page ii holds only page ii")
+        every = ab.sections([[Block(HEADING, "A", 1), Block(HEADING, "B", 5), Block(PARAGRAPH, "x")]],
+                            "all_headings")
+        self.assertEqual([(s.title, s.level) for s in every], [("A", 1), ("B", 2)])
+
+    def test_daisy_mp3_by_page(self):
+        from sharadareader import audiobook as ab
+        if not ab.mp3_available():
+            self.skipTest("lameenc is not installed")
+        folder = TMP / "daisy_mp3"
+        shutil.rmtree(folder, ignore_errors=True)
+        ab.export_daisy(self.PAGES, str(folder), "Book", {}, "en", None, synth_factory=_FakeSynth,
+                        split="pages", audio_format="mp3", bitrate=48)
+        names = sorted(p.name for p in folder.iterdir())
+        self.assertEqual([n for n in names if n.endswith(".mp3")], ["s001.mp3", "s002.mp3", "s003.mp3", "s004.mp3"])
+        self.assertFalse([n for n in names if n.endswith(".wav")], "no WAV left in an MP3 book")
+        for n in names:
+            if n.endswith(".smil"):
+                text = (folder / n).read_text("utf-8")
+                self.assertIn(n.replace(".smil", ".mp3"), text)
+        mp3 = (folder / "s001.mp3").read_bytes()
+        self.assertTrue(mp3[:3] == b"ID3" or (mp3[0] == 0xFF and mp3[1] & 0xE0 == 0xE0), "an MP3 frame")
+
+    def test_audio_mp3_by_headings(self):
+        from sharadareader import audiobook as ab
+        if not ab.mp3_available():
+            self.skipTest("lameenc is not installed")
+        out = TMP / "audio_mp3" / "book.mp3"
+        out.parent.mkdir(exist_ok=True)
+        files = ab.save_audio(self.PAGES, str(out), {}, synth_factory=_FakeSynth, split="headings")
+        self.assertEqual([f.name for f in files], ["book - 001 Chapter One.mp3", "book - 002 A part.mp3",
+                                                   "book - 003 Chapter Two.mp3"])
+        self.assertTrue(all(f.stat().st_size > 100 for f in files))
+
+    def test_join_other_formats(self):
+        """Pieces in another format (a voice that speaks at 16 kHz, in stereo, or writes the
+        extensible WAV header) are joined into the file's own format."""
+        import struct
+        import wave
+        from sharadareader import audiobook as ab
+        work = TMP / "join"
+        work.mkdir(exist_ok=True)
+        a = work / "a.wav"
+        with wave.open(str(a), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(22050)
+            w.writeframes(b"\1\0" * 22050)
+        b = work / "b.wav"                               # 16 kHz stereo, WAVE_FORMAT_EXTENSIBLE
+        pcm = b"\2\0\2\0" * 8000
+        fmt = struct.pack("<HHIIHHHHIH14s", 0xFFFE, 2, 16000, 64000, 4, 16, 22, 16, 3, 1, b"\0" * 14)
+        b.write_bytes(b"RIFF" + struct.pack("<I", 4 + 8 + len(fmt) + 8 + len(pcm)) + b"WAVE" +
+                      b"fmt " + struct.pack("<I", len(fmt)) + fmt + b"data" + struct.pack("<I", len(pcm)) + pcm)
+        j = ab.WavJoiner(work / "out.wav", pause=0)
+        j.add(a, 0)
+        j.add(b, 1)
+        out = j.close()
+        self.assertAlmostEqual(out.clips[1].end - out.clips[1].begin, 0.5, places=2)
+        with wave.open(str(work / "out.wav")) as w:
+            self.assertEqual((w.getframerate(), w.getnchannels(), w.getsampwidth()), (22050, 1, 2))
+            self.assertAlmostEqual(w.getnframes() / 22050, 1.5, places=2)
+
+    def test_espeak_voice(self):
+        """A Kannada and an English paragraph with eSpeak NG (skipped when it is not installed)."""
+        from sharadareader import audiobook as ab
+        if not ab.espeak_exe():
+            self.skipTest("eSpeak NG is not installed")
+        self.assertIn("espeak", ab.available_synths())
+        self.assertTrue(any(v.id == "kn" for v in ab.list_voices("espeak")))
+        out = TMP / "espeak" / "book.wav"
+        out.parent.mkdir(exist_ok=True)
+        report: dict = {}
+        files = ab.save_audio([[Block(PARAGRAPH, KANNADA + " " + KANNADA), Block(PARAGRAPH, "Hello.")]],
+                              str(out), {"synth": "espeak"}, report=report)
+        import wave
+        with wave.open(str(files[0])) as w:
+            self.assertGreater(w.getnframes() / w.getframerate(), 1.0)
+        self.assertFalse(report["missing"], "eSpeak NG has a Kannada voice")
+
+    def test_onecore_voice(self):
+        """One short sentence with a Windows OneCore voice (skipped without one)."""
+        from sharadareader import audiobook as ab
+        if sys.platform != "win32":
+            self.skipTest("OneCore voices are on Windows only")
+        voices = ab.onecore_voices()
+        if not voices:
+            self.skipTest("no OneCore voice installed")
+        synth = ab.OneCoreSynth({"rate": 2})
+        try:
+            out = TMP / "onecore.wav"
+            synth.for_text("Sharada Reader.")
+            synth.to_wav("Sharada Reader.", out)
+            (rate, width, channels), frames = ab.read_wav(out)
+            self.assertGreater(len(frames) / (width * channels * rate), 0.3, "some speech")
+        finally:
+            synth.close()
+
     def test_real_voice(self):
         """One short sentence with a real Windows voice (skipped without SAPI)."""
         import wave

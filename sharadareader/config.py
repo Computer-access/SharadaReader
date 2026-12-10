@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "Sharada Reader"           # shown to the user
 APP_ID = "SharadaReader"              # folders, files, registry
-APP_VERSION = "4.0.0"                 # raise with every change: new feature = minor, fix = patch; a release tag must be v + this
+APP_VERSION = "4.1.0"                 # raise with every change: new feature = minor, fix = patch; a release tag must be v + this
 APP_TAGLINE = "Accessible document reader"
 # settings folders of the earlier names: Pathaka (1.1-1.2) and Odu Reader (1.0)
 OLD_APP_FOLDERS = ("Pathaka", "OduReader")
@@ -260,6 +260,17 @@ DEFAULTS: dict = {
         "camera_turn": "auto",      # turn camera photos: auto | 0 | 90 | 180 | 270 (degrees clockwise)
         "camera_turns": {},         # what Automatic found for each camera: id -> degrees
         "camera_folder": "",        # where camera scans are kept; "" = Documents\Sharada Reader\Camera scans
+    },
+    "audio_export": {               # Save as audio and Save as DAISY book
+        "synth": "sapi",            # sapi (Windows voices) | onecore (voices of Narrator) | espeak (eSpeak NG)
+        "voices": {},               # synthesizer -> voice; "" = a voice for each paragraph's language
+        "rate": None,               # -10..10; None = the speech rate of Preferences, Speech
+        "volume": None,             # 0..100; None = the volume of Preferences, Speech
+        "format": "mp3",            # mp3 | wav
+        "bitrate": 64,              # MP3 kbit/s: 32 48 64 96 128
+        "daisy_split": "headings",  # chapters | headings | all_headings | pages
+        "audio_split": "whole",     # whole | pages | headings | page (only the current page)
+        "espeak_path": "",          # espeak-ng.exe when it is not in the usual folder
     },
     "braille": {
         "output": "brf",            # brf (Braille ASCII) | unicode (Unicode braille text)

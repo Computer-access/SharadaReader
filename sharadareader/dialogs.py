@@ -1675,6 +1675,128 @@ class PreferencesDialog(wx.Dialog):
 
 
 # ----------------------------------------------------------------------
+# audio and DAISY book options
+# ----------------------------------------------------------------------
+class SpeechFileDialog(wx.Dialog):
+    """Options of Save as audio and Save as DAISY book: how the text is split into files or sections,
+    the synthesizer and its voice, speed and volume, and the audio format (WAV or MP3).
+    After OK: the choices are kept in config["audio_export"]; .options() is what audiobook needs."""
+
+    def __init__(self, parent, config, daisy: bool, page_number: int = 0):
+        super().__init__(parent, title="DAISY book options" if daisy else "Save as audio",
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        from . import audiobook as ab
+        self.ab = ab
+        self.config = config
+        self.daisy = daisy
+        a, sp = config["audio_export"], config["speech"]
+        self.voices_of = dict(a.get("voices") or {})
+        self.voices_of.setdefault("sapi", sp.get("voice", ""))
+        self._voice_ids: list[str] = []
+        s = wx.BoxSizer(wx.VERTICAL)
+
+        if daisy:
+            self._splits = list(ab.SPLITS)
+            self.split = add_field(self, s, "&Split the book into sections:", lambda: wx.Choice(
+                self, choices=[ab.SPLITS[k] for k in self._splits]))
+            self._select(self.split, self._splits, a.get("daisy_split", "headings"))
+        else:
+            self._splits = list(ab.AUDIO_SPLITS) + ["page"]
+            labels = [ab.AUDIO_SPLITS[k] for k in ab.AUDIO_SPLITS] + [
+                f"Only this page ({page_number})" if page_number else "Only this page"]
+            self.split = add_field(self, s, "&What should be read into audio:", lambda: wx.Choice(
+                self, choices=labels))
+            self._select(self.split, self._splits, a.get("audio_split", "whole"))
+
+        self._synths = ab.available_synths(a) or ["sapi"]
+        self.synth = add_field(self, s, "S&ynthesizer:", lambda: wx.Choice(
+            self, choices=[ab.SYNTHS[k] for k in self._synths]))
+        self._select(self.synth, self._synths, a.get("synth", "sapi"))
+        self.voice = add_field(self, s, "&Voice:", lambda: wx.Choice(self, choices=[]))
+        rate = a.get("rate")
+        self.rate = add_field(self, s, "Speech &rate (-10 to 10):", lambda: wx.Slider(
+            self, value=int(sp.get("rate", 0) if rate is None else rate), minValue=-10, maxValue=10,
+            style=wx.SL_LABELS))
+        volume = a.get("volume")
+        self.volume = add_field(self, s, "Vo&lume:", lambda: wx.Slider(
+            self, value=int(sp.get("volume", 100) if volume is None else volume), minValue=0,
+            maxValue=100, style=wx.SL_LABELS))
+        self._formats = list(ab.AUDIO_FORMATS)
+        self.format = add_field(self, s, "Audio &format:", lambda: wx.Choice(
+            self, choices=[ab.AUDIO_FORMATS[k] for k in self._formats]))
+        self._select(self.format, self._formats, a.get("format", "mp3"))
+        self._bitrates = list(ab.MP3_BITRATES)
+        self.bitrate = add_field(self, s, "MP3 &bit rate:", lambda: wx.Choice(
+            self, choices=[f"{k} kbit/s" for k in self._bitrates]), False)
+        self._select(self.bitrate, self._bitrates, int(a.get("bitrate", 64)))
+        std_buttons(self, s)
+        self.SetSizer(s)
+        self.SetMinSize((560, -1))
+        self.Fit()
+
+        self.synth.Bind(wx.EVT_CHOICE, lambda e: self._fill_voices())
+        self.voice.Bind(wx.EVT_CHOICE, lambda e: self._keep_voice())
+        self.format.Bind(wx.EVT_CHOICE, lambda e: self._enable_bitrate())
+        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+        self._fill_voices()
+        self._enable_bitrate()
+        self.CentreOnParent()
+        self.split.SetFocus()
+
+    @staticmethod
+    def _select(choice, keys, value):
+        choice.SetSelection(keys.index(value) if value in keys else 0)
+
+    def _synth_key(self) -> str:
+        return self._synths[max(0, self.synth.GetSelection())]
+
+    def _fill_voices(self):
+        """The voices of the chosen synthesizer (OneCore voices are asked from Windows: a second)."""
+        key = self._synth_key()
+        with wx.BusyCursor():
+            voices = self.ab.list_voices(key, self.config["audio_export"])
+        self._voice_ids = [""] + [v.id for v in voices]
+        self.voice.Set([tr("Automatic (a voice for the language of each paragraph)")] +
+                       [v.name for v in voices])
+        want = self.voices_of.get(key, "")
+        self.voice.SetSelection(self._voice_ids.index(want) if want in self._voice_ids else 0)
+
+    def _keep_voice(self):
+        i = self.voice.GetSelection()
+        if 0 <= i < len(self._voice_ids):
+            self.voices_of[self._synth_key()] = self._voice_ids[i]
+
+    def _enable_bitrate(self):
+        self.bitrate.Enable(self._formats[self.format.GetSelection()] == "mp3")
+
+    def on_ok(self, evt):
+        if self._formats[self.format.GetSelection()] == "mp3" and not self.ab.mp3_available():
+            wx.MessageBox("MP3 files cannot be made: the lameenc package is missing. Run build.cmd "
+                          "again, or choose WAV.", APP_NAME, wx.ICON_WARNING, self)
+            self.format.SetFocus()
+            return
+        self._keep_voice()
+        a = self.config["audio_export"]
+        a["synth"] = self._synth_key()
+        a["voices"] = self.voices_of
+        a["rate"], a["volume"] = self.rate.GetValue(), self.volume.GetValue()
+        a["format"] = self._formats[self.format.GetSelection()]
+        a["bitrate"] = self._bitrates[max(0, self.bitrate.GetSelection())]
+        a["daisy_split" if self.daisy else "audio_split"] = self._splits[self.split.GetSelection()]
+        self.config.save()
+        self.EndModal(wx.ID_OK)
+
+    def options(self) -> dict:
+        """speech: what the synthesizer is made from; split, format, bitrate: the file options."""
+        a = self.config["audio_export"]
+        return {"speech": {"synth": a["synth"], "voice": self.voices_of.get(a["synth"], ""),
+                           "rate": a["rate"], "volume": a["volume"],
+                           "espeak_path": a.get("espeak_path", "")},
+                "split": a["daisy_split" if self.daisy else "audio_split"],
+                "format": a["format"], "bitrate": a["bitrate"]}
+
+
+# ----------------------------------------------------------------------
 # braille (BRF) options
 # ----------------------------------------------------------------------
 class BrailleDialog(wx.Dialog):
