@@ -290,8 +290,8 @@ def _text_to_html(text: str, title: str) -> str:
     paras = [p for p in re.split(r"\n[ \t]*\n+", text) if p.strip()]
     body = "\n".join("<p>" + "<br>\n".join(html.escape(line) for line in p.strip("\n").split("\n"))
                      + "</p>" for p in paras)
-    return (f'<!DOCTYPE html>\n<html><head><meta charset="utf-8"><title>{html.escape(title)}'
-            f"</title></head>\n<body>\n{body}\n</body></html>\n")
+    # no <title>: pandoc would make it the document's title, a heading at the top of the result
+    return f'<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head>\n<body>\n{body}\n</body></html>\n'
 
 
 def _decode(data: bytes) -> str:
@@ -325,7 +325,26 @@ def _pdf_to_html(src: Path, dest: Path, config) -> int:
         exporters.export(pages, str(dest), "html", doc.title, config, notes=notes)
     finally:
         doc.close()
+    page = dest.read_text("utf-8")                # pandoc would put the <title> on top
+    dest.write_text(re.sub(r"<title>.*?</title>", "", page, count=1, flags=re.S), "utf-8")
     return empty
+
+
+_INDIC_U = re.compile(r"\\u(?:2[3-9]\d\d|3[0-5]\d\d)\b")      # U+0900-U+0DFF in RTF
+
+
+def _rtf_indic_font(path: Path, font: str):
+    """Pandoc's RTF names only Helvetica, which has no Indian letters: Word then shows boxes or
+    a font of its own choice. With Indian-script text the main font is the one for Indian
+    scripts of Tools, Preferences, Saving (Nirmala UI)."""
+    data = path.read_text("latin-1")
+    if not _INDIC_U.search(data):
+        return
+    head, sep, rest = data.partition("{\\fonttbl")
+    if sep:
+        rest = re.sub(r"\\f0 ([^;{}]*?)Helvetica;", lambda m: f"\\f0 {m.group(1)}{font};",
+                      rest, count=1)
+        path.write_text(head + sep + rest, "latin-1")
 
 
 def _transliterate_tree(node, target: str, source: str, digits: bool):
@@ -478,6 +497,9 @@ def convert(src: str, fmt: str, dest: str | None = None, config=None, pandoc: st
                 text = tmp_out.read_bytes().decode("utf-8", "replace")
                 tmp_out.write_bytes(text.replace("\r\n", "\n").replace("\n", "\r\n")
                                     .encode("utf-8"))
+            if key == "rtf":
+                ex = (config or {}).get("export", {}) if hasattr(config, "get") else {}
+                _rtf_indic_font(tmp_out, ex.get("complex_script_font") or "Nirmala UI")
             os.replace(tmp_out, destp)
         finally:
             if tmp_out.exists():

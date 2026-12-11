@@ -13,7 +13,8 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   Sharada Reader itself. The text can be transliterated into another script on the way. When pandoc
   is not on the computer, Sharada Reader offers to download the official build from GitHub (checked
   with its SHA-256); a pandoc.exe of your own can be chosen too. The setup can bundle pandoc when
-  `build.cmd` finds it.
+  `build.cmd` finds it. RTF files with text in an Indian script use the font for Indian scripts
+  (Nirmala UI), and a converted text file gets no title made from its file name.
 - **Convert with Sharada Reader in the File Explorer right-click menu** (a setup option): convert a
   file straight into Word, plain text, RTF, HTML, Markdown, OpenDocument, LaTeX or EPUB, or choose
   the format and options. From the command line: `SharadaReader.exe --convert-to docx FILE` and
@@ -29,6 +30,7 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   is laid out again and gets the focus back after being minimised and restored, and a program Sharada
   Reader opens (a browser, Word, File Explorer, the e-mail program) comes to the front instead of
   opening behind it.
+- A translated message that holds a file name with "&" in it keeps the "&".
 
 ## 4.5.0 - 2026-12-11
 

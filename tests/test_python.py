@@ -570,6 +570,7 @@ class TranslationTests(unittest.TestCase):
             self.assertEqual(i18n.tr("Page 5 of 20"), "ಪುಟ 5 / 20")       # pattern
             self.assertEqual(i18n.tr("O&CR"), "O&CR")                      # same in Kannada
             self.assertEqual(i18n.tr("Not in the catalog"), "Not in the catalog")
+            self.assertEqual(i18n.tr("Saved C:\\a & b.docx"), "ಉಳಿಸಲಾಗಿದೆ: C:\\a & b.docx")
             self.assertTrue(i18n.load("hi"))
             self.assertEqual(i18n.tr("&Help"), "सहायता (&H)")
             import json
@@ -653,6 +654,10 @@ class ConvertTests(unittest.TestCase):
                          ["कन्नड नाडु", "ऎरडने सालु", "", "<b> & co"])
         html, _ = c.convert(str(src), "html")
         self.assertIn("ಕನ್ನಡ", html.read_text("utf-8"))
+        rtf, _ = c.convert(str(src), "rtf")                 # a font with Indian letters
+        data = rtf.read_text("latin-1")
+        self.assertIn("Nirmala UI;", data)
+        self.assertNotIn("\\b \\fs36 kannada", data)       # the file name is no title
 
     def test_errors(self):
         c = self.convert

@@ -60,9 +60,16 @@ def tr(text):
         return text
     out = _catalog.get(key)
     if out is None:
-        for rx, repl in _patterns:
-            if rx.fullmatch(key):
-                out = rx.sub(repl, key)
+        # a message may hold a file name with "&" in it: try the text as it is first
+        whole = head.strip()
+        for cand in ((whole, key) if whole != key else (key,)):
+            for rx, repl in _patterns:
+                if rx.fullmatch(cand):
+                    out = rx.sub(repl, cand)
+                    break
+            if out is not None:
+                if cand is whole:
+                    return out + (tab + accel if tab else "")   # "&" was text, not a key
                 break
     if out is None or out == key:
         return text
