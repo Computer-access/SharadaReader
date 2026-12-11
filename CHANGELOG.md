@@ -31,6 +31,11 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   recognition is stopped (Escape, the Stop button, or closing the book), the pages left are remembered;
   OCR, Continue recognition (Ctrl+Alt+Shift+O) reads them, also after the book was closed and opened
   again. A scanned book opened again has its recognised pages at once.
+- **Check for updates** (Help menu): asks GitHub for the latest release and, when it is newer, shows
+  what's new with Download and install (the setup is checked against GitHub's SHA-256, then started
+  after Sharada Reader closes), Open the release page and Skip this version. Preferences, General,
+  "Check for updates when Sharada Reader starts" does it by itself, at most once a day; it is off
+  until you turn it on. The Microsoft Store version is updated by the Store.
 
 ### Changed
 - With the voice on Automatic, English text after a paragraph in an Indian script is read with the

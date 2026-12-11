@@ -581,6 +581,99 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(i18n.tr("&File"), "&File")
 
 
+class UpdateTests(unittest.TestCase):
+    """sharadareader.updates: the latest GitHub release, compared with APP_VERSION."""
+
+    RELEASE = {"tag_name": "v9.10.0", "name": "Sharada Reader 9.10.0", "body": "## What's new\r\n- More.",
+               "html_url": "https://github.com/Computer-access/SharadaReader/releases/tag/v9.10.0",
+               "assets": [{"name": "notes.txt", "browser_download_url": "https://example.org/n.txt"},
+                          {"name": "SharadaReader-9.10.0-setup.exe", "size": 3,
+                           "browser_download_url": "https://example.org/SharadaReader-9.10.0-setup.exe",
+                           "digest": "sha256:" + __import__("hashlib").sha256(b"abc").hexdigest()}]}
+
+    def test_versions(self):
+        from sharadareader import updates
+        self.assertEqual(updates.parse_version("v4.6.0"), (4, 6, 0))
+        self.assertEqual(updates.parse_version("4.6"), (4, 6, 0))
+        self.assertEqual(updates.parse_version("V4.10.1-beta"), (4, 10, 1))
+        self.assertEqual(updates.parse_version("latest"), ())
+        self.assertGreater(updates.parse_version("4.10.0"), updates.parse_version("4.9.9"))
+
+    def test_release(self):
+        from sharadareader import updates
+        rel = updates.parse_release(self.RELEASE)
+        self.assertEqual((rel.version, rel.setup_name, rel.setup_size),
+                         ("9.10.0", "SharadaReader-9.10.0-setup.exe", 3))
+        self.assertEqual(rel.notes, "## What's new\n- More.")
+        self.assertTrue(rel.newer_than("4.5.0"))
+        self.assertFalse(rel.newer_than("9.10.0"))
+        bare = updates.parse_release({"tag_name": "v1.0.0"})
+        self.assertEqual((bare.setup_url, bare.page), ("", updates.RELEASES_PAGE))
+        with self.assertRaises(updates.UpdateError):
+            updates.parse_release({"tag_name": "nightly"})
+
+    def test_when_to_tell(self):
+        from sharadareader import updates
+        g = {"check_updates": False, "last_update_check": 0, "skip_update_version": ""}
+        self.assertFalse(updates.is_due(g, now=10 ** 9))
+        g["check_updates"] = True
+        self.assertTrue(updates.is_due(g, now=10 ** 9))
+        g["last_update_check"] = 10 ** 9 - 3600
+        self.assertFalse(updates.is_due(g, now=10 ** 9), "at most once a day")
+        g["last_update_check"] = 10 ** 9 + 3600
+        self.assertTrue(updates.is_due(g, now=10 ** 9), "a clock set back does not stop it for good")
+        rel = updates.parse_release(self.RELEASE)
+        self.assertTrue(updates.worth_telling(rel, g, automatic=True))
+        g["skip_update_version"] = "9.10.0"
+        self.assertFalse(updates.worth_telling(rel, g, automatic=True))
+        self.assertTrue(updates.worth_telling(rel, g, automatic=False), "asking always tells")
+        old = updates.parse_release({"tag_name": "v0.1.0"})
+        self.assertFalse(updates.worth_telling(old, g, automatic=False))
+
+    def test_download(self):
+        import http.server
+        import threading
+        from sharadareader import updates
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                data = {"/good.exe": b"abc", "/bad.exe": b"abd", "/short.exe": b"ab"}[self.path]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        folder = TMP / "updates"
+        folder.mkdir(exist_ok=True)
+        try:
+            rel = updates.parse_release(self.RELEASE)
+            rel.setup_url = base + "/good.exe"
+            seen = []
+            path = updates.download_setup(rel, lambda d, t: seen.append((d, t)), folder=folder)
+            self.assertEqual((path.name, path.read_bytes(), seen[-1]),
+                             ("SharadaReader-9.10.0-setup.exe", b"abc", (3, 3)))
+            path.unlink()
+            for name in ("/bad.exe", "/short.exe"):        # wrong SHA-256, too short
+                rel.setup_url = base + name
+                with self.assertRaises(updates.UpdateError, msg=name):
+                    updates.download_setup(rel, folder=folder)
+            stop = threading.Event()
+            stop.set()
+            rel.setup_url = base + "/good.exe"
+            with self.assertRaises(updates.UpdateCancelled):
+                updates.download_setup(rel, cancel=stop, folder=folder)
+            self.assertEqual(list(folder.iterdir()), [], "nothing half downloaded is left")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 class OnlineEngineTests(unittest.TestCase):
     """Gemini and Sarvam AI without a network: urlopen is replaced by a fake server."""
 
@@ -1213,7 +1306,9 @@ class CameraTests(unittest.TestCase):
             self.assertEqual(dlg.camera.GetSelection(), 3)        # the saved choice stays chosen
             dlg.camera.SetSelection(2)
             dlg.camera_delay.SetValue(4)
+            dlg.updates.SetValue(True)
             dlg.on_ok(None)
+            self.assertTrue(cfg["general"]["check_updates"])
             im = cfg["images"]
             self.assertEqual((im["camera_id"], im["camera_name"], im["camera_delay"]),
                              ("cam-b", "Rear Camera (back)", 4))
@@ -1873,6 +1968,16 @@ class GuiSmokeTest(unittest.TestCase):
                         dialogs.ElementsDialog(frame, lambda k, w: [("x", (0, 0))]),
                         dialogs.TextInfoDialog(frame, "Info", "text")):
                 dlg.Destroy()
+            from sharadareader import updates
+            rel = updates.Release("9.9.9", "Sharada Reader 9.9.9", "- New things.", "https://example.org/r",
+                                  "SharadaReader-9.9.9-setup.exe", "https://example.org/s.exe", 5 * 1048576)
+            upd = dialogs.UpdateDialog(frame, rel, "4.5.0")
+            self.assertTrue(upd.text.GetValue().startswith(
+                "Sharada Reader 9.9.9 is available. You have version 4.5.0."))
+            labels = [w.GetLabel() for w in upd.GetChildren() if isinstance(w, wx.Button)]
+            self.assertIn("&Download and install (5 MB)", labels)
+            upd.Destroy()
+            self.assertIsNotNone(frame.GetMenuBar().FindMenuItem("Help", "Check for updates..."))
             # Save text to audio: the preview follows the choices; the DAISY book dialog
             book = [[Block(HEADING, "One", 1), Block(PARAGRAPH, "Text.")],
                     [Block(HEADING, "Two", 1), Block(PARAGRAPH, "More.")]]

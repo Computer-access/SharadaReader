@@ -13,12 +13,14 @@ from pathlib import Path
 
 import wx
 
-from . import exporters, native
-from .config import APP_NAME, APP_TAGLINE, APP_VERSION, LOG_FILE_NAME, PROGRAM_DIR, explorer_path, log_dir
+from . import exporters, native, updates
+from .config import (APP_NAME, APP_TAGLINE, APP_VERSION, LOG_FILE_NAME, PROGRAM_DIR, explorer_path,
+                     is_packaged, log_dir)
 from .dialogs import (FIND_ALL, FIND_NEXT, REPLACE, REPLACE_ALL, BrailleDialog, ChoiceListDialog,
                       ProgressWindow, TrainingLinesDialog,
                       ElementsDialog, FeedbackDialog, FindDialog, FindState, OcrConfigDialog,
                       OcrPagesDialog, PageImageFrame, PreferencesDialog, SpeechFileDialog, TextInfoDialog,
+                      UpdateDialog,
                       WebSearchDialog, run_with_progress, search_url, show_engine_status)
 from .document import (HEADING, LIST_ITEM, PARAGRAPH, TABLE, Block, Page, note_refs,
                        paginate)
@@ -204,6 +206,8 @@ class MainFrame(wx.Frame):
         self.show_welcome()
         if files:
             wx.CallAfter(self.open_path, files[0])
+        if not is_packaged() and updates.is_due(config["general"]):
+            wx.CallLater(4000, self._check_updates_quietly)
 
     # ==================================================================
     # menus
@@ -439,6 +443,7 @@ class MainFrame(wx.Frame):
             ("Save &log...", self.on_save_log, "Save the log file for support"),
             ("&Open log folder", lambda e: os.startfile(str(explorer_path(log_dir()))), "Folder with the log files"),
             None,
+            ("Check for &updates...", self.on_check_updates, "Look for a newer version on GitHub"),
             ("&About Sharada Reader", self.on_about, "Version information"),
         ]), "&Help")
         self.SetMenuBar(mb)
@@ -3081,6 +3086,89 @@ class MainFrame(wx.Frame):
                     wx.MessageBox(f"Could not save the log:\n{exc}", APP_NAME, wx.ICON_ERROR, self)
                     return
                 self.announce("Log saved")
+
+    def on_check_updates(self, evt):
+        """Help menu: ask GitHub for the latest release and say what was found."""
+        if is_packaged():
+            wx.MessageBox("This copy of Sharada Reader comes from the Microsoft Store, which updates "
+                          "it by itself.", "Check for updates", wx.ICON_INFORMATION, self)
+            return
+        try:
+            rel = run_with_progress(self, "Check for updates", "Asking GitHub for the latest version",
+                                    lambda prog, cancel: updates.latest_release())
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            log.warning("update check failed: %s", exc)
+            wx.MessageBox(f"The update check did not work: {exc}\n\nCheck the internet connection "
+                          "and try again.", "Check for updates", wx.ICON_ERROR, self)
+            return
+        if not updates.worth_telling(rel, self.config["general"], automatic=False):
+            wx.MessageBox(f"You have the latest version, {APP_VERSION}.", "Check for updates",
+                          wx.ICON_INFORMATION, self)
+            return
+        self._offer_update(rel)
+
+    def _check_updates_quietly(self):
+        """The once-a-day check at start: runs in the background, says something only when a
+        newer version is there, and only logs a failure (no internet is not worth a message)."""
+        general = self.config["general"]
+        general["last_update_check"] = time.time()
+
+        def work():
+            try:
+                rel = updates.latest_release()
+            except updates.UpdateError as exc:
+                log.info("automatic update check: %s", exc)
+                return
+            if updates.worth_telling(rel, general, automatic=True):
+                wx.CallAfter(self._offer_update, rel, True)
+
+        threading.Thread(target=work, daemon=True, name="update-check").start()
+
+    def _offer_update(self, rel, automatic: bool = False):
+        if not self:
+            return
+        if automatic and wx.GetActiveWindow() not in (None, self):
+            wx.CallLater(30000, self._offer_update, rel, True)   # a dialog is open: wait for it
+            return
+        dlg = UpdateDialog(self, rel, APP_VERSION)
+        dlg.ShowModal()
+        choice = dlg.choice
+        dlg.Destroy()
+        if choice == "page":
+            webbrowser.open(rel.page)
+        elif choice == "skip":
+            self.config["general"]["skip_update_version"] = rel.version
+            self.config.save()
+            self.announce(f"Version {rel.version} skipped")
+        elif choice == "install":
+            self._install_update(rel)
+
+    def _install_update(self, rel):
+        try:
+            path = run_with_progress(self, "Download update", f"Downloading {rel.setup_name}",
+                                     lambda prog, cancel: updates.download_setup(rel, prog, cancel),
+                                     "&Stop download")
+        except updates.UpdateCancelled:
+            self.announce("Download stopped")
+            return
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            log.warning("update download failed: %s", exc)
+            if wx.MessageBox(f"{exc}\n\nOpen the release page in your web browser instead?",
+                             "Download update", wx.YES_NO | wx.ICON_ERROR, self) == wx.YES:
+                webbrowser.open(rel.page)
+            return
+        if wx.MessageBox(f"The setup of Sharada Reader {rel.version} is saved as {path}.\n\n"
+                         "Close Sharada Reader and start the setup now?", "Download update",
+                         wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            self.announce("The setup is in your Downloads folder")
+            return
+        try:
+            os.startfile(str(path))
+        except OSError as exc:
+            wx.MessageBox(f"The setup could not be started: {exc}", "Download update",
+                          wx.ICON_ERROR, self)
+            return
+        self.Close()
 
     @staticmethod
     def _braille_version() -> str:
