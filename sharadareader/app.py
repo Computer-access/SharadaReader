@@ -831,12 +831,10 @@ class MainFrame(wx.Frame):
                 # that wait never returns, so try again in a moment
                 wx.CallLater(200, self._restore_focus)
                 return
+            # only the control gets the focus back: Edge puts it on the text where it was, with
+            # the caret unchanged. No script call here: one made from this event can wait for
+            # the page forever (the window then really was locked)
             self.docview.wv.SetFocus()
-            if self.docview.ready:
-                try:
-                    self.docview.call("focusDoc", False)      # the caret stays where it was
-                except RuntimeError:
-                    log.debug("document view: focus not restored", exc_info=True)
             return
         focus = wx.Window.FindFocus()
         if focus is None or focus is self or not self.IsDescendant(focus):
