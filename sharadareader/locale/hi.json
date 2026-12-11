@@ -170,6 +170,9 @@
   "Convert": "रूपांतरित करें",
   "Options": "विकल्प",
   "Working": "कार्य चल रहा है",
+  "Opening document": "दस्तावेज़ खोला जा रहा है",
+  "Opening cancelled": "खोलना रोका गया",
+  "Preparing the document view, please wait": "दस्तावेज़ दृश्य तैयार हो रहा है, कृपया प्रतीक्षा करें",
   "Stopping, please wait...": "रोका जा रहा है, कृपया प्रतीक्षा करें...",
   "Default OCR engine": "डिफ़ॉल्ट OCR इंजन",
   "OCR accuracy:": "OCR सटीकता:",
@@ -686,6 +689,14 @@
   [
    "Saved (.+)",
    "सहेजा गया: \\1"
+  ],
+  [
+   "Opening (.+)\\.\\.\\.",
+   "\\1 खोला जा रहा है..."
+  ],
+  [
+   "Opening (.+)\\.\\.\\. \\((\\d+) %\\)",
+   "\\1 खोला जा रहा है... (\\2 %)"
   ],
   [
    "Recognising page (\\d+) \\((\\d+) of (\\d+)\\)",

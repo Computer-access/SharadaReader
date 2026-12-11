@@ -192,6 +192,17 @@ def run():
     check(said[-1].startswith(f"Page {f.docview.pages} of"), f"last page: {said[-1:]}")
     f.on_where_am_i(None)
     check(f"Page {f.docview.pages} of" in said[-1], f"where am I tells the page: {said[-1:]}")
+    # switching views keeps the page (it used to go back to page 1)
+    f.go_to_page(2)
+    f.on_doc_view(None)
+    check(not f.doc_mode and f.page_index == 2, f"page view at the same page: {f.page_index + 1}")
+    f.on_doc_view(None)
+    check(f.doc_mode and f.docview.call("pageAt") == 3, "document view back at page 3")
+    # closed in the document view, opened again at the same page
+    f.close_document()
+    f.open_path(str(long_doc))
+    check(f.doc_mode and f.docview.call("pageAt") == 3, "opened again at page 3")
+    f._restore_focus()                                   # back from another program: no error
     # page by page: a visible "Page N" line at every page start, never part of the saved text
     shown = f.docview.call("flat") or ""
     check("Page 2" in shown and f"Page {f.docview.pages}" in shown, "every page start shows 'Page N'")
