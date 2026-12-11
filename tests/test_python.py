@@ -2711,5 +2711,51 @@ class ChromeOcrDownloadTests(unittest.TestCase):
             sd.download = saved
 
 
+class BumpVersionTests(unittest.TestCase):
+    """tools/bump_version.py, used by bump_version.cmd, on a copy of the three files."""
+
+    def setUp(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
+        import bump_version
+        self.bv = bump_version
+        self.root = TMP / "bump"
+        shutil.rmtree(self.root, ignore_errors=True)
+        for f in bump_version.FILES:
+            dest = self.root / f.relative_to(bump_version.ROOT)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(f, dest)
+
+    def read(self, f):
+        with open(self.root / f.relative_to(self.bv.ROOT), encoding="utf-8", newline="") as h:
+            return h.read()
+
+    def test_bump(self):
+        old = self.bv.current_version(self.root)
+        major, minor, _ = self.bv.parse(old)
+        new = f"{major}.{minor + 1}.0"
+        self.assertEqual(self.bv.bump(new, self.root, today="2030-01-02"), old)
+        self.assertEqual(self.bv.current_version(self.root), new)
+        self.assertIn(f'#define SHARADA_VERSION "{new}"', self.read(self.bv.NATIVE))
+        log = self.read(self.bv.CHANGELOG)
+        self.assertIn(f"## {new} - 2030-01-02", log)
+        self.assertLess(log.index(f"## {new} -"), log.index(f"## {old} -"))
+
+    def test_refused(self):
+        old = self.bv.current_version(self.root)
+        before = [self.read(f) for f in self.bv.FILES]
+        for bad in ("4.6", "abc", "4.6.0.1", old, "0.0.1"):
+            with self.assertRaises(self.bv.BumpError, msg=bad):
+                self.bv.bump(bad, self.root)
+        self.assertEqual([self.read(f) for f in self.bv.FILES], before)
+
+    def test_changelog(self):
+        text = "# Changelog\r\n\r\nIntro.\r\n\r\n## 4.6.0 - unreleased\r\n\r\n- New.\r\n"
+        self.assertEqual(self.bv.changelog(text, "4.6.0", "2030-01-02"),
+                         "# Changelog\r\n\r\nIntro.\r\n\r\n## 4.6.0 - 2030-01-02\r\n\r\n- New.\r\n")
+        text = "# Changelog\n\n## 4.5.0 - 2026-12-11\n\n- Old.\n"
+        self.assertEqual(self.bv.changelog(text, "4.6.0", "2030-01-02"),
+                         "# Changelog\n\n## 4.6.0 - 2030-01-02\n\n## 4.5.0 - 2026-12-11\n\n- Old.\n")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -94,3 +94,8 @@ interface text. A new language needs an entry in `i18n.LANGUAGES` and a `<lang>.
 The version is `APP_VERSION` in `sharadareader/config.py`; `installer\prepare.py` puts it into the
 exe, and `SHARADA_VERSION` (from `build\version.cmd`) into the setup. Keep `SHARADA_VERSION` in
 `native/src/sharada_common.c` (`SHARADA_VERSION` define) the same. Record changes in `CHANGELOG.md`.
+
+To raise it, run `bump_version.cmd` on main (or `bump_version.cmd 4.6.0`). It asks for the new
+number, writes it into `config.py`, `sharada_common.c` and the top heading of `CHANGELOG.md`
+(`tools/bump_version.py`), then commits and pushes. Then make a GitHub release with the tag
+`v4.6.0`: the build checks that the tag and `APP_VERSION` agree and attaches the setup.
