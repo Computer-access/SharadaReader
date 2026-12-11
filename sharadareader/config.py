@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "Sharada Reader"           # shown to the user
 APP_ID = "SharadaReader"              # folders, files, registry
-APP_VERSION = "4.5.0"                 # raise with every change: new feature = minor, fix = patch; a release tag must be v + this
+APP_VERSION = "4.6.0"                 # raise with every change: new feature = minor, fix = patch; a release tag must be v + this
 APP_TAGLINE = "Accessible document reader"
 # settings folders of the earlier names: Pathaka (1.1-1.2) and Odu Reader (1.0)
 OLD_APP_FOLDERS = ("Pathaka", "OduReader")
@@ -239,6 +239,15 @@ DEFAULTS: dict = {
     "web_search": {
         "engine": "Google",
         "custom_template": "",
+    },
+    "tools": {
+        "pandoc_path": "",          # pandoc.exe; "" = find it (PATH, then the usual folders)
+        "convert_to": "docx",       # the last format chosen in Convert file with Pandoc
+        "convert_folder": "",       # "" = the folder of the file
+        "convert_open": False,      # open the new file in Sharada Reader afterwards
+        "translit_from": "auto",    # translit.AUTO, a script or a Roman scheme
+        "translit_to": "iso",
+        "translit_digits": False,   # write 0-9 instead of the script's own digits
     },
     "export": {
         "include_page_breaks": True,

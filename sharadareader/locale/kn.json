@@ -629,9 +629,112 @@
   "Asking GitHub for the latest version": "GitHub ನಿಂದ ಹೊಸ ಆವೃತ್ತಿಯ ಮಾಹಿತಿ ಪಡೆಯಲಾಗುತ್ತಿದೆ",
   "Download update": "ಅಪ್‌ಡೇಟ್ ಡೌನ್‌ಲೋಡ್",
   "Stop download": "ಡೌನ್‌ಲೋಡ್ ನಿಲ್ಲಿಸು",
-  "The setup is in your Downloads folder": "setup ಕಡತ ನಿಮ್ಮ Downloads ಫೋಲ್ಡರ್‌ನಲ್ಲಿದೆ"
+  "The setup is in your Downloads folder": "setup ಕಡತ ನಿಮ್ಮ Downloads ಫೋಲ್ಡರ್‌ನಲ್ಲಿದೆ",
+  "Convert file with Pandoc...": "Pandoc ಮೂಲಕ ಕಡತ ಪರಿವರ್ತಿಸು...",
+  "Convert file with Pandoc": "Pandoc ಮೂಲಕ ಕಡತ ಪರಿವರ್ತನೆ",
+  "Convert a Word, text, RTF, LaTeX, Markdown or HTML file to another format": "Word, ಪಠ್ಯ, RTF, LaTeX, Markdown ಅಥವಾ HTML ಕಡತವನ್ನು ಬೇರೆ ರೂಪಕ್ಕೆ ಪರಿವರ್ತಿಸಿ",
+  "Transliterate...": "ಲಿಪ್ಯಂತರಿಸು...",
+  "Transliterate": "ಲಿಪ್ಯಂತರಣ",
+  "Write the selection or the page in another script or in Roman letters": "ಆಯ್ದ ಪಠ್ಯ ಅಥವಾ ಪುಟವನ್ನು ಬೇರೆ ಲಿಪಿಯಲ್ಲಿ ಅಥವಾ ರೋಮನ್ ಅಕ್ಷರಗಳಲ್ಲಿ ಬರೆಯಿರಿ",
+  "File to convert:": "ಪರಿವರ್ತಿಸಬೇಕಾದ ಕಡತ:",
+  "Convert to:": "ಇದಕ್ಕೆ ಪರಿವರ್ತಿಸು:",
+  "Save in folder (empty = the folder of the file):": "ಉಳಿಸುವ ಫೋಲ್ಡರ್ (ಖಾಲಿ = ಕಡತದ ಫೋಲ್ಡರ್):",
+  "Open the new file in Sharada Reader": "ಹೊಸ ಕಡತವನ್ನು ಶಾರದಾ ರೀಡರ್‌ನಲ್ಲಿ ತೆರೆ",
+  "Choose Pandoc program...": "Pandoc ಪ್ರೋಗ್ರಾಮ್ ಆರಿಸು...",
+  "Get Pandoc (web page)": "Pandoc ಪಡೆಯಿರಿ (ಜಾಲಪುಟ)",
+  "Pandoc was not found on this computer.": "ಈ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲಿ Pandoc ಸಿಗಲಿಲ್ಲ.",
+  "Choose the file to convert": "ಪರಿವರ್ತಿಸಬೇಕಾದ ಕಡತ ಆರಿಸಿ",
+  "Where should the new file be saved?": "ಹೊಸ ಕಡತ ಎಲ್ಲಿ ಉಳಿಸಬೇಕು?",
+  "Choose pandoc.exe": "pandoc.exe ಆರಿಸಿ",
+  "Choose a file that exists.": "ಇರುವ ಕಡತವನ್ನು ಆರಿಸಿ.",
+  "The folder does not exist.": "ಆ ಫೋಲ್ಡರ್ ಇಲ್ಲ.",
+  "Open it": "ತೆರೆ",
+  "Show in folder": "ಫೋಲ್ಡರ್‌ನಲ್ಲಿ ತೋರಿಸು",
+  "From:": "ಇಂದ:",
+  "To:": "ಗೆ:",
+  "Write numbers with 0-9": "ಅಂಕಿಗಳನ್ನು 0-9 ರಲ್ಲಿ ಬರೆ",
+  "Text:": "ಪಠ್ಯ:",
+  "Result:": "ಫಲಿತಾಂಶ:",
+  "Copy result": "ಫಲಿತಾಂಶ ನಕಲಿಸು",
+  "Save result...": "ಫಲಿತಾಂಶ ಉಳಿಸು...",
+  "Open result as a document": "ಫಲಿತಾಂಶವನ್ನು ಕಡತವಾಗಿ ತೆರೆ",
+  "Swap From and To": "ಇಂದ ಮತ್ತು ಗೆ ಅದಲುಬದಲು",
+  "Save the result": "ಫಲಿತಾಂಶ ಉಳಿಸಿ",
+  "From and To are the same.": "ಇಂದ ಮತ್ತು ಗೆ ಒಂದೇ ಆಗಿವೆ.",
+  "There is no text to transliterate.": "ಲಿಪ್ಯಂತರಿಸಲು ಪಠ್ಯವಿಲ್ಲ.",
+  "Any Indian script (detected letter by letter)": "ಯಾವುದೇ ಭಾರತೀಯ ಲಿಪಿ (ಪ್ರತಿ ಅಕ್ಷರ ಗುರುತಿಸಿ)",
+  "Devanagari (Hindi, Marathi, Sanskrit)": "ದೇವನಾಗರಿ (ಹಿಂದಿ, ಮರಾಠಿ, ಸಂಸ್ಕೃತ)",
+  "Bengali (Bangla, Assamese)": "ಬಂಗಾಳಿ (ಬಾಂಗ್ಲಾ, ಅಸ್ಸಾಮಿ)",
+  "Gurmukhi (Punjabi)": "ಗುರುಮುಖಿ (ಪಂಜಾಬಿ)",
+  "Gujarati": "ಗುಜರಾತಿ",
+  "Odia": "ಒಡಿಯಾ",
+  "Tamil": "ತಮಿಳು",
+  "Telugu": "ತೆಲುಗು",
+  "Kannada": "ಕನ್ನಡ",
+  "Malayalam": "ಮಲಯಾಳಂ",
+  "Roman, ISO 15919": "ರೋಮನ್, ISO 15919",
+  "Roman, IAST": "ರೋಮನ್, IAST",
+  "Roman, Harvard-Kyoto (plain letters)": "ರೋಮನ್, ಹಾರ್ವರ್ಡ್-ಕ್ಯೋಟೋ (ಸಾಮಾನ್ಯ ಅಕ್ಷರ)",
+  "Roman, ITRANS (plain letters)": "ರೋಮನ್, ITRANS (ಸಾಮಾನ್ಯ ಅಕ್ಷರ)",
+  "Plain text (.txt)": "ಸರಳ ಪಠ್ಯ (.txt)",
+  "Word document (.docx)": "Word ಕಡತ (.docx)",
+  "Rich Text Format (.rtf)": "ರಿಚ್ ಟೆಕ್ಸ್ಟ್ (.rtf)",
+  "OpenDocument text (.odt)": "OpenDocument ಪಠ್ಯ (.odt)",
+  "Web page (.html)": "ಜಾಲಪುಟ (.html)",
+  "Markdown (.md)": "Markdown (.md)",
+  "LaTeX (.tex)": "LaTeX (.tex)",
+  "EPUB book (.epub)": "EPUB ಪುಸ್ತಕ (.epub)",
+  "reStructuredText (.rst)": "reStructuredText (.rst)",
+  "Transliterated": "ಲಿಪ್ಯಂತರಿಸಿದ್ದು",
+  "Converting": "ಪರಿವರ್ತಿಸಲಾಗುತ್ತಿದೆ",
+  "Pandoc cannot read this kind of file. It reads:": "Pandoc ಈ ಬಗೆಯ ಕಡತವನ್ನು ಓದಲಾರದು. ಅದು ಓದುವ ಕಡತಗಳು:",
+  "Pandoc was not found on this computer. Pandoc is a free program that converts documents; Sharada Reader uses it for this.\n\nOpen the Pandoc download page now?": "ಈ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲಿ Pandoc ಸಿಗಲಿಲ್ಲ. Pandoc ಕಡತಗಳನ್ನು ಪರಿವರ್ತಿಸುವ ಉಚಿತ ಪ್ರೋಗ್ರಾಂ; ಶಾರದಾ ರೀಡರ್ ಇದಕ್ಕಾಗಿ ಅದನ್ನು ಬಳಸುತ್ತದೆ.\n\nPandoc ಡೌನ್‌ಲೋಡ್ ಪುಟವನ್ನು ಈಗ ತೆರೆಯಲೇ?",
+  "Pandoc was not found on this computer. Open Sharada Reader, Tools, Convert file with Pandoc to choose it or to get it.": "ಈ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲಿ Pandoc ಸಿಗಲಿಲ್ಲ. ಅದನ್ನು ಆರಿಸಲು ಅಥವಾ ಪಡೆಯಲು ಶಾರದಾ ರೀಡರ್ ತೆರೆದು, ಉಪಕರಣಗಳು, Pandoc ನಿಂದ ಕಡತ ಪರಿವರ್ತಿಸು ಆರಿಸಿ.",
+  "The conversion was stopped.": "ಪರಿವರ್ತನೆ ನಿಲ್ಲಿಸಲಾಯಿತು.",
+  "Pandoc took too long and was stopped.": "Pandoc ತುಂಬಾ ಸಮಯ ತೆಗೆದುಕೊಂಡಿದ್ದರಿಂದ ನಿಲ್ಲಿಸಲಾಯಿತು.",
+  "Pandoc finished but wrote no file.": "Pandoc ಮುಗಿಸಿತು, ಆದರೆ ಯಾವ ಕಡತವನ್ನೂ ಬರೆಯಲಿಲ್ಲ."
  },
  "patterns": [
+  [
+   "Pandoc cannot read (.+) files\\.",
+   "Pandoc \\1 ಕಡತಗಳನ್ನು ಓದಲಾರದು."
+  ],
+  [
+   "Saved as (.+)\\nin (.+)",
+   "\\1 ಆಗಿ ಉಳಿಸಲಾಗಿದೆ\\n\\2 ನಲ್ಲಿ"
+  ],
+  [
+   "Sharada Reader could not be started: ([\\s\\S]+)",
+   "ಶಾರದಾ ರೀಡರ್ ಆರಂಭವಾಗಲಿಲ್ಲ: \\1"
+  ],
+  [
+   "The result could not be opened: ([\\s\\S]+)",
+   "ಫಲಿತಾಂಶ ತೆರೆಯಲಾಗಲಿಲ್ಲ: \\1"
+  ],
+  [
+   "The file could not be saved: ([\\s\\S]+)",
+   "ಕಡತ ಉಳಿಸಲಾಗಲಿಲ್ಲ: \\1"
+  ],
+  [
+   "The file was not found: (.+)",
+   "ಕಡತ ಸಿಗಲಿಲ್ಲ: \\1"
+  ],
+  [
+   "This Pandoc \\(([\\d.]+)\\) cannot read (.+) files; version ([\\d.]+) or newer can\\.",
+   "ಈ Pandoc (\\1) \\2 ಕಡತಗಳನ್ನು ಓದಲಾರದು; ಆವೃತ್ತಿ \\3 ಅಥವಾ ಹೊಸದು ಓದಬಲ್ಲದು."
+  ],
+  [
+   "Pandoc could not be started: ([\\s\\S]+)",
+   "Pandoc ಆರಂಭವಾಗಲಿಲ್ಲ: \\1"
+  ],
+  [
+   "Pandoc could not convert the file:\\n([\\s\\S]+)",
+   "Pandoc ಈ ಕಡತವನ್ನು ಪರಿವರ್ತಿಸಲಾಗಲಿಲ್ಲ:\\n\\1"
+  ],
+  [
+   "The file could not be converted: ([\\s\\S]+)",
+   "ಕಡತ ಪರಿವರ್ತನೆಯಾಗಲಿಲ್ಲ: \\1"
+  ],
   [
    "Download and install \\((\\d+) MB\\)",
    "ಡೌನ್‌ಲೋಡ್ ಮಾಡಿ ಸ್ಥಾಪಿಸು (\\1 MB)"

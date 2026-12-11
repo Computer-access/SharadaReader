@@ -432,6 +432,11 @@ class MainFrame(wx.Frame):
             ("Read &aloud / pause\tF5", lambda e: self.reader.toggle(), "Read from the cursor"),
             ("St&op reading\tShift+F5", lambda e: self.reader.stop(), "Stop reading aloud"),
             None,
+            ("Con&vert file with Pandoc...\tCtrl+Shift+X", self.on_convert_file,
+             "Convert a Word, text, RTF, LaTeX, Markdown or HTML file to another format"),
+            ("Trans&literate...\tCtrl+Shift+J", self.on_transliterate,
+             "Write the selection or the page in another script or in Roman letters"),
+            None,
             ("Statist&ics\tCtrl+Shift+Q", self.on_statistics, "Words, sentences and reading time"),
             ("&Preferences...\tCtrl+,", self.on_preferences,
              "General, view, speech, saving and image settings"),
@@ -825,7 +830,30 @@ class MainFrame(wx.Frame):
         the window looked locked: keys went nowhere and the screen reader said nothing."""
         evt.Skip()
         if evt.GetActive():
-            wx.CallAfter(self._restore_focus)
+            if not self.IsEnabled():
+                # a dialog of ours is open (it disables this window): put it in front, or the
+                # window looks locked behind the dialog after coming back from another program
+                wx.CallAfter(self._front_dialog)
+            else:
+                wx.CallAfter(self._restore_focus)
+
+    def _front_dialog(self):
+        """Bring the open dialog (the newest modal one, else any shown dialog) to the front and
+        give it the keyboard."""
+        if not self:
+            return
+        shown = [w for w in wx.GetTopLevelWindows()
+                 if w is not self and isinstance(w, wx.Dialog) and w.IsShown()]
+        if not shown:
+            return
+        modal = [w for w in shown if w.IsModal()]
+        dlg = (modal or shown)[-1]
+        if dlg.IsIconized():
+            dlg.Iconize(False)
+        dlg.Raise()
+        focus = wx.Window.FindFocus()
+        if focus is None or wx.GetTopLevelParent(focus) is not dlg:
+            dlg.SetFocus()
 
     def _restore_focus(self):
         if not self or not self.IsActive() or wx.GetActiveWindow() not in (None, self):
@@ -3041,6 +3069,63 @@ class MainFrame(wx.Frame):
         dlg = WebSearchDialog(self, self.config)
         dlg.ShowModal()
         dlg.Destroy()
+
+    # ------------------------------------------------------------------
+    # Convert file with Pandoc, Transliterate
+    # ------------------------------------------------------------------
+    def on_convert_file(self, evt=None):
+        from . import convert
+        from .tools_dialogs import ConvertDialog, converted_message, show_in_folder
+        path = ""
+        if self.doc:
+            for cand in (self.doc.save_path, self.doc.path):
+                if cand and convert.can_read(cand) and os.path.isfile(cand):
+                    path = str(cand)
+                    break
+        dlg = ConvertDialog(self, self.config, path)
+        ok = dlg.ShowModal() == wx.ID_OK
+        out, open_it = dlg.result, dlg.open_after.GetValue()
+        dlg.Destroy()
+        if not ok or out is None:
+            return
+        if open_it:
+            self.open_path(str(out), check_type=False)
+            return
+        what = converted_message(self, out)
+        if what == "open":
+            self.open_path(str(out), check_type=False)
+        elif what == "folder":
+            show_in_folder(out)
+
+    def on_transliterate(self, evt=None):
+        from .tools_dialogs import TransliterateDialog
+        text = ""
+        if self.doc:
+            text = self._selected_text()
+            if not text:
+                try:
+                    text = self.docview.call("flat") if self.doc_mode else self.view.value()
+                except Exception:  # noqa: BLE001 - an empty box then
+                    text = ""
+        dlg = TransliterateDialog(self, self.config, (text or "").replace("\v", "\n"),
+                                  on_open_text=self._open_transliterated)
+        dlg.ShowModal()
+        dlg.Destroy()
+
+    def _open_transliterated(self, text: str, target: str):
+        """The result of Transliterate as a new document (a text file in the temporary folder;
+        File, Save as keeps it somewhere else)."""
+        import tempfile
+        name = Path(self.doc.path).stem if self.doc and self.doc.path else tr("Transliterated")
+        folder = Path(tempfile.gettempdir()) / "Sharada Reader"
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            out = folder / f"{name} ({target}).txt"
+            out.write_text(text, encoding="utf-8-sig")
+        except OSError as exc:
+            wx.MessageBox(f"The result could not be opened: {exc}", APP_NAME, wx.ICON_ERROR, self)
+            return
+        self.open_path(str(out), check_type=False)
 
     def on_statistics(self, evt):
         if not self.doc:

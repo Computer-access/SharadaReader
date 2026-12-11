@@ -61,8 +61,12 @@ def tr(text):
     out = _catalog.get(key)
     if out is None:
         for rx, repl in _patterns:
-            if rx.fullmatch(key):
-                out = rx.sub(repl, key)
+            # a message with a file name in it: keep its "&" (only menu labels have access keys)
+            for src in (head.strip(), key):
+                if rx.fullmatch(src):
+                    out = rx.sub(repl, src)
+                    break
+            if out is not None:
                 break
     if out is None or out == key:
         return text

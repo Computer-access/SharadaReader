@@ -297,6 +297,30 @@ and the name of the book's folder; and <em>Also make a ZIP file</em>, which is e
 Tab <em>Audio</em> has the format and the pauses.</p>
 <p><em>Stop</em> cancels. Audio files that were finished are kept; the file being read is not. An
 unfinished DAISY book is removed.</p>
+
+<h3 id="convert">Converting a file to another format (Pandoc)</h3>
+<p><em>Tools, Convert file with Pandoc</em> (Ctrl+Shift+X) turns a Word, OpenDocument, RTF, text,
+Markdown, HTML, LaTeX, EPUB or reStructuredText file into another of these formats: for example DOCX
+to TXT, TXT to DOCX, DOCX to RTF, TEX to RTF or TEX to DOCX. Choose the file (the open document is
+filled in), the format and the folder (empty means the folder of the file). The new file never
+replaces an old one: "notes (2).docx" is made when "notes.docx" is there. Tick <em>Open the new
+file in Sharada Reader</em> to read it at once.</p>
+<p>This uses <strong>Pandoc</strong>, a free program, which must be installed. Sharada Reader finds
+it by itself; if it is somewhere else, press <em>Choose Pandoc program</em>. <em>Get Pandoc</em>
+opens Pandoc's download page. Reading RTF files needs Pandoc 3.1.7 or newer.</p>
+<p>The setup can also add <strong>Convert with Sharada Reader</strong> to the Explorer menu of these
+files (an option in the setup's list of parts): the common formats are there straight away, and
+<em>Other formats and options</em> opens the dialog. On Windows 11 it is under <em>Show more
+options</em>; Shift+F10 on the file shows it at once.</p>
+
+<h3 id="translit">Transliterate: text in another script</h3>
+<p><em>Tools, Transliterate</em> (Ctrl+Shift+J) writes text in another script: Devanagari, Bengali,
+Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam, and Roman letters in ISO 15919,
+IAST, Harvard-Kyoto or ITRANS, in any direction. The text box has the selected text, or the whole
+document when nothing is selected; you can also type or paste. <em>From</em> can be "Any Indian script", found
+letter by letter. <em>Write numbers with 0-9</em> uses 0-9 in place of the script's own digits. The result
+can be copied, saved as a text file, or opened as a new document. Letters a script does not have are
+written with the nearest letter (Tamil has fewer consonants, for example).</p>
 </section>
 
 <section id="braille">
@@ -697,6 +721,7 @@ Microsoft Store version is updated by the Store.</li>
 <tr><td>Ctrl+= / Ctrl+- / Ctrl+Shift+T / F11</td><td>Zoom in / out / next theme / full screen</td></tr>
 <tr><td>Ctrl+Shift+I</td><td>Original page image</td></tr>
 <tr><td>Ctrl+Shift+F / D / R</td><td>Web search / dictionary / translate</td></tr>
+<tr><td>Ctrl+Shift+X / Ctrl+Shift+J</td><td>Convert file with Pandoc / Transliterate</td></tr>
 <tr><td>Ctrl+Shift+Q</td><td>Statistics</td></tr>
 <tr><td>Ctrl+,</td><td>Preferences</td></tr>
 <tr><td>F1 / Ctrl+F1</td><td>Manual / all shortcuts</td></tr>

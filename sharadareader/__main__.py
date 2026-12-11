@@ -45,6 +45,13 @@ def main(argv=None) -> int:
     config = Config()
     from . import i18n                       # before any window: menus, dialogs, messages
     i18n.install(config["general"].get("ui_language", "en"))
+    if "--convert" in argv or "--convert-to" in argv:
+        # Explorer menu of a file: "Convert with Sharada Reader" (no main window)
+        from .tools_dialogs import run_from_explorer
+        code = run_from_explorer(config, argv)
+        config.save()
+        log.info("exit (convert)")
+        return code
     from .app import MainFrame
     frame = MainFrame(config, [a for a in argv if not a.startswith("-")])
     frame.Show()

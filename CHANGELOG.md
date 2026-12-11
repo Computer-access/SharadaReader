@@ -3,6 +3,30 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
+## 4.6.0 - 2026-12-11
+
+### Added
+- **Convert file with Pandoc** (Tools menu, Ctrl+Shift+X): turns a Word, OpenDocument, RTF, text,
+  Markdown, HTML, LaTeX, EPUB or reStructuredText file into another of these formats (for example
+  DOCX to TXT, TXT to DOCX, DOCX to RTF, TEX to RTF, TEX to DOCX). Choose the file, the format and the
+  folder; the new file is never written over an old one, and it can be opened in Sharada Reader at once.
+  Pandoc must be installed; Sharada Reader finds it by itself, or you choose pandoc.exe, and
+  "Get Pandoc" opens Pandoc's download page.
+- **Convert with Sharada Reader in the Explorer menu**: the setup adds it (an option in the setup's
+  list) for .docx, .odt, .rtf, .txt, .md, .html, .tex, .epub and .rst files. It has the common formats
+  straight away and "Other formats and options..." for the full dialog. On Windows 11 it is under
+  "Show more options" (Shift+F10).
+- **Transliterate** (Tools menu, Ctrl+Shift+J): writes text in another script. Devanagari, Bengali,
+  Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam, and the Roman schemes ISO 15919,
+  IAST, Harvard-Kyoto and ITRANS, in any direction; the source script can be found by itself. It works on
+  the selected text or the whole document; the result can be copied, saved, or opened as a document.
+  Numbers can be written with 0-9.
+
+### Fixed
+- When you came back to Sharada Reader from another program while one of its dialogs was open, the
+  main window could stay disabled with the dialog hidden behind it. Now the open dialog is brought to
+  the front and gets the focus.
+
 ## 4.5.0 - 2026-12-11
 
 ### Added

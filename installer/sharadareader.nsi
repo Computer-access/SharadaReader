@@ -211,6 +211,55 @@ Section "Braille translator (liblouis)" SecBraille
 SectionEnd
 !endif
 
+; "Convert with Sharada Reader" in the Explorer menu of text files (needs Pandoc on the computer).
+; On Windows 11 it is under "Show more options" (Shift+F10 shows it at once).
+!define CONVKEY "shell\SharadaReader.Convert"
+!macro CONV_ITEM ext n key label
+  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}\shell\${n}${key}" "MUIVerb" "${label}"
+  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}\shell\${n}${key}\command" "" '"$INSTDIR\${EXE}" --convert-to ${key} "%1"'
+!macroend
+!macro CONV_MENU ext own
+  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}" "MUIVerb" "Convert with ${APP}"
+  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}" "SubCommands" ""
+  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}" "Icon" "$INSTDIR\${EXE},0"
+  !if "${own}" != "txt"
+    !insertmacro CONV_ITEM ${ext} 1 txt "To plain text (.txt)"
+  !endif
+  !if "${own}" != "docx"
+    !insertmacro CONV_ITEM ${ext} 2 docx "To Word document (.docx)"
+  !endif
+  !if "${own}" != "rtf"
+    !insertmacro CONV_ITEM ${ext} 3 rtf "To Rich Text Format (.rtf)"
+  !endif
+  !if "${own}" != "odt"
+    !insertmacro CONV_ITEM ${ext} 4 odt "To OpenDocument text (.odt)"
+  !endif
+  !if "${own}" != "html"
+    !insertmacro CONV_ITEM ${ext} 5 html "To web page (.html)"
+  !endif
+  !if "${own}" != "md"
+    !insertmacro CONV_ITEM ${ext} 6 md "To Markdown (.md)"
+  !endif
+  !if "${own}" != "tex"
+    !insertmacro CONV_ITEM ${ext} 7 tex "To LaTeX (.tex)"
+  !endif
+  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}\shell\9more" "MUIVerb" "Other formats and options..."
+  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}\shell\9more\command" "" '"$INSTDIR\${EXE}" --convert "%1"'
+!macroend
+Section "Convert with Pandoc in the Explorer menu" SecConvert
+  !insertmacro CONV_MENU ".docx" docx
+  !insertmacro CONV_MENU ".odt" odt
+  !insertmacro CONV_MENU ".rtf" rtf
+  !insertmacro CONV_MENU ".txt" txt
+  !insertmacro CONV_MENU ".md" md
+  !insertmacro CONV_MENU ".html" html
+  !insertmacro CONV_MENU ".htm" html
+  !insertmacro CONV_MENU ".tex" tex
+  !insertmacro CONV_MENU ".epub" epub
+  !insertmacro CONV_MENU ".rst" rst
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
+SectionEnd
+
 Section "Desktop shortcut (Ctrl+Alt+P)" SecDesktop
   CreateShortCut "$DESKTOP\${APP}.lnk" "$INSTDIR\${EXE}" "" "$INSTDIR\${EXE}" 0 SW_SHOWNORMAL CONTROL|ALT|P "${APP} - accessible document reader"
 SectionEnd
@@ -226,6 +275,7 @@ SectionEnd
   !if /FileExists "${DATA}\liblouis\liblouis.dll"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecBraille} "Save documents as braille (BRF): Bharati braille for Indian languages and Unified English Braille."
   !endif
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecConvert} "Convert with ${APP} in the menu of Word, text, RTF, LaTeX, Markdown and HTML files: to another format with Pandoc (Pandoc must be installed)."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "A desktop icon. Ctrl+Alt+P starts ${APP} from anywhere."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -252,6 +302,19 @@ Section "Uninstall"
 
   DeleteRegKey SHCTX "${CLASSES}\Applications\${EXE}"
   DeleteRegKey SHCTX "${CLASSES}\SharadaReader.Document"
+  !macro UN_CONV ext
+    DeleteRegKey SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}"
+  !macroend
+  !insertmacro UN_CONV ".docx"
+  !insertmacro UN_CONV ".odt"
+  !insertmacro UN_CONV ".rtf"
+  !insertmacro UN_CONV ".txt"
+  !insertmacro UN_CONV ".md"
+  !insertmacro UN_CONV ".html"
+  !insertmacro UN_CONV ".htm"
+  !insertmacro UN_CONV ".tex"
+  !insertmacro UN_CONV ".epub"
+  !insertmacro UN_CONV ".rst"
   DeleteRegKey HKCU "${CLASSES}\Applications\${EXE}"
   DeleteRegKey HKCU "${CLASSES}\SharadaReader.Document"
   !macro UN_OPEN_WITH ext

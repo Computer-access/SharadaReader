@@ -629,9 +629,112 @@
   "Asking GitHub for the latest version": "GitHub से नवीनतम संस्करण पूछा जा रहा है",
   "Download update": "अपडेट डाउनलोड",
   "Stop download": "डाउनलोड रोकें",
-  "The setup is in your Downloads folder": "सेटअप आपके Downloads फ़ोल्डर में है"
+  "The setup is in your Downloads folder": "सेटअप आपके Downloads फ़ोल्डर में है",
+  "Convert file with Pandoc...": "Pandoc से फ़ाइल बदलें...",
+  "Convert file with Pandoc": "Pandoc से फ़ाइल बदलें",
+  "Convert a Word, text, RTF, LaTeX, Markdown or HTML file to another format": "Word, टेक्स्ट, RTF, LaTeX, Markdown या HTML फ़ाइल को दूसरे प्रारूप में बदलें",
+  "Transliterate...": "लिप्यंतरण करें...",
+  "Transliterate": "लिप्यंतरण",
+  "Write the selection or the page in another script or in Roman letters": "चयन या पृष्ठ को दूसरी लिपि या रोमन अक्षरों में लिखें",
+  "File to convert:": "बदलने वाली फ़ाइल:",
+  "Convert to:": "इसमें बदलें:",
+  "Save in folder (empty = the folder of the file):": "सहेजने का फ़ोल्डर (खाली = फ़ाइल का फ़ोल्डर):",
+  "Open the new file in Sharada Reader": "नई फ़ाइल शारदा रीडर में खोलें",
+  "Choose Pandoc program...": "Pandoc प्रोग्राम चुनें...",
+  "Get Pandoc (web page)": "Pandoc पाएँ (वेब पेज)",
+  "Pandoc was not found on this computer.": "इस कंप्यूटर पर Pandoc नहीं मिला।",
+  "Choose the file to convert": "बदलने वाली फ़ाइल चुनें",
+  "Where should the new file be saved?": "नई फ़ाइल कहाँ सहेजें?",
+  "Choose pandoc.exe": "pandoc.exe चुनें",
+  "Choose a file that exists.": "मौजूद फ़ाइल चुनें।",
+  "The folder does not exist.": "वह फ़ोल्डर मौजूद नहीं है।",
+  "Open it": "खोलें",
+  "Show in folder": "फ़ोल्डर में दिखाएँ",
+  "From:": "से:",
+  "To:": "में:",
+  "Write numbers with 0-9": "अंक 0-9 में लिखें",
+  "Text:": "पाठ:",
+  "Result:": "परिणाम:",
+  "Copy result": "परिणाम कॉपी करें",
+  "Save result...": "परिणाम सहेजें...",
+  "Open result as a document": "परिणाम को दस्तावेज़ के रूप में खोलें",
+  "Swap From and To": "से और में की अदला-बदली",
+  "Save the result": "परिणाम सहेजें",
+  "From and To are the same.": "से और में एक ही हैं।",
+  "There is no text to transliterate.": "लिप्यंतरण के लिए कोई पाठ नहीं है।",
+  "Any Indian script (detected letter by letter)": "कोई भी भारतीय लिपि (हर अक्षर से पहचानें)",
+  "Devanagari (Hindi, Marathi, Sanskrit)": "देवनागरी (हिंदी, मराठी, संस्कृत)",
+  "Bengali (Bangla, Assamese)": "बंगाली (बांग्ला, असमिया)",
+  "Gurmukhi (Punjabi)": "गुरमुखी (पंजाबी)",
+  "Gujarati": "गुजराती",
+  "Odia": "ओड़िया",
+  "Tamil": "तमिल",
+  "Telugu": "तेलुगु",
+  "Kannada": "कन्नड़",
+  "Malayalam": "मलयालम",
+  "Roman, ISO 15919": "रोमन, ISO 15919",
+  "Roman, IAST": "रोमन, IAST",
+  "Roman, Harvard-Kyoto (plain letters)": "रोमन, हार्वर्ड-क्योटो (सादे अक्षर)",
+  "Roman, ITRANS (plain letters)": "रोमन, ITRANS (सादे अक्षर)",
+  "Plain text (.txt)": "सादा पाठ (.txt)",
+  "Word document (.docx)": "Word दस्तावेज़ (.docx)",
+  "Rich Text Format (.rtf)": "रिच टेक्स्ट (.rtf)",
+  "OpenDocument text (.odt)": "OpenDocument पाठ (.odt)",
+  "Web page (.html)": "वेब पेज (.html)",
+  "Markdown (.md)": "Markdown (.md)",
+  "LaTeX (.tex)": "LaTeX (.tex)",
+  "EPUB book (.epub)": "EPUB पुस्तक (.epub)",
+  "reStructuredText (.rst)": "reStructuredText (.rst)",
+  "Transliterated": "लिप्यंतरित",
+  "Converting": "रूपांतरित हो रहा है",
+  "Pandoc cannot read this kind of file. It reads:": "Pandoc इस प्रकार की फ़ाइल नहीं पढ़ सकता। यह पढ़ता है:",
+  "Pandoc was not found on this computer. Pandoc is a free program that converts documents; Sharada Reader uses it for this.\n\nOpen the Pandoc download page now?": "इस कंप्यूटर पर Pandoc नहीं मिला। Pandoc दस्तावेज़ बदलने वाला मुफ़्त प्रोग्राम है; शारदा रीडर इसके लिए उसी का उपयोग करता है।\n\nक्या Pandoc का डाउनलोड पेज अभी खोलें?",
+  "Pandoc was not found on this computer. Open Sharada Reader, Tools, Convert file with Pandoc to choose it or to get it.": "इस कंप्यूटर पर Pandoc नहीं मिला। उसे चुनने या पाने के लिए शारदा रीडर खोलें, उपकरण, Pandoc से फ़ाइल बदलें चुनें।",
+  "The conversion was stopped.": "रूपांतरण रोका गया।",
+  "Pandoc took too long and was stopped.": "Pandoc ने बहुत समय लिया, इसलिए उसे रोका गया।",
+  "Pandoc finished but wrote no file.": "Pandoc पूरा हुआ, पर कोई फ़ाइल नहीं लिखी।"
  },
  "patterns": [
+  [
+   "Pandoc cannot read (.+) files\\.",
+   "Pandoc \\1 फ़ाइलें नहीं पढ़ सकता।"
+  ],
+  [
+   "Saved as (.+)\\nin (.+)",
+   "\\1 के रूप में सहेजा गया\\n\\2 में"
+  ],
+  [
+   "Sharada Reader could not be started: ([\\s\\S]+)",
+   "शारदा रीडर शुरू नहीं हो सका: \\1"
+  ],
+  [
+   "The result could not be opened: ([\\s\\S]+)",
+   "परिणाम नहीं खुल सका: \\1"
+  ],
+  [
+   "The file could not be saved: ([\\s\\S]+)",
+   "फ़ाइल सहेजी नहीं जा सकी: \\1"
+  ],
+  [
+   "The file was not found: (.+)",
+   "फ़ाइल नहीं मिली: \\1"
+  ],
+  [
+   "This Pandoc \\(([\\d.]+)\\) cannot read (.+) files; version ([\\d.]+) or newer can\\.",
+   "यह Pandoc (\\1) \\2 फ़ाइलें नहीं पढ़ सकता; संस्करण \\3 या नया पढ़ सकता है।"
+  ],
+  [
+   "Pandoc could not be started: ([\\s\\S]+)",
+   "Pandoc शुरू नहीं हो सका: \\1"
+  ],
+  [
+   "Pandoc could not convert the file:\\n([\\s\\S]+)",
+   "Pandoc यह फ़ाइल नहीं बदल सका:\\n\\1"
+  ],
+  [
+   "The file could not be converted: ([\\s\\S]+)",
+   "फ़ाइल नहीं बदली जा सकी: \\1"
+  ],
   [
    "Download and install \\((\\d+) MB\\)",
    "डाउनलोड करके इंस्टॉल करें (\\1 MB)"
