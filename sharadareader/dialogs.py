@@ -15,7 +15,7 @@ import wx
 from . import ocr as ocr_pkg
 from pathlib import Path
 
-from .config import APP_NAME, data_dirs, explorer_path, tessdata_dir
+from .config import APP_NAME, data_dirs, explorer_path, is_packaged, tessdata_dir
 from .editor import THEMES
 from .i18n import tr
 from .ocr import chrome_ocr, google_vision, tesseract
@@ -218,6 +218,45 @@ class TextInfoDialog(wx.Dialog):
         self.SetEscapeId(wx.ID_CLOSE)
         self.text.SetFocus()
         self.CentreOnParent()
+
+
+class UpdateDialog(wx.Dialog):
+    """A newer Sharada Reader: the versions and what's new in a read-only text that has the
+    focus (so the screen reader reads it), then Download and install, Open the release page,
+    Skip this version and Close. self.choice is "install", "page", "skip" or ""."""
+
+    def __init__(self, parent, rel, current: str):
+        super().__init__(parent, title="Sharada Reader update", size=(620, 460),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        self.choice = ""
+        text = (tr(f"Sharada Reader {rel.version} is available. You have version {current}.")
+                + "\n\n" + (rel.notes or rel.name))
+        s = wx.BoxSizer(wx.VERTICAL)
+        self.text = add_field(self, s, "What's new:", lambda: wx.TextCtrl(
+            self, value=text, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_RICH2))
+        s.GetItem(self.text).SetProportion(1)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        buttons = []
+        if rel.setup_url:
+            size = f" ({rel.setup_size // 1048576} MB)" if rel.setup_size >= 1048576 else ""
+            buttons.append(("install", f"&Download and install{size}"))
+        buttons += [("page", "Open the release &page"), ("skip", "&Skip this version")]
+        for choice, label in buttons:
+            b = wx.Button(self, label=label)
+            b.Bind(wx.EVT_BUTTON, lambda e, c=choice: self._end(c))
+            row.Add(b, 0, wx.ALL, 4)
+        close = wx.Button(self, wx.ID_CLOSE, "&Close")
+        close.Bind(wx.EVT_BUTTON, lambda e: self._end(""))
+        row.Add(close, 0, wx.ALL, 4)
+        s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 6)
+        self.SetSizer(s)
+        self.SetEscapeId(wx.ID_CLOSE)
+        self.text.SetFocus()
+        self.CentreOnParent()
+
+    def _end(self, choice: str):
+        self.choice = choice
+        self.EndModal(wx.ID_OK)
 
 
 def _to_clipboard(text: str) -> bool:
@@ -1427,6 +1466,10 @@ class PreferencesDialog(wx.Dialog):
                                                         initial=int(g["page_chars"])), False)
         self.recent = add_field(p, ps, "Number of recent &documents:", lambda: wx.SpinCtrl(
             p, min=1, max=9, initial=int(g["recent_max"])), False)
+        self.updates = self._check(p, ps, "Check for &updates when Sharada Reader starts (once a day)",
+                                   g.get("check_updates", False))
+        if is_packaged():
+            self.updates.Disable()          # the Microsoft Store updates the Store package
         p.SetSizer(ps)
         nb.AddPage(p, "General")
 
@@ -1631,6 +1674,7 @@ class PreferencesDialog(wx.Dialog):
         g["detect_pdf_tables"] = self.tables.GetValue()
         g["page_chars"] = self.page_chars.GetValue()
         g["recent_max"] = self.recent.GetValue()
+        g["check_updates"] = self.updates.GetValue()
         v["announce_page_changes"] = self.announce.GetValue()
         g["arrow_page_turn"] = self.arrow_turn.GetValue()
         v["wheel_turns_pages"] = self.wheel_turn.GetValue()
