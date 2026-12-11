@@ -3,7 +3,7 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
-## 4.1.0 - unreleased
+## 4.5.0 - 2026-12-11
 
 ### Added
 - **Save text to audio** (File menu, in place of Save as audio): a dialog with three tabs. Read the
