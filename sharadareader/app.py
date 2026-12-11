@@ -26,8 +26,8 @@ from .document import (HEADING, LIST_ITEM, PARAGRAPH, TABLE, Block, Page, note_r
                        paginate)
 from .docview import NATIVE_KEYS, DocView, canonical_key, theme_css
 from .editor import THEMES, PageView, block_display_text, page_display_text
-from .importers import (DocumentError, OpenCancelled, group_label, group_of, is_supported,
-                        load_document, open_wildcard)
+from .importers import (IMAGE_EXT, PDF_EXT, DocumentError, OpenCancelled, group_label, group_of,
+                        is_supported, load_document, open_wildcard)
 from .ocr import (ENGINE_TITLES, OcrCancelled, create_engine, job_config, recognize_page,
                   reset_book_memory)
 from .ocr.indic import INDIC, SCRIPT_DEFAULT_LANG, dominant_script
@@ -202,6 +202,7 @@ class MainFrame(wx.Frame):
         self._bind_editor(self.view.ctrl)
         self.reader = ReadAloud(self)
         self.Bind(wx.EVT_CLOSE, self.on_close)
+        self.Bind(wx.EVT_ACTIVATE, self._on_activate)
         self.SetDropTarget(_Drop(self))
         self.show_welcome()
         if files:
@@ -780,11 +781,15 @@ class MainFrame(wx.Frame):
         lang = self.config["export"].get("html_lang", "auto")
         if not lang or lang == "auto":
             lang = language_tag(sample)
+        size = sum(len(b.plain()) for b in blocks)
+        if size > 500_000:
+            self.announce("Preparing the document view, please wait")
         try:
             with wx.BusyCursor():
                 self.docview.load(blocks, lang, self._doc_keys(), self._doc_css(),
                                   self.doc.footnotes, starts)
-                ready = self.docview.wait_ready()
+                # a large document takes Edge longer: about 10 more seconds a megabyte
+                ready = self.docview.wait_ready(timeout=min(180.0, 15.0 + size / 100_000))
         except Exception as exc:  # noqa: BLE001
             log.exception("document view failed")
             ready = False
@@ -801,12 +806,44 @@ class MainFrame(wx.Frame):
         self.view.ctrl.Hide()
         self.docview.show(True)
         self.Layout()
-        self.docview.focus(start=True)
+        page = self.page_index                   # where the page view was
+        self.docview.focus(start=page == 0)
+        if page > 0:
+            try:
+                self._doc_go_page(page, announce=False)
+            except RuntimeError:
+                log.debug("document view: page %d not reached", page + 1, exc_info=True)
         item and item.Check(True)
         self.update_status()
         if announce:
             self.announce("Document view")
         return True
+
+    def _on_activate(self, evt):
+        """Back from another program (Alt+Tab, the taskbar): give the keyboard back to the
+        document. The Edge control of the document view does not take it back by itself, so
+        the window looked locked: keys went nowhere and the screen reader said nothing."""
+        evt.Skip()
+        if evt.GetActive():
+            wx.CallAfter(self._restore_focus)
+
+    def _restore_focus(self):
+        if not self or not self.IsActive() or wx.GetActiveWindow() not in (None, self):
+            return                       # closed, or one of our dialogs has the focus
+        if self.doc_mode and self.docview.shown:
+            if self.docview.busy:
+                # a script call is waiting for the page: calling the page again from inside
+                # that wait never returns, so try again in a moment
+                wx.CallLater(200, self._restore_focus)
+                return
+            # only the control gets the focus back: Edge puts it on the text where it was, with
+            # the caret unchanged. No script call here: one made from this event can wait for
+            # the page forever (the window then really was locked)
+            self.docview.wv.SetFocus()
+            return
+        focus = wx.Window.FindFocus()
+        if focus is None or focus is self or not self.IsDescendant(focus):
+            self.view.ctrl.SetFocus()
 
     def leave_doc_mode(self, render: bool = True):
         if not self.doc_mode:
@@ -821,8 +858,10 @@ class MainFrame(wx.Frame):
         if item:
             item.Check(False)
         if render and self.doc:
-            self.page_index = 0
-            self.go_to_page(0, announce=False)
+            # the page view opens at the page the caret was on in the document view
+            page = max(0, min(self.docview.page - 1, self.doc.page_count - 1))
+            self.page_index = page
+            self.go_to_page(page, announce=False)
         self.view.ctrl.SetFocus()
         self.update_status()
 
@@ -954,10 +993,21 @@ class MainFrame(wx.Frame):
                 return
         if self.doc and not self.close_document():
             return
+        name = os.path.basename(path)
         try:
-            with wx.BusyCursor():
-                self.set_message(f"Opening {os.path.basename(path)}...")
-                doc = load_document(path, self.config, self._password)
+            self.set_message(f"Opening {name}...")
+            if os.path.splitext(path)[1].lower() in PDF_EXT | IMAGE_EXT:
+                with wx.BusyCursor():           # quick; a PDF may ask for its password here
+                    doc = load_document(path, self.config, self._password)
+            else:
+                # Word, RTF, HTML and text files are read in the background: a large file
+                # keeps the window answering (Windows would call it "not responding" and a
+                # screen reader would lose it), and after a second a window shows how far it
+                # has got, with a Stop button
+                doc = run_with_progress(
+                    self, "Opening document", f"Opening {name}...",
+                    lambda progress, cancel: load_document(path, self.config, None, progress, cancel),
+                    delay=1.0, percent=True)
         except OpenCancelled:
             self.set_message("Opening cancelled")
             return
@@ -982,6 +1032,7 @@ class MainFrame(wx.Frame):
         n = len(doc.footnotes)
         notes = (f" {n} footnote{'s' if n != 1 else ''}: F8 reads the one at the cursor, "
                  "Ctrl+F8 lists them." if n else "")
+        self.page_index = page                  # the document view opens at this page too
         if self._doc_view_wanted(doc) and self.enter_doc_mode(announce=False):
             self.announce(f"Opened {doc.title}. Document view." + notes)
             return
@@ -1071,6 +1122,9 @@ class MainFrame(wx.Frame):
         if not self.doc_mode:
             self.config["general"]["positions"][self.doc.path] = [self.page_index,
                                                                   self.view.caret()]
+        elif self.doc.page_count:              # the document view: the page of the caret
+            self.config["general"]["positions"][self.doc.path] = [
+                max(0, min(self.docview.page - 1, self.doc.page_count - 1)), 0]
         self.config.save()
         self.doc.close()
         self.doc = None

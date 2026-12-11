@@ -95,8 +95,12 @@ def _pymupdf():
     return pymupdf
 
 
-def load_document(path: str, config, password_cb: Optional[Callable[[], Optional[str]]] = None
-                  ) -> Document:
+def load_document(path: str, config, password_cb: Optional[Callable[[], Optional[str]]] = None,
+                  progress: Optional[Callable[..., None]] = None,
+                  cancel: Optional["threading.Event"] = None) -> Document:
+    """Read a document. progress(done, total) and cancel (a threading.Event: OpenCancelled
+    is raised once it is set) are used by the Word reader, the one that can take long; the
+    other formats are read at once."""
     p = Path(path)
     if not p.exists():
         raise DocumentError(f"File not found: {path}")
@@ -107,7 +111,7 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
         if ext in PDF_EXT:
             doc = _load_pdf(p, config, password_cb)
         elif ext in WORD_EXT:
-            blocks, title, notes = _docx_blocks(p)
+            blocks, title, notes = _docx_blocks(p, progress, cancel)
             doc = _from_blocks(p, "docx", blocks, title, page_chars)
             doc.footnotes = notes
             doc.source = {"blank_lines": True}     # saving as Word keeps its empty paragraphs
@@ -396,6 +400,17 @@ _ALIGN = {1: "c", 2: "r", 3: "j", 4: "j", 5: "c", 7: "j", 8: "j", 9: "j"}
 
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_XPATHS: dict[str, object] = {}
+
+
+def _xp(el, path: str) -> list:
+    """el.xpath(path) with the XPath compiled once (python-docx compiles it on every call,
+    which is most of the time a large Word file takes)."""
+    fn = _XPATHS.get(path)
+    if fn is None:
+        from lxml import etree
+        fn = _XPATHS[path] = etree.XPath(path, namespaces={"w": W_NS})
+    return fn(el)
 
 
 def _docx_note_texts(d) -> dict[tuple[str, str], str]:
@@ -477,12 +492,71 @@ def _strip_pieces(pieces) -> tuple[str, Optional[list[list]]]:
     return text, out
 
 
-def _docx_blocks(p: Path) -> tuple[list[Block], str, dict]:
+class _DocxStyles:
+    """Paragraph style names, alignments and list number formats of one Word file, looked up
+    once. python-docx's para.style searches every style of the file each time it is read (for a
+    paragraph in the default style it walks them all), which made a large file take minutes."""
+
+    def __init__(self, d):
+        from docx.enum.style import WD_STYLE_TYPE
+        self.d = d
+        self.by_id: dict[str, object] = {}
+        self.default = None
+        try:
+            for st in d.styles:
+                if st.type == WD_STYLE_TYPE.PARAGRAPH and st.style_id:
+                    self.by_id[st.style_id] = st
+            self.default = d.styles.default(WD_STYLE_TYPE.PARAGRAPH)
+        except Exception:  # noqa: BLE001 - a damaged styles part: no style names
+            log.debug("styles not read", exc_info=True)
+        self._align: dict[str, object] = {}
+        self._numbered: dict[tuple[str, str], bool] = {}
+
+    def style(self, para):
+        ids = _xp(para._p, "./w:pPr/w:pStyle/@w:val")
+        return self.by_id.get(ids[0], self.default) if ids else self.default
+
+    def name(self, para) -> str:
+        st = self.style(para)
+        return (getattr(st, "name", "") or "") if st is not None else ""
+
+    def alignment(self, para):
+        st = self.style(para)
+        if st is None:
+            return None
+        key = st.style_id or ""
+        if key not in self._align:
+            try:
+                self._align[key] = st.paragraph_format.alignment
+            except Exception:  # noqa: BLE001
+                self._align[key] = None
+        return self._align[key]
+
+    def numbered(self, num_id: str, ilvl: str) -> bool:
+        key = (num_id, ilvl)
+        if key not in self._numbered:
+            ok = False
+            try:
+                numbering = self.d.part.numbering_part.element
+                abstract = numbering.xpath(f'./w:num[@w:numId="{num_id}"]/w:abstractNumId/@w:val')
+                if abstract:
+                    fmt = numbering.xpath(f'./w:abstractNum[@w:abstractNumId="{abstract[0]}"]'
+                                          f'/w:lvl[@w:ilvl="{ilvl}"]/w:numFmt/@w:val')
+                    ok = bool(fmt) and fmt[0] not in ("bullet", "none")
+            except Exception:  # noqa: BLE001 - numbering is optional information
+                ok = False
+            self._numbered[key] = ok
+        return self._numbered[key]
+
+
+def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
+                 cancel: Optional["threading.Event"] = None) -> tuple[list[Block], str, dict]:
     import docx
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
     d = docx.Document(str(p))
+    styles = _DocxStyles(d)
     try:
         note_texts = _docx_note_texts(d)
     except Exception:  # noqa: BLE001
@@ -500,7 +574,13 @@ def _docx_blocks(p: Path) -> tuple[list[Block], str, dict]:
         blank = 0
         blocks.append(b)
 
-    for child in d.element.body.iterchildren():
+    children = list(d.element.body.iterchildren())
+    for n, child in enumerate(children):
+        if n % 200 == 0:
+            if cancel is not None and cancel.is_set():
+                raise OpenCancelled("opening stopped")
+            if progress:
+                progress(n, len(children))
         tag = child.tag.rsplit("}", 1)[-1]
         if tag == "tbl":
             t = Table(child, d)
@@ -519,23 +599,23 @@ def _docx_blocks(p: Path) -> tuple[list[Block], str, dict]:
         if tag != "p":
             continue
         para = Paragraph(child, d)
-        rendered = child.xpath(".//w:lastRenderedPageBreak")
-        hard = child.xpath('.//w:br[@w:type="page"]')
-        before = child.xpath("./w:pPr/w:pageBreakBefore")
+        rendered = _xp(child, ".//w:lastRenderedPageBreak")
+        hard = _xp(child, './/w:br[@w:type="page"]')
+        before = _xp(child, "./w:pPr/w:pageBreakBefore")
         if (before or rendered) and blocks and blocks[-1].kind != PAGE_BREAK:
             blocks.append(Block(PAGE_BREAK))
             blank = 0
-        if child.xpath(".//w:footnoteReference|.//w:endnoteReference"):
+        if _xp(child, ".//w:footnoteReference|.//w:endnoteReference"):
             text, runs = _strip_pieces(_docx_pieces(para, labels, note_texts, notes))
             if text:
-                b = _docx_paragraph(para, text, d)
+                b = _docx_paragraph(para, text, d, styles)
                 b.runs = runs
                 add(b)
         else:
             text = para.text.replace("\r", "").translate(_LINE_BREAKS).strip()
             if text:
-                add(_docx_paragraph(para, text, d))
-            elif not hard and not child.xpath(".//w:drawing|.//w:pict|.//w:object"):
+                add(_docx_paragraph(para, text, d, styles))
+            elif not hard and not _xp(child, ".//w:drawing|.//w:pict|.//w:object"):
                 blank += 1        # an empty paragraph: a blank line, as Word shows it
         if hard and blocks and blocks[-1].kind != PAGE_BREAK:
             blocks.append(Block(PAGE_BREAK))
@@ -581,14 +661,20 @@ def _docx_runs(para, text: str):
     return out
 
 
-def _docx_numbered(para, d) -> bool:
+def _docx_numbered(para, d, styles: "_DocxStyles | None" = None) -> bool:
     """A numbered list (1. 2. 3.) rather than bullets: the list's number format."""
+    if styles is not None:
+        if "number" in styles.name(para).lower():
+            return True
+        num_id = _xp(para._p, "./w:pPr/w:numPr/w:numId/@w:val")
+        ilvl = _xp(para._p, "./w:pPr/w:numPr/w:ilvl/@w:val")
+        return bool(num_id) and styles.numbered(num_id[0], ilvl[0] if ilvl else "0")
     style = (para.style.name if para.style is not None else "") or ""
     if "number" in style.lower():
         return True
     try:
-        num_id = para._p.xpath("./w:pPr/w:numPr/w:numId/@w:val")
-        ilvl = para._p.xpath("./w:pPr/w:numPr/w:ilvl/@w:val")
+        num_id = _xp(para._p, "./w:pPr/w:numPr/w:numId/@w:val")
+        ilvl = _xp(para._p, "./w:pPr/w:numPr/w:ilvl/@w:val")
         if not num_id:
             return False
         numbering = d.part.numbering_part.element
@@ -602,17 +688,23 @@ def _docx_numbered(para, d) -> bool:
         return False
 
 
-def _docx_paragraph(para, text: str, d=None) -> Block:
-    style = (para.style.name if para.style is not None else "") or ""
+def _docx_paragraph(para, text: str, d=None, styles: "_DocxStyles | None" = None) -> Block:
+    if styles is None and d is not None:
+        styles = _DocxStyles(d)
+    if styles is not None:
+        style = styles.name(para)
+    else:
+        style = (para.style.name if para.style is not None else "") or ""
     sl = style.lower()
     align_val = para.alignment
-    if align_val is None and para.style is not None:
+    if align_val is None:
         try:
-            align_val = para.style.paragraph_format.alignment
+            align_val = (styles.alignment(para) if styles is not None else
+                         para.style.paragraph_format.alignment if para.style is not None else None)
         except Exception:
             align_val = None
     align = _ALIGN.get(int(align_val), "l") if align_val is not None else "l"
-    outline = para._p.xpath("./w:pPr/w:outlineLvl/@w:val")
+    outline = _xp(para._p, "./w:pPr/w:outlineLvl/@w:val")
     if sl.startswith("heading") or sl == "title" or sl == "subtitle" or outline:
         digits = re.findall(r"\d+", style)
         if digits:
@@ -632,9 +724,9 @@ def _docx_paragraph(para, text: str, d=None) -> Block:
         flags |= ITALIC
     if runs and all(r.underline for r in runs):
         flags |= UNDERLINE
-    numbered = para._p.xpath("./w:pPr/w:numPr")
+    numbered = _xp(para._p, "./w:pPr/w:numPr")
     if "list" in sl or numbered:
-        if d is not None and _docx_numbered(para, d):
+        if d is not None and _docx_numbered(para, d, styles):
             flags |= NUMBERED
         b = Block(LIST_ITEM, text, 0, align, flags)
     else:

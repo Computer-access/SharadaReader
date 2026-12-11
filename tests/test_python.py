@@ -847,6 +847,62 @@ class OnlineEngineTests(unittest.TestCase):
         self.assertEqual(self.cfg["ocr"]["accuracy"], "custom")   # saved settings untouched
 
 
+class LargeWordTests(unittest.TestCase):
+    """A large Word file opens quickly: styles are looked up once, not with python-docx's
+    para.style (which searches every style for every paragraph); opening can be stopped."""
+
+    def _make(self, path, paragraphs=300):
+        import docx
+        from docx.enum.style import WD_STYLE_TYPE
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        d = docx.Document()
+        d.add_paragraph("The title", style="Title")
+        d.add_heading("Part two", 2)
+        st = d.styles.add_style("Centred Body", WD_STYLE_TYPE.PARAGRAPH)
+        st.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        d.add_paragraph("centred by its style", style="Centred Body")
+        d.add_paragraph("right", style="Centred Body").alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        d.add_paragraph("one", style="List Number")
+        d.add_paragraph("dot", style="List Bullet")
+        p = d.add_paragraph("unknown style")
+        p._p.get_or_add_pPr().get_or_add_pStyle().val = "NoSuchStyle"
+        for i in range(paragraphs):
+            d.add_paragraph(f"Paragraph {i} " + KANNADA).add_run(" bold").bold = True
+        d.save(str(path))
+        return path
+
+    def test_styles_without_para_style(self):
+        from docx.text.paragraph import Paragraph
+        path = self._make(TMP / "styles.docx", 20)
+        calls = []
+        prop = Paragraph.style
+        Paragraph.style = property(lambda p: (calls.append(1), prop.fget(p))[1], prop.fset)
+        try:
+            blocks, _, _ = importers._docx_blocks(path)
+        finally:
+            Paragraph.style = prop
+        self.assertEqual(calls, [], "python-docx's slow style lookup is not used")
+        got = [(b.kind, b.text, b.level, b.align, b.flags) for b in blocks[:7]]
+        self.assertEqual(got, [(HEADING, "The title", 1, "l", 0), (HEADING, "Part two", 2, "l", 0),
+                               (PARAGRAPH, "centred by its style", 0, "c", 0),
+                               (PARAGRAPH, "right", 0, "r", 0), (LIST_ITEM, "one", 0, "l", 8),
+                               (LIST_ITEM, "dot", 0, "l", 0), (PARAGRAPH, "unknown style", 0, "l", 0)])
+
+    def test_progress_and_stop(self):
+        import threading
+        path = self._make(TMP / "large.docx", 1000)
+        seen = []
+        doc = importers.load_document(str(path), Config(TMP / "lw.json"),
+                                      progress=lambda d, t: seen.append((d, t)))
+        self.assertGreater(len(seen), 3)
+        self.assertTrue(all(t == seen[0][1] and d <= t for d, t in seen))
+        self.assertIn("Paragraph 999", "\n".join(b.text for p in doc.pages for b in p.blocks))
+        stop = threading.Event()
+        stop.set()
+        with self.assertRaises(importers.OpenCancelled):
+            importers.load_document(str(path), Config(TMP / "lw.json"), cancel=stop)
+
+
 class PerformanceTests(unittest.TestCase):
     def test_priority_and_cores(self):
         from sharadareader.ocr import base as B

@@ -146,9 +146,13 @@ def get_chrome_ocr(parent, ask: bool = True) -> bool:
     return True
 
 
-def run_with_progress(parent, title: str, message: str, work, stop_label: str = "&Stop"):
+def run_with_progress(parent, title: str, message: str, work, stop_label: str = "&Stop",
+                      delay: float = 0.0, percent: bool = False):
     """Run work(progress, cancel) in a thread while a ProgressWindow is shown; the user can
-    stop it. Raises what work raised (OcrCancelled when stopped)."""
+    stop it. Raises what work raised (OcrCancelled when stopped).
+    delay: the window is shown only when the work takes longer than this many seconds (quick
+    work then needs no window for the screen reader to announce).
+    percent: progress is shown as "(40 %)" instead of "(40 of 100)"."""
     cancel = threading.Event()
     state = {"done": 0, "total": 0, "result": None, "error": None, "msg": message}
 
@@ -164,6 +168,13 @@ def run_with_progress(parent, title: str, message: str, work, stop_label: str = 
             state["error"] = exc
 
     t = threading.Thread(target=runner, daemon=True)
+    if delay > 0:
+        t.start()
+        t.join(delay)
+        if not t.is_alive():
+            if state["error"]:
+                raise state["error"]
+            return state["result"]
     dlg = ProgressWindow(parent, title, message, cancel.set, stop_label)
     timer = wx.Timer(dlg)
 
@@ -173,14 +184,17 @@ def run_with_progress(parent, title: str, message: str, work, stop_label: str = 
             dlg.EndModal(wx.ID_OK)
             return
         msg = state["msg"]
-        if state["total"] > 10000:
+        if percent and state["total"]:
+            msg += f" ({state['done'] * 100 // state['total']} %)"
+        elif state["total"] > 10000:
             msg += f" ({state['done'] // 1048576} of {state['total'] // 1048576} MB)"
         elif state["total"]:
             msg += f" ({state['done']} of {state['total']})"
         dlg.update(state["done"], state["total"], msg)
 
     dlg.Bind(wx.EVT_TIMER, tick, timer)
-    t.start()
+    if t.ident is None:                 # not started yet (no delay)
+        t.start()
     timer.Start(250)
     try:
         dlg.ShowModal()                 # ends when the work has finished (or was stopped)
