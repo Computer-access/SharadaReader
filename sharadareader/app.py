@@ -259,10 +259,12 @@ class MainFrame(wx.Frame):
             ("Save &as...\tCtrl+Shift+S", lambda e: self.save_as(), "Save as Word, RTF, HTML, text or Markdown"),
             ("Save &page as...", lambda e: self.save_as(current_only=True), "Save only this page"),
             ("&Braille (BRF)", braille_menu),
-            ("Save as a&udio (MP3, WAV)...", self.on_save_audio,
-             "Read the document aloud into MP3 or WAV files with a voice you choose"),
+            ("Save text to a&udio (MP3, WAV)...", self.on_save_audio,
+             "Read the document, some pages or the selected text aloud into MP3 or WAV files: split by "
+             "headings, pages, minutes or file size, named as you choose, with the voice you choose"),
             ("Save as &DAISY book...", self.on_save_daisy,
-             "Make a DAISY 2.02 talking book: the text with its audio in MP3 or WAV, split by headings or pages"),
+             "Make a DAISY 2.02 talking book: the text with its audio in MP3 or WAV, split by headings or "
+             "pages, with its title, author and language"),
             None,
             ("Proper&ties\tAlt+Enter", self.on_properties, "Information about the document"),
             None,
@@ -2803,45 +2805,56 @@ class MainFrame(wx.Frame):
                              "with another voice.").format(lang=", ".join(sorted(synth_missing))))
         self.announce(msg)
 
-    def on_save_audio(self, evt):
-        self._spoken_pages(self._save_audio)
+    def _selected_text(self) -> str:
+        """The selected text of the document (empty when nothing is selected)."""
+        try:
+            if self.doc_mode:
+                a, b = self.docview.call("selection")
+                return (self.docview.call("query") or "") if a != b else ""
+            a, b = self.view.selection()
+            return self.view.value()[a:b] if a != b else ""
+        except Exception:  # noqa: BLE001 - no selection then
+            return ""
 
-    def _save_audio(self):
+    def on_save_audio(self, evt):
+        selection = self._selected_text() if self.doc else ""
+        self._spoken_pages(lambda: self._save_audio(selection))
+
+    def _save_audio(self, selection: str = ""):
         from . import audiobook
-        with SpeechFileDialog(self, self.config, daisy=False, page_number=self.page_index + 1) as d:
+        src = self.doc.save_path or self.doc.path
+        all_pages = [p.blocks or [] for p in self.doc.pages]
+        labels = [p.label or str(i + 1) for i, p in enumerate(self.doc.pages)]
+        with SpeechFileDialog(self, self.config, daisy=False, page_number=self.page_index + 1,
+                              pages=all_pages, labels=labels, selection=selection,
+                              book=Path(self.doc.path).stem, folder=os.path.dirname(src)) as d:
             if d.ShowModal() != wx.ID_OK:
                 return
             opts = d.options()
-        scope, ext = opts["split"], "." + opts["format"]
-        src = self.doc.save_path or self.doc.path
-        stem = Path(self.doc.path).stem + (f" - page {self.page_index + 1}" if scope == "page" else "")
-        kind = tr("MP3 audio") if ext == ".mp3" else tr("WAV audio")
-        with wx.FileDialog(self, tr("Save as audio"), defaultDir=os.path.dirname(src),
-                           defaultFile=stem + ext, wildcard=f"{kind} (*{ext})|*{ext}",
-                           style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as d:
-            if d.ShowModal() != wx.ID_OK:
-                return
-            path = d.GetPath()
-        if not path.lower().endswith(ext):
-            path += ext
-        pages = [self.doc.pages[self.page_index].blocks or []] if scope == "page" else \
-            [p.blocks or [] for p in self.doc.pages]
+            pages, labels = d.chosen_pages()
         report: dict = {}
         self.reader.stop()
         try:
-            files = run_with_progress(self, tr("Save as audio"), tr("Reading into audio"),
-                                      lambda prog, cancel: audiobook.save_audio(
-                                          pages, path, opts["speech"], progress=prog, cancel=cancel,
-                                          report=report, split="whole" if scope == "page" else scope,
-                                          bitrate=opts["bitrate"]))
-        except (audiobook.Cancelled, OcrCancelled):
-            self.announce("Stopped. The audio file is not complete.")
+            files = run_with_progress(self, tr("Save text to audio"), tr("Reading into audio"),
+                                      lambda prog, cancel: audiobook.save_text_audio(
+                                          pages, labels, opts["folder"], opts["book"], opts["speech"], opts,
+                                          progress=prog, cancel=cancel, report=report))
+        except (audiobook.Cancelled, OcrCancelled) as exc:
+            kept = getattr(exc, "files", None) or []
+            if kept:
+                self.announce(tr("Stopped. The {n} finished file(s) were kept in {folder}.").format(
+                    n=len(kept), folder=report.get("folder", opts["folder"])))
+            else:
+                self.announce("Stopped. The audio file is not complete.")
             return
         except Exception as exc:  # noqa: BLE001 - shown to the user
             log.exception("save audio failed")
-            wx.MessageBox(f"{tr('The audio could not be made')}: {exc}", APP_NAME, wx.ICON_ERROR, self)
+            kept = getattr(exc, "files", None) or []
+            more = ("\n" + tr("The {n} finished file(s) were kept.").format(n=len(kept))) if kept else ""
+            wx.MessageBox(f"{tr('The audio could not be made')}: {exc}{more}", APP_NAME, wx.ICON_ERROR, self)
             return
-        self._speech_done(tr("Saved {n} audio file(s).").format(n=len(files)), report.get("missing"))
+        self._speech_done(tr("Saved {n} audio file(s) in {folder}.").format(
+            n=len(files), folder=report.get("folder", opts["folder"])), report.get("missing"))
 
     def on_save_daisy(self, evt):
         self._spoken_pages(self._save_daisy)
@@ -2849,34 +2862,36 @@ class MainFrame(wx.Frame):
     def _save_daisy(self):
         from . import audiobook
         from .ocr.indic import language_tag
-        with SpeechFileDialog(self, self.config, daisy=True) as d:
-            if d.ShowModal() != wx.ID_OK:
-                return
-            opts = d.options()
         src = self.doc.save_path or self.doc.path
-        with wx.DirDialog(self, tr("Where should the DAISY book be saved? A new folder is made there."),
-                          defaultPath=os.path.dirname(src)) as d:
-            if d.ShowModal() != wx.ID_OK:
-                return
-            parent = Path(d.GetPath())
-        folder = parent / f"{Path(self.doc.path).stem} - DAISY"
-        n = 2
-        while folder.exists() and any(folder.iterdir()):
-            folder = parent / f"{Path(self.doc.path).stem} - DAISY {n}"
-            n += 1
         pages = [p.blocks or [] for p in self.doc.pages]
         labels = [p.label or str(i + 1) for i, p in enumerate(self.doc.pages)]
         lang = self.config["export"].get("html_lang", "auto")
         if not lang or lang == "auto":
             lang = language_tag(" ".join(b.plain() for page in pages for b in page)[:20000])
+        parent = Path(os.path.dirname(src))
+        name = f"{Path(self.doc.path).stem} - DAISY"
+        n = 2
+        while (parent / name).exists() and any((parent / name).iterdir()):
+            name = f"{Path(self.doc.path).stem} - DAISY {n}"
+            n += 1
+        with SpeechFileDialog(self, self.config, daisy=True, pages=pages, labels=labels,
+                              book=name, folder=str(parent), title=self.doc.title, lang=lang) as d:
+            if d.ShowModal() != wx.ID_OK:
+                return
+            opts = d.options()
+        folder = Path(opts["folder"]) / opts["book_folder"]
         report: dict = {}
         self.reader.stop()
         try:
             run_with_progress(self, tr("DAISY book"), tr("Making the DAISY book"),
                               lambda prog, cancel: audiobook.export_daisy(
-                                  pages, str(folder), self.doc.title, opts["speech"], lang, labels, prog,
-                                  cancel, report=report, split=opts["split"],
-                                  audio_format=opts["format"], bitrate=opts["bitrate"]))
+                                  pages, str(folder), opts["title"], opts["speech"], opts["lang"] or lang,
+                                  labels, prog, cancel, report=report, split=opts["split"],
+                                  audio_format=opts["format"], bitrate=opts["bitrate"], level=opts["level"],
+                                  author=opts["author"], publisher=opts["publisher"],
+                                  identifier=opts["identifier"], page_numbers=opts["page_numbers"],
+                                  pause=opts["pause"], heading_pause=opts["heading_pause"],
+                                  make_zip=opts["zip"]))
         except (audiobook.Cancelled, OcrCancelled):
             self.announce("Stopped. No DAISY book was made.")
             return
@@ -2884,8 +2899,10 @@ class MainFrame(wx.Frame):
             log.exception("DAISY export failed")
             wx.MessageBox(f"{tr('The DAISY book could not be made')}: {exc}", APP_NAME, wx.ICON_ERROR, self)
             return
-        self._speech_done(tr("DAISY book saved in {folder}. Open its ncc.html in a DAISY player.")
-                          .format(folder=folder.name), report.get("missing"))
+        msg = tr("DAISY book saved in {folder}. Open its ncc.html in a DAISY player.").format(folder=folder.name)
+        if report.get("zip"):
+            msg += " " + tr("The ZIP file is {name}.").format(name=Path(report["zip"]).name)
+        self._speech_done(msg, report.get("missing"))
 
     def _export_checked(self, path, fmt, pages, braille_cfg=None) -> bool:
         self.sync_page()

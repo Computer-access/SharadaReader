@@ -4,11 +4,11 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File onecore_tts.ps1 -ListVoices
 #       one line a voice: <voice id> TAB <language tag> TAB <name>
-#   powershell ... -File onecore_tts.ps1 [-Rate 1.0] [-Volume 1.0]
+#   powershell ... -File onecore_tts.ps1 [-Rate 1.0] [-Volume 1.0] [-Pitch 1.0]
 #       prints "ready", then reads one job a line from standard input, as JSON (ASCII, \u escapes):
 #       {"text": "...", "path": "C:\\...\\p1.wav", "voice": "<voice id or empty>"}
 #       and answers each with "ok" or "error <message>". Ends when standard input is closed.
-param([switch]$ListVoices, [double]$Rate = 1.0, [double]$Volume = 1.0)
+param([switch]$ListVoices, [double]$Rate = 1.0, [double]$Volume = 1.0, [double]$Pitch = 1.0)
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
@@ -38,6 +38,7 @@ try {
     # Windows 10 1803 and later; older Windows speak at the normal rate and volume
     $synth.Options.SpeakingRate = [Math]::Max(0.5, [Math]::Min(6.0, $Rate))
     $synth.Options.AudioVolume = [Math]::Max(0.0, [Math]::Min(1.0, $Volume))
+    $synth.Options.AudioPitch = [Math]::Max(0.0, [Math]::Min(2.0, $Pitch))
 } catch { }
 
 $current = ""

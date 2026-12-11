@@ -1678,71 +1678,282 @@ class PreferencesDialog(wx.Dialog):
 # audio and DAISY book options
 # ----------------------------------------------------------------------
 class SpeechFileDialog(wx.Dialog):
-    """Options of Save as audio and Save as DAISY book: how the text is split into files or sections,
-    the synthesizer and its voice, speed and volume, and the audio format (WAV or MP3).
+    """Save text to audio, and Save as DAISY book: a dialog with tabs.
+    Save text to audio: 1. "Text and splitting" (what is read: the whole document, this page, some
+    pages or the selected text; how it is split into files: headings, pages, every few pages or
+    paragraphs, minutes, megabytes or a marker text; pauses), 2. "Voice" (synthesizer, voice,
+    variant, rate, pitch, volume, a sample to listen to), 3. "Files" (format, folder, book name,
+    the file name pattern with a preview, numbering, playlist, MP3 tags).
+    DAISY book: 1. "Book" (title, author, publisher, language, ISBN, sections, page numbers,
+    folder, ZIP), 2. "Voice", 3. "Audio" (format, pauses).
     After OK: the choices are kept in config["audio_export"]; .options() is what audiobook needs."""
 
-    def __init__(self, parent, config, daisy: bool, page_number: int = 0):
-        super().__init__(parent, title="DAISY book options" if daisy else "Save as audio",
+    def __init__(self, parent, config, daisy: bool, page_number: int = 0, pages=None, labels=None,
+                 selection: str = "", book: str = "", folder: str = "", title: str = "", lang: str = ""):
+        super().__init__(parent, title="DAISY book" if daisy else "Save text to audio",
                          style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
         from . import audiobook as ab
         self.ab = ab
         self.config = config
         self.daisy = daisy
+        self.pages = pages if pages is not None else []
+        self.labels = list(labels or [str(i + 1) for i in range(len(self.pages))])
+        self.page_index = max(0, page_number - 1)
+        self.selection = selection or ""
         a, sp = config["audio_export"], config["speech"]
         self.voices_of = dict(a.get("voices") or {})
         self.voices_of.setdefault("sapi", sp.get("voice", ""))
         self._voice_ids: list[str] = []
+        self._variant_ids: list[str] = [""]
+        self._ready = False
         s = wx.BoxSizer(wx.VERTICAL)
-
+        nb = self.notebook = wx.Notebook(self)
         if daisy:
-            self._splits = list(ab.SPLITS)
-            self.split = add_field(self, s, "&Split the book into sections:", lambda: wx.Choice(
-                self, choices=[ab.SPLITS[k] for k in self._splits]))
-            self._select(self.split, self._splits, a.get("daisy_split", "headings"))
+            self._book_tab(nb, a, title, folder, book, lang)
         else:
-            self._splits = list(ab.AUDIO_SPLITS) + ["page"]
-            labels = [ab.AUDIO_SPLITS[k] for k in ab.AUDIO_SPLITS] + [
-                f"Only this page ({page_number})" if page_number else "Only this page"]
-            self.split = add_field(self, s, "&What should be read into audio:", lambda: wx.Choice(
-                self, choices=labels))
-            self._select(self.split, self._splits, a.get("audio_split", "whole"))
-
-        self._synths = ab.available_synths(a) or ["sapi"]
-        self.synth = add_field(self, s, "S&ynthesizer:", lambda: wx.Choice(
-            self, choices=[ab.SYNTHS[k] for k in self._synths]))
-        self._select(self.synth, self._synths, a.get("synth", "sapi"))
-        self.voice = add_field(self, s, "&Voice:", lambda: wx.Choice(self, choices=[]))
-        rate = a.get("rate")
-        self.rate = add_field(self, s, "Speech &rate (-10 to 10):", lambda: wx.Slider(
-            self, value=int(sp.get("rate", 0) if rate is None else rate), minValue=-10, maxValue=10,
-            style=wx.SL_LABELS))
-        volume = a.get("volume")
-        self.volume = add_field(self, s, "Vo&lume:", lambda: wx.Slider(
-            self, value=int(sp.get("volume", 100) if volume is None else volume), minValue=0,
-            maxValue=100, style=wx.SL_LABELS))
-        self._formats = list(ab.AUDIO_FORMATS)
-        self.format = add_field(self, s, "Audio &format:", lambda: wx.Choice(
-            self, choices=[ab.AUDIO_FORMATS[k] for k in self._formats]))
-        self._select(self.format, self._formats, a.get("format", "mp3"))
-        self._bitrates = list(ab.MP3_BITRATES)
-        self.bitrate = add_field(self, s, "MP3 &bit rate:", lambda: wx.Choice(
-            self, choices=[f"{k} kbit/s" for k in self._bitrates]), False)
-        self._select(self.bitrate, self._bitrates, int(a.get("bitrate", 64)))
+            self._text_tab(nb, a, page_number)
+        self._voice_tab(nb, a, sp)
+        if daisy:
+            self._audio_tab(nb, a)
+        else:
+            self._files_tab(nb, a, folder, book)
+        s.Add(nb, 1, wx.EXPAND | wx.ALL, 6)
         std_buttons(self, s)
         self.SetSizer(s)
-        self.SetMinSize((560, -1))
+        self.SetMinSize((620, -1))
         self.Fit()
-
-        self.synth.Bind(wx.EVT_CHOICE, lambda e: self._fill_voices())
-        self.voice.Bind(wx.EVT_CHOICE, lambda e: self._keep_voice())
-        self.format.Bind(wx.EVT_CHOICE, lambda e: self._enable_bitrate())
         self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
         self._fill_voices()
-        self._enable_bitrate()
+        self._ready = True
+        self._update()
         self.CentreOnParent()
-        self.split.SetFocus()
+        self.first.SetFocus()
 
+    # ---------------------------------------------------------------- tabs
+    def _spin(self, parent, sizer, label, value, lo, hi):
+        return add_field(parent, sizer, label, lambda: wx.SpinCtrl(
+            parent, min=lo, max=hi, initial=max(lo, min(hi, int(value or lo)))), False)
+
+    def _seconds(self, parent, sizer, label, value):
+        ctrl = add_field(parent, sizer, label, lambda: wx.SpinCtrlDouble(
+            parent, min=0.0, max=5.0, inc=0.05, initial=float(value)), False)
+        ctrl.SetDigits(2)
+        return ctrl
+
+    def _check(self, parent, sizer, label, value):
+        c = wx.CheckBox(parent, label=label)
+        c.SetValue(bool(value))
+        sizer.Add(c, 0, wx.ALL, 6)
+        return c
+
+    def _folder_row(self, parent, sizer, value):
+        self.folder = add_field(parent, sizer, "Save in &folder:", lambda: wx.TextCtrl(parent, value=value))
+        browse = wx.Button(parent, label="B&rowse...")
+        sizer.Add(browse, 0, wx.LEFT | wx.BOTTOM, 6)
+        browse.Bind(wx.EVT_BUTTON, self._browse)
+
+    def _text_tab(self, nb, a, page_number):
+        ab = self.ab
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        n = len(self.pages)
+        self.scope = wx.RadioBox(p, label="Read into audio", choices=[
+            "The &whole document", f"Only this &page ({page_number})" if page_number else "Only this &page",
+            "Pa&ges from and to", "The selected te&xt"], majorDimension=1)
+        self.scope.EnableItem(3, bool(self.selection.strip()))
+        self.scope.EnableItem(1, n > 0)
+        self.scope.EnableItem(2, n > 1)
+        scopes = ab.AUDIO_SCOPES
+        want = a.get("scope", "all")
+        if want == "selection" and not self.selection.strip():
+            want = "all"
+        self.scope.SetSelection(scopes.index(want) if want in scopes and self.scope.IsItemEnabled(
+            scopes.index(want)) else 0)
+        ps.Add(self.scope, 0, wx.EXPAND | wx.ALL, 6)
+        self.first = self.scope
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        col1, col2 = wx.BoxSizer(wx.VERTICAL), wx.BoxSizer(wx.VERTICAL)
+        self.from_page = self._spin(p, col1, "Fro&m page:", 1, 1, max(1, n))
+        self.to_page = self._spin(p, col2, "T&o page:", max(1, n), 1, max(1, n))
+        row.Add(col1)
+        row.Add(col2)
+        ps.Add(row)
+        self._splits = list(ab.AUDIO_SPLITS)
+        self.split = add_field(p, ps, "&Split into files:", lambda: wx.Choice(
+            p, choices=[ab.AUDIO_SPLITS[k] for k in self._splits]))
+        self._select(self.split, self._splits, a.get("audio_split", "whole"))
+        grid = wx.FlexGridSizer(0, 3, 0, 12)
+        cells = [wx.BoxSizer(wx.VERTICAL) for _ in range(6)]
+        self.level = self._spin(p, cells[0], "Heading &level (1 to 6):", a.get("split_level", 3), 1, 6)
+        self.every_pages = self._spin(p, cells[1], "Pages in a f&ile:", a.get("every_pages", 10), 1, 9999)
+        self.every_paras = self._spin(p, cells[2], "P&aragraphs in a file:", a.get("every_paragraphs", 50), 1, 99999)
+        self.minutes = self._spin(p, cells[3], "Min&utes in a file:", a.get("minutes", 30), 1, 1440)
+        self.size_mb = self._spin(p, cells[4], "Megab&ytes in a file:", a.get("size_mb", 50), 1, 4000)
+        self.marker = add_field(p, cells[5], "A file starts at a paragraph that starts &with:",
+                                lambda: wx.TextCtrl(p, value=a.get("marker", "")))
+        for c in cells:
+            grid.Add(c)
+        ps.Add(grid)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        col1, col2 = wx.BoxSizer(wx.VERTICAL), wx.BoxSizer(wx.VERTICAL)
+        self.pause = self._seconds(p, col1, "Pause after a paragrap&h (seconds):", a.get("pause", 0.35))
+        self.heading_pause = self._seconds(p, col2, "Pause after a h&eading (seconds):",
+                                           a.get("heading_pause", 0.8))
+        row.Add(col1)
+        row.Add(col2)
+        ps.Add(row)
+        self.say_pages = self._check(p, ps, "Sa&y the page number where every page starts",
+                                     a.get("say_pages", False))
+        p.SetSizer(ps)
+        nb.AddPage(p, "Text and splitting")
+        for c in (self.from_page, self.to_page, self.level, self.every_pages, self.every_paras,
+                  self.minutes, self.size_mb):
+            c.Bind(wx.EVT_SPINCTRL, lambda e: self._update())
+            c.Bind(wx.EVT_TEXT, lambda e: self._update())
+        self.scope.Bind(wx.EVT_RADIOBOX, lambda e: self._update())
+        self.split.Bind(wx.EVT_CHOICE, lambda e: self._update())
+        self.marker.Bind(wx.EVT_TEXT, lambda e: self._update())
+        self.say_pages.Bind(wx.EVT_CHECKBOX, lambda e: self._update())
+
+    def _book_tab(self, nb, a, title, folder, book, lang):
+        ab = self.ab
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self.title = add_field(p, ps, "&Title:", lambda: wx.TextCtrl(p, value=title))
+        self.first = self.title
+        self.author = add_field(p, ps, "&Author:", lambda: wx.TextCtrl(p, value=a.get("author", "")))
+        self.publisher = add_field(p, ps, "&Publisher:", lambda: wx.TextCtrl(
+            p, value=a.get("daisy_publisher", "")))
+        self._langs = [""] + list(ab.DAISY_LANGUAGES)
+        found = ab.DAISY_LANGUAGES.get(lang.split("-")[0], lang) if lang else ""
+        self.lang = add_field(p, ps, "&Language of the book:", lambda: wx.Choice(p, choices=[
+            tr("Found from the text") + (f" ({found})" if found else "")] +
+            [f"{name} ({k})" for k, name in ab.DAISY_LANGUAGES.items()]))
+        self.lang.SetSelection(0)
+        self._lang_auto = lang
+        self.identifier = add_field(p, ps, "&ISBN or other identifier (empty: one is made up):",
+                                    lambda: wx.TextCtrl(p))
+        self._splits = list(ab.SPLITS)
+        self.split = add_field(p, ps, "&Split the book into sections:", lambda: wx.Choice(
+            p, choices=[ab.SPLITS[k] for k in self._splits]))
+        split = a.get("daisy_split", "headings")
+        self._select(self.split, self._splits, "headings" if split == "all_headings" else split)
+        self.level = self._spin(p, ps, "Heading &level (1 to 6):",
+                                6 if split == "all_headings" else a.get("daisy_level", 3), 1, 6)
+        self.page_numbers = self._check(p, ps, "Include the print page &numbers (go to page in a player)",
+                                        a.get("daisy_pages", True))
+        self._folder_row(p, ps, folder)
+        self.book_folder = add_field(p, ps, "Name of the book's f&older:", lambda: wx.TextCtrl(
+            p, value=book))
+        self.zip = self._check(p, ps, "Also make a &ZIP file of the book", a.get("daisy_zip", False))
+        p.SetSizer(ps)
+        nb.AddPage(p, "Book")
+        self.split.Bind(wx.EVT_CHOICE, lambda e: self._update())
+
+    def _voice_tab(self, nb, a, sp):
+        ab = self.ab
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self._synths = ab.available_synths(a) or ["sapi"]
+        self.synth = add_field(p, ps, "S&ynthesizer:", lambda: wx.Choice(
+            p, choices=[ab.SYNTHS[k] for k in self._synths]))
+        self._select(self.synth, self._synths, a.get("synth", "sapi"))
+        self.voice = add_field(p, ps, "&Voice:", lambda: wx.Choice(p, choices=[]))
+        self.variant = add_field(p, ps, "Voice varia&nt (eSpeak NG):", lambda: wx.Choice(p, choices=[]))
+        rate = a.get("rate")
+        self.rate = add_field(p, ps, "Speech &rate (-10 to 10):", lambda: wx.Slider(
+            p, value=int(sp.get("rate", 0) if rate is None else rate), minValue=-10, maxValue=10,
+            style=wx.SL_LABELS))
+        self.pitch = add_field(p, ps, "&Pitch (-10 to 10):", lambda: wx.Slider(
+            p, value=max(-10, min(10, int(a.get("pitch") or 0))), minValue=-10, maxValue=10,
+            style=wx.SL_LABELS))
+        volume = a.get("volume")
+        self.volume = add_field(p, ps, "Vo&lume:", lambda: wx.Slider(
+            p, value=int(sp.get("volume", 100) if volume is None else volume), minValue=0,
+            maxValue=100, style=wx.SL_LABELS))
+        self.sample = wx.Button(p, label="Listen to a sa&mple")
+        ps.Add(self.sample, 0, wx.ALL, 6)
+        p.SetSizer(ps)
+        nb.AddPage(p, "Voice")
+        self.synth.Bind(wx.EVT_CHOICE, lambda e: self._fill_voices())
+        self.voice.Bind(wx.EVT_CHOICE, lambda e: self._keep_voice())
+        self.rate.Bind(wx.EVT_SLIDER, lambda e: self._update())
+        self.sample.Bind(wx.EVT_BUTTON, self._listen)
+
+    def _format_fields(self, p, ps, a):
+        ab = self.ab
+        self._formats = list(ab.AUDIO_FORMATS)
+        self.format = add_field(p, ps, "Audio forma&t:", lambda: wx.Choice(
+            p, choices=[ab.AUDIO_FORMATS[k] for k in self._formats]))
+        self._select(self.format, self._formats, a.get("format", "mp3"))
+        self._bitrates = list(ab.MP3_BITRATES)
+        self.bitrate = add_field(p, ps, "MP3 &bit rate:", lambda: wx.Choice(
+            p, choices=[f"{k} kbit/s" for k in self._bitrates]), False)
+        self._select(self.bitrate, self._bitrates, int(a.get("bitrate", 64)))
+        self.format.Bind(wx.EVT_CHOICE, lambda e: self._update())
+        self.bitrate.Bind(wx.EVT_CHOICE, lambda e: self._update())
+
+    def _audio_tab(self, nb, a):
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self._format_fields(p, ps, a)
+        self.pause = self._seconds(p, ps, "Pause after a paragrap&h (seconds):", a.get("pause", 0.35))
+        self.heading_pause = self._seconds(p, ps, "Pause after a h&eading (seconds):",
+                                           a.get("heading_pause", 0.8))
+        p.SetSizer(ps)
+        nb.AddPage(p, "Audio")
+
+    def _files_tab(self, nb, a, folder, book):
+        ab = self.ab
+        p = wx.Panel(nb)
+        ps = wx.BoxSizer(wx.VERTICAL)
+        self._format_fields(p, ps, a)
+        last = a.get("folder") or ""
+        self._folder_row(p, ps, last if last and os.path.isdir(last) else folder)
+        self.book = add_field(p, ps, "Boo&k name (used in the file names):", lambda: wx.TextCtrl(
+            p, value=book))
+        self.own_folder = self._check(p, ps, "Put the files in a new fol&der named after the book "
+                                      "(when there is more than one)", a.get("own_folder", True))
+        patterns = list(ab.NAME_PATTERNS)
+        self.pattern = add_field(p, ps, "File &names (choose or type a pattern):", lambda: wx.ComboBox(
+            p, value=a.get("pattern") or patterns[0], choices=patterns, style=wx.CB_DROPDOWN))
+        help_text = tr("A pattern can use:") + " " + "; ".join(f"{k} {tr(v)}" for k, v in ab.NAME_TOKENS) + "."
+        tokens = wx.TextCtrl(p, value=help_text, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.BORDER_NONE,
+                             size=(-1, 40))
+        tokens.SetName(tr("What a pattern can use"))
+        ps.Add(tokens, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        col1, col2 = wx.BoxSizer(wx.VERTICAL), wx.BoxSizer(wx.VERTICAL)
+        self._digits = [0, 1, 2, 3, 4]
+        self.digits = add_field(p, col1, "Di&gits of the number:", lambda: wx.Choice(p, choices=[
+            tr("Automatic"), "1 (1)", "2 (01)", "3 (001)", "4 (0001)"]), False)
+        self._select(self.digits, self._digits, int(a.get("digits") or 0))
+        self.start = self._spin(p, col2, "F&irst number:", a.get("start", 1), 0, 9999)
+        row.Add(col1)
+        row.Add(col2)
+        ps.Add(row)
+        self._exists = list(ab.EXISTS)
+        self.exists = add_field(p, ps, "When a file of that name already e&xists:", lambda: wx.Choice(
+            p, choices=[ab.EXISTS[k] for k in self._exists]))
+        self._select(self.exists, self._exists, a.get("exists", "number"))
+        self.playlist = self._check(p, ps, "Make a &playlist of the files (M3U8)", a.get("playlist", True))
+        self.tags = self._check(p, ps, "Write MP3 ta&gs (title, book, author, track number)", a.get("tags", True))
+        self.author = add_field(p, ps, "&Author (for the MP3 tags):", lambda: wx.TextCtrl(
+            p, value=a.get("author", "")))
+        self.preview = add_field(p, ps, "The files that will be made:", lambda: wx.TextCtrl(
+            p, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.TE_DONTWRAP, size=(-1, 110)))
+        self.preview.SetName(tr("The files that will be made"))
+        p.SetSizer(ps)
+        nb.AddPage(p, "Files")
+        for c in (self.book, self.pattern):
+            c.Bind(wx.EVT_TEXT, lambda e: self._update())
+        self.pattern.Bind(wx.EVT_COMBOBOX, lambda e: self._update())
+        self.digits.Bind(wx.EVT_CHOICE, lambda e: self._update())
+        self.start.Bind(wx.EVT_SPINCTRL, lambda e: self._update())
+        self.start.Bind(wx.EVT_TEXT, lambda e: self._update())
+        self.own_folder.Bind(wx.EVT_CHECKBOX, lambda e: self._update())
+
+    # ---------------------------------------------------------------- behaviour
     @staticmethod
     def _select(choice, keys, value):
         choice.SetSelection(keys.index(value) if value in keys else 0)
@@ -1753,47 +1964,213 @@ class SpeechFileDialog(wx.Dialog):
     def _fill_voices(self):
         """The voices of the chosen synthesizer (OneCore voices are asked from Windows: a second)."""
         key = self._synth_key()
+        cfg = self.config["audio_export"]
         with wx.BusyCursor():
-            voices = self.ab.list_voices(key, self.config["audio_export"])
+            voices = self.ab.list_voices(key, cfg)
+            variants = []
+            if key == "espeak":
+                exe = self.ab.espeak_exe(cfg.get("espeak_path", ""))
+                variants = self.ab.espeak_variants(str(exe)) if exe else []
         self._voice_ids = [""] + [v.id for v in voices]
         self.voice.Set([tr("Automatic (a voice for the language of each paragraph)")] +
                        [v.name for v in voices])
         want = self.voices_of.get(key, "")
         self.voice.SetSelection(self._voice_ids.index(want) if want in self._voice_ids else 0)
+        self._variant_ids = [""] + [v.id for v in variants]
+        self.variant.Set([tr("None (the voice as it is)")] + [v.name for v in variants])
+        want = cfg.get("variant", "")
+        self.variant.SetSelection(self._variant_ids.index(want) if want in self._variant_ids else 0)
+        self.variant.Enable(len(self._variant_ids) > 1)
 
     def _keep_voice(self):
         i = self.voice.GetSelection()
         if 0 <= i < len(self._voice_ids):
             self.voices_of[self._synth_key()] = self._voice_ids[i]
 
-    def _enable_bitrate(self):
-        self.bitrate.Enable(self._formats[self.format.GetSelection()] == "mp3")
+    def _fmt(self) -> str:
+        return self._formats[max(0, self.format.GetSelection())]
+
+    def _split_key(self) -> str:
+        return self._splits[max(0, self.split.GetSelection())]
+
+    def _update(self):
+        """Turns on the fields the choices need; the preview of the file names."""
+        if not self._ready:
+            return
+        self.bitrate.Enable(self._fmt() == "mp3")
+        split = self._split_key()
+        if self.daisy:
+            self.level.Enable(split != "chapters")
+            return
+        scope = self.ab.AUDIO_SCOPES[max(0, self.scope.GetSelection())]
+        self.from_page.Enable(scope == "range")
+        self.to_page.Enable(scope == "range")
+        for ctrl, key in ((self.level, "headings"), (self.every_pages, "every_pages"),
+                          (self.every_paras, "paragraphs"), (self.minutes, "minutes"),
+                          (self.size_mb, "size"), (self.marker, "marker")):
+            ctrl.Enable(split == key)
+        self.tags.Enable(self._fmt() == "mp3")
+        self.author.Enable(self._fmt() == "mp3")
+        o: dict = {}
+        try:
+            o = self._collect()
+            pages, labels = self._chosen(o)
+            names, note = self.ab.preview_names(pages, labels, o, o["book"] or "Audio",
+                                                rate=self.rate.GetValue())
+        except Exception as exc:  # noqa: BLE001 - only a preview
+            log.debug("preview failed", exc_info=True)
+            names, note = [], str(exc)
+        where = self.folder.GetValue().strip()
+        if o.get("own_folder") and (len(names) > 1 or o["split"] in ("minutes", "size")) and where:
+            where = os.path.join(where, self.ab._clean_name(o["book"] or "Audio", 100))
+        text = tr(note) + "\n" + (tr("Folder:") + " " + where + "\n" if where else "") + "\n".join(names)
+        if self.preview.GetValue() != text:
+            self.preview.ChangeValue(text)
+
+    def _chosen(self, o: dict):
+        return self.ab.choose_pages(self.pages, self.labels, o["scope"], self.page_index, o["first"],
+                                    o["last"], self.selection)
+
+    def _speech(self) -> dict:
+        key = self._synth_key()
+        self._keep_voice()
+        vi = self.variant.GetSelection()
+        return {"synth": key, "voice": self.voices_of.get(key, ""), "rate": self.rate.GetValue(),
+                "volume": self.volume.GetValue(), "pitch": self.pitch.GetValue(),
+                "variant": self._variant_ids[vi] if key == "espeak" and 0 <= vi < len(self._variant_ids) else "",
+                "espeak_path": self.config["audio_export"].get("espeak_path", "")}
+
+    def _collect(self) -> dict:
+        """The options as the controls show them (nothing is stored)."""
+        o = {"speech": self._speech(), "format": self._fmt(),
+             "bitrate": self._bitrates[max(0, self.bitrate.GetSelection())],
+             "pause": round(self.pause.GetValue(), 2), "heading_pause": round(self.heading_pause.GetValue(), 2),
+             "split": self._split_key(), "level": self.level.GetValue(), "folder": self.folder.GetValue().strip()}
+        if self.daisy:
+            li = self.lang.GetSelection()
+            o.update({"title": self.title.GetValue().strip(), "author": self.author.GetValue().strip(),
+                      "publisher": self.publisher.GetValue().strip(),
+                      "lang": self._langs[li] if li > 0 else self._lang_auto,
+                      "identifier": self.identifier.GetValue().strip(),
+                      "page_numbers": self.page_numbers.GetValue(), "zip": self.zip.GetValue(),
+                      "book_folder": self.ab._clean_name(self.book_folder.GetValue().strip() or "DAISY book", 120)})
+            return o
+        o.update({"scope": self.ab.AUDIO_SCOPES[max(0, self.scope.GetSelection())],
+                  "first": self.from_page.GetValue(), "last": self.to_page.GetValue(),
+                  "every_pages": self.every_pages.GetValue(), "every_paragraphs": self.every_paras.GetValue(),
+                  "minutes": self.minutes.GetValue(), "size_mb": self.size_mb.GetValue(),
+                  "marker": self.marker.GetValue().strip(), "say_pages": self.say_pages.GetValue(),
+                  "book": self.book.GetValue().strip(), "own_folder": self.own_folder.GetValue(),
+                  "pattern": self.pattern.GetValue().strip() or self.ab.NAME_PATTERNS[0],
+                  "digits": self._digits[max(0, self.digits.GetSelection())], "start": self.start.GetValue(),
+                  "exists": self._exists[max(0, self.exists.GetSelection())],
+                  "playlist": self.playlist.GetValue(), "tags": self.tags.GetValue(),
+                  "author": self.author.GetValue().strip()})
+        return o
+
+    def _browse(self, evt):
+        with wx.DirDialog(self, tr("Save in this folder"), self.folder.GetValue()) as d:
+            if d.ShowModal() == wx.ID_OK:
+                self.folder.SetValue(d.GetPath())
+        self.folder.SetFocus()
+
+    def _listen(self, evt):
+        """A sentence of the text spoken with the chosen voice, played at once."""
+        try:
+            import winsound
+        except ImportError:
+            wx.MessageBox(tr("A sample can be played only on Windows."), APP_NAME, wx.ICON_INFORMATION, self)
+            return
+        import tempfile
+        speech = self._speech()
+        if self.daisy:
+            pages = self.pages
+        else:
+            pages = self._chosen(self._collect())[0]
+        text = self.ab.sample_text(pages)
+        path = Path(tempfile.gettempdir()) / "sharada_voice_sample.wav"
+        synth = None
+        try:
+            winsound.PlaySound(None, 0)
+            with wx.BusyCursor():
+                synth = self.ab.make_synth(speech)
+                synth.for_text(text)
+                synth.to_wav(text, path)
+            winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            log.warning("voice sample failed", exc_info=True)
+            wx.MessageBox(f"{tr('The voice could not be tried')}: {exc}", APP_NAME, wx.ICON_WARNING, self)
+        finally:
+            if synth is not None:
+                self.ab._close(synth)
+        self.sample.SetFocus()
+
+    def _refuse(self, message: str, ctrl) -> bool:
+        wx.MessageBox(tr(message), APP_NAME, wx.ICON_WARNING, self)
+        page = ctrl.GetParent()
+        for i in range(self.notebook.GetPageCount()):
+            if self.notebook.GetPage(i) is page:
+                self.notebook.SetSelection(i)
+        ctrl.SetFocus()
+        return False
+
+    def _valid(self, o: dict) -> bool:
+        if o["format"] == "mp3" and not self.ab.mp3_available():
+            return self._refuse("MP3 files cannot be made: the lameenc package is missing. Run build.cmd "
+                                "again, or choose WAV.", self.format)
+        if not o["folder"]:
+            return self._refuse("Choose the folder to save in.", self.folder)
+        if self.daisy:
+            if not o["title"]:
+                return self._refuse("Type the title of the book.", self.title)
+            target = Path(o["folder"]) / o["book_folder"]
+            if target.exists() and any(target.iterdir()):
+                return self._refuse(tr("The folder {name} is not empty. Type another name for the book's "
+                                       "folder.").format(name=target), self.book_folder)
+            return True
+        if not o["book"]:
+            return self._refuse("Type the book name.", self.book)
+        if o["split"] == "marker" and not o["marker"]:
+            return self._refuse("Type the text that starts a new file.", self.marker)
+        if o["scope"] == "range" and o["first"] > o["last"]:
+            return self._refuse("The first page comes after the last page.", self.from_page)
+        return True
 
     def on_ok(self, evt):
-        if self._formats[self.format.GetSelection()] == "mp3" and not self.ab.mp3_available():
-            wx.MessageBox("MP3 files cannot be made: the lameenc package is missing. Run build.cmd "
-                          "again, or choose WAV.", APP_NAME, wx.ICON_WARNING, self)
-            self.format.SetFocus()
+        o = self._collect()
+        if not self._valid(o):
             return
-        self._keep_voice()
         a = self.config["audio_export"]
-        a["synth"] = self._synth_key()
-        a["voices"] = self.voices_of
-        a["rate"], a["volume"] = self.rate.GetValue(), self.volume.GetValue()
-        a["format"] = self._formats[self.format.GetSelection()]
-        a["bitrate"] = self._bitrates[max(0, self.bitrate.GetSelection())]
-        a["daisy_split" if self.daisy else "audio_split"] = self._splits[self.split.GetSelection()]
+        sp = o["speech"]
+        a["synth"], a["voices"] = sp["synth"], self.voices_of
+        a["rate"], a["volume"], a["pitch"] = sp["rate"], sp["volume"], sp["pitch"]
+        if sp["synth"] == "espeak":
+            a["variant"] = sp["variant"]
+        a["format"], a["bitrate"] = o["format"], o["bitrate"]
+        a["pause"], a["heading_pause"] = o["pause"], o["heading_pause"]
+        if self.daisy:
+            a["daisy_split"], a["daisy_level"] = o["split"], o["level"]
+            a["daisy_pages"], a["daisy_zip"] = o["page_numbers"], o["zip"]
+            a["author"], a["daisy_publisher"] = o["author"], o["publisher"]
+        else:
+            a["scope"] = o["scope"] if o["scope"] != "selection" else a.get("scope", "all")
+            a["audio_split"], a["split_level"] = o["split"], o["level"]
+            for k in ("every_pages", "every_paragraphs", "minutes", "size_mb", "marker", "say_pages",
+                      "own_folder", "pattern", "digits", "start", "exists", "playlist", "tags", "author"):
+                a[k] = o[k]
+            a["folder"] = o["folder"]
         self.config.save()
+        self._options = o
         self.EndModal(wx.ID_OK)
 
     def options(self) -> dict:
-        """speech: what the synthesizer is made from; split, format, bitrate: the file options."""
-        a = self.config["audio_export"]
-        return {"speech": {"synth": a["synth"], "voice": self.voices_of.get(a["synth"], ""),
-                           "rate": a["rate"], "volume": a["volume"],
-                           "espeak_path": a.get("espeak_path", "")},
-                "split": a["daisy_split" if self.daisy else "audio_split"],
-                "format": a["format"], "bitrate": a["bitrate"]}
+        """speech: what the synthesizer is made from; the rest: what is read, the splitting, the
+        file options (save_text_audio's opts), or the DAISY book's details."""
+        return getattr(self, "_options", None) or self._collect()
+
+    def chosen_pages(self):
+        """(pages, labels) that are read (Save text to audio)."""
+        return self._chosen(self.options())
 
 
 # ----------------------------------------------------------------------

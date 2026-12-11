@@ -269,9 +269,36 @@ DEFAULTS: dict = {
         "volume": None,             # 0..100; None = the volume of Preferences, Speech
         "format": "mp3",            # mp3 | wav
         "bitrate": 64,              # MP3 kbit/s: 32 48 64 96 128
-        "daisy_split": "headings",  # chapters | headings | all_headings | pages
-        "audio_split": "whole",     # whole | pages | headings | page (only the current page)
+        "pitch": 0,                 # -10..10 (0 = the voice's own pitch)
+        "variant": "",              # eSpeak NG voice variant ("" = none)
+        "pause": 0.35,              # seconds of silence after a paragraph
+        "heading_pause": 0.8,       # seconds of silence after a heading
         "espeak_path": "",          # espeak-ng.exe when it is not in the usual folder
+        # Save text to audio
+        "scope": "all",             # all | page | range | selection
+        "audio_split": "whole",     # a key of audiobook.AUDIO_SPLITS
+        "split_level": 3,           # headings up to this level start a file
+        "every_pages": 10,          # pages in a file
+        "every_paragraphs": 50,     # paragraphs in a file
+        "minutes": 30,              # minutes of speech in a file
+        "size_mb": 50,              # megabytes in a file
+        "marker": "",               # a file starts at a paragraph that starts with this text
+        "say_pages": False,         # say "Page 5" where a page starts
+        "folder": "",               # where the files go; "" = the document's folder
+        "own_folder": True,         # a new folder named after the book (when there are many files)
+        "pattern": "{book} - {n} - {title}",
+        "digits": 0,                # 0 = automatic (at least 2, enough for the last number)
+        "start": 1,                 # the first file's number
+        "exists": "number",         # number (keep the old file) | replace
+        "playlist": True,           # an M3U8 playlist of the files
+        "tags": True,               # MP3 tags: title, book, author, track number
+        "author": "",
+        # DAISY book
+        "daisy_split": "headings",  # chapters | headings | pages
+        "daisy_level": 3,           # headings up to this level are sections
+        "daisy_pages": True,        # the print page numbers in the navigation
+        "daisy_zip": False,         # also a ZIP file of the book
+        "daisy_publisher": "",
     },
     "braille": {
         "output": "brf",            # brf (Braille ASCII) | unicode (Unicode braille text)

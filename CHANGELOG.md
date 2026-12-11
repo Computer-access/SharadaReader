@@ -6,6 +6,17 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
 ## 4.1.0 - unreleased
 
 ### Added
+- **Save text to audio** (File menu, in place of Save as audio): a dialog with three tabs. Read the
+  whole document, this page, pages from and to, or the selected text. Split into files at chapters, at
+  headings up to a level, at every page, every few pages or paragraphs, every few minutes, by file size
+  in megabytes, or where a paragraph starts with a text you type; pauses after paragraphs and headings;
+  "Page 12" said where a page starts if you like. File names from a pattern (`{book} {n} {total}
+  {title} {page} {date}`) with a live preview, digits and first number, a folder of their own, keep or
+  replace files that exist, an M3U8 playlist and MP3 tags (title, book, author, track). When stopped,
+  the finished files are kept.
+- **Voice pitch, eSpeak NG voice variants and Listen to a sample** in the audio and DAISY dialogs.
+- **DAISY book details**: title, author, publisher, language, ISBN; the heading level of the
+  sections; print page numbers on or off; the folder chosen in the dialog; also a ZIP file.
 - **MP3 audio** for Save as audio and Save as DAISY book, with a choice of bit rate (32 to 128 kbit/s;
   64 kbit/s is clear speech at about half a megabyte a minute). WAV is still there.
 - **How a DAISY book is split**: by chapters, by headings (as before), by headings of every level, or
