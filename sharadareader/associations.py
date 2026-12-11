@@ -90,6 +90,7 @@ def _notify():
 def open_default_apps():
     """Windows Settings, Default apps (where the user picks the default program)."""
     try:
-        os.startfile("ms-settings:defaultapps")
+        from .config import open_file
+        open_file("ms-settings:defaultapps")
     except OSError:
         pass

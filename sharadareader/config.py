@@ -91,6 +91,31 @@ def explorer_path(p: Path) -> Path:
     return p
 
 
+def allow_foreground():
+    """Let the program Sharada Reader is about to open (a browser, Explorer, the manual, a saved
+    file) come to the front. Windows otherwise may open it behind Sharada Reader's window, where
+    a keyboard user does not find it."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)      # ASFW_ANY
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def open_file(target) -> None:
+    """Open a file or folder with its program (os.startfile), in front."""
+    allow_foreground()
+    os.startfile(str(target))
+
+
+def open_url(url: str) -> bool:
+    """Open a web page in the browser, in front."""
+    import webbrowser
+    allow_foreground()
+    return webbrowser.open(url)
+
+
 FROZEN = bool(getattr(sys, "frozen", False))      # installed build (PyInstaller)
 # folder that holds docs\, data\ and lib\: the project folder, or the folder of SharadaReader.exe
 PROGRAM_DIR = Path(sys.executable).resolve().parent if FROZEN \
@@ -325,6 +350,19 @@ DEFAULTS: dict = {
     },
     "feedback": {
         "email": "",
+    },
+    "convert": {                    # File, Convert file (pandoc)
+        "format": "docx",           # a key of convert.OUTPUTS
+        "folder": "",               # where converted files go; "" = next to the file
+        "pandoc": "",               # pandoc.exe chosen by the user; "" = found by itself
+        "translit": "",             # transliterate into this script on the way; "" = no
+        "open_after": False,        # open the converted file with its program
+    },
+    "translit": {                   # Tools, Transliterate
+        "scope": "selection",       # selection | page | document | typed
+        "source": "auto",           # auto or a key of translit.SCRIPTS / translit.ROMAN
+        "target": "devanagari",
+        "digits": False,            # also 0-9 as the script's own digits
     },
 }
 

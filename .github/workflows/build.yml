@@ -64,6 +64,26 @@ jobs:
           Copy-Item $tables.FullName data\liblouis\tables -Recurse
           "liblouis ${env:LIBLOUIS_VERSION}: $($dll.FullName), $((Get-ChildItem data\liblouis\tables).Count) tables"
 
+      # pandoc for the conversion tests only (SHARADA_PANDOC; not put into the installer),
+      # checked against the SHA-256 GitHub publishes for the release file
+      - name: pandoc (conversion tests)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $rel = Invoke-RestMethod "https://api.github.com/repos/jgm/pandoc/releases/latest" -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+          $asset = $rel.assets | Where-Object { $_.name -match '^pandoc-[\d.]+-windows-x86_64\.zip$' } | Select-Object -First 1
+          if (-not $asset) { throw "no Windows pandoc in $($rel.tag_name)" }
+          $zip = "$env:RUNNER_TEMP\pandoc.zip"
+          Invoke-WebRequest $asset.browser_download_url -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($asset.digest -ne "sha256:$hash") { throw "pandoc zip: SHA-256 $hash, GitHub says $($asset.digest)" }
+          Expand-Archive $zip "$env:RUNNER_TEMP\pandoc" -Force
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\pandoc" -Recurse -Filter pandoc.exe | Select-Object -First 1
+          if (-not $exe) { throw "pandoc.exe not found in the zip" }
+          "SHARADA_PANDOC=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $exe.FullName --version | Select-Object -First 1
+
       - name: Build the C core and the Python environment
         shell: cmd
         env:

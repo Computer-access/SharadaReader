@@ -3,6 +3,33 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
+## Unreleased
+
+### Added
+- **Convert files with pandoc** (File, Convert files, Ctrl+Shift+M): Word, OpenDocument, RTF, plain
+  text, Markdown, HTML, LaTeX, EPUB, reStructuredText, Org, Typst, CSV and more into Word, plain text,
+  RTF, OpenDocument, HTML, Markdown, LaTeX, EPUB, reStructuredText, Org, AsciiDoc, Typst, DocBook or
+  MediaWiki, one file or many at once, next to the originals or into a folder. PDF files are read by
+  Sharada Reader itself. The text can be transliterated into another script on the way. When pandoc
+  is not on the computer, Sharada Reader offers to download the official build from GitHub (checked
+  with its SHA-256); a pandoc.exe of your own can be chosen too. The setup can bundle pandoc when
+  `build.cmd` finds it.
+- **Convert with Sharada Reader in the File Explorer right-click menu** (a setup option): convert a
+  file straight into Word, plain text, RTF, HTML, Markdown, OpenDocument, LaTeX or EPUB, or choose
+  the format and options. From the command line: `SharadaReader.exe --convert-to docx FILE` and
+  `SharadaReader.exe --convert FILE`.
+- **Transliterate** (Tools, Ctrl+Shift+Y): the selected text, the page, the whole document or typed
+  text in Devanagari, Kannada, Telugu, Tamil, Malayalam, Bengali, Gujarati, Gurmukhi, Odia, IAST, ISO
+  15919, Harvard-Kyoto, ITRANS or SLP1, with a live preview; copy it, replace the text in the document
+  (bold, italic, headings, lists and tables kept) or save it as a new file.
+
+### Fixed
+- **Windows of Sharada Reader and of the programs it opens stay usable** when another program is
+  opened: the document view no longer stops drawing itself while another window covers it, the window
+  is laid out again and gets the focus back after being minimised and restored, and a program Sharada
+  Reader opens (a browser, Word, File Explorer, the e-mail program) comes to the front instead of
+  opening behind it.
+
 ## 4.5.0 - 2026-12-11
 
 ### Added

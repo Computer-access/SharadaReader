@@ -72,6 +72,29 @@ if exist "data\liblouis\liblouis.dll" (
     echo           in data\liblouis\ ^(installing NVDA and building again copies them^).
 )
 
+rem ---------- pandoc (File, Convert files; GPL) ----------
+rem A pandoc installed on this computer is copied into data\pandoc, which goes into the
+rem installer. Without it Sharada Reader offers to download pandoc when a file is converted.
+if not exist "data\pandoc\pandoc.exe" (
+    set "PANDOC_DIR="
+    for /f "delims=" %%P in ('where pandoc 2^>nul') do if not defined PANDOC_DIR set "PANDOC_DIR=%%~dpP"
+    for %%D in ("%LOCALAPPDATA%\Pandoc" "%ProgramFiles%\Pandoc") do (
+        if not defined PANDOC_DIR if exist "%%~D\pandoc.exe" set "PANDOC_DIR=%%~D\"
+    )
+    if defined PANDOC_DIR if exist "!PANDOC_DIR!pandoc.exe" (
+        echo [..] copying pandoc from !PANDOC_DIR!
+        if not exist "data\pandoc" mkdir "data\pandoc"
+        copy /y "!PANDOC_DIR!pandoc.exe" "data\pandoc\" >nul
+        if exist "!PANDOC_DIR!COPYRIGHT.txt" copy /y "!PANDOC_DIR!COPYRIGHT.txt" "data\pandoc\" >nul
+        if exist "!PANDOC_DIR!COPYING.rtf" copy /y "!PANDOC_DIR!COPYING.rtf" "data\pandoc\" >nul
+    )
+)
+if exist "data\pandoc\pandoc.exe" (
+    echo [ok] pandoc in data\pandoc
+) else (
+    echo [note] pandoc not found: Sharada Reader offers to download it when a file is converted.
+)
+
 if /i "%~1"=="native" goto :done
 
 rem ---------- Python ----------

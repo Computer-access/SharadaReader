@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import time
 from pathlib import Path
@@ -614,6 +615,42 @@ sup.fn { font-size: 75%; }
 """
 
 
+BROWSER_ARGS = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
+_outer_args: str | None | bool = False      # the value before ours (False: not changed)
+
+
+def _browser_arguments():
+    """Edge stops drawing a page whose window it thinks is covered by another window
+    ("native window occlusion"). Coming back from another program the document view then
+    could stay blank and take no keys, as if Sharada Reader's window were disabled. Turned off
+    for Sharada Reader's own Edge control (the variable is read when the first one is made)."""
+    global _outer_args
+    feature = "CalculateNativeWinOcclusion"
+    args = os.environ.get(BROWSER_ARGS, "")
+    if feature in args:
+        return
+    _outer_args = os.environ.get(BROWSER_ARGS)
+    m = re.search(r"--disable-features=(\S*)", args)
+    if m:
+        args = args[:m.end(1)] + ("," if m.group(1) else "") + feature + args[m.end(1):]
+    else:
+        args = (args + " --disable-features=" + feature).strip()
+    os.environ[BROWSER_ARGS] = args
+
+
+def _restore_browser_arguments():
+    """Once Edge has started, programs Sharada Reader opens (other WebView2 programs among
+    them) get the variable as it was."""
+    global _outer_args
+    if _outer_args is False:
+        return
+    if _outer_args is None:
+        os.environ.pop(BROWSER_ARGS, None)
+    else:
+        os.environ[BROWSER_ARGS] = _outer_args
+    _outer_args = False
+
+
 class DocView:
     """The Edge document control and its page. Created on first use; one per main window."""
 
@@ -642,6 +679,7 @@ class DocView:
     # ------------------------------------------------------------------
     def _create(self):
         import wx.html2 as h
+        _browser_arguments()
         self.wv = h.WebView.New(self.parent, backend=h.WebViewBackendEdge, name="Document")
         self.wv.Hide()
         for name, arg in (("EnableContextMenu", False), ("EnableAccessToDevTools", False),
@@ -772,6 +810,7 @@ class DocView:
         t = msg.get("t")
         if t == "ready":
             self.ready = True                    # never call the page from here (deadlock)
+            _restore_browser_arguments()
         elif t == "dirty":
             self.dirty = True
         elif t == "caret":
