@@ -232,30 +232,66 @@ tables with a repeating header row, alignment, page breaks and a font for Indian
 </ul>
 <p>Fonts, page breaks, language and text options are under <em>Tools, Preferences, Saving</em>.</p>
 <h3>Audio and DAISY talking books</h3>
-<p><em>File, Save as audio (MP3, WAV)</em> reads the document aloud into audio files: the whole
-document in one file, one file per page, one file per chapter or section (by headings), or only this
-page. <em>File, Save as DAISY book</em> makes a DAISY 2.02 talking book in a new folder: the text and
-its audio together, with navigation by headings and by the print pages. Open its
-<code>ncc.html</code> in a DAISY player (for example AMIS, Victor Reader or Dolphin EasyReader): the
-player shows the text that is being read.</p>
-<p>Both first show their options (the choices are remembered):</p>
+<p><em>File, Save text to audio (MP3, WAV)</em> reads text aloud into audio files.
+<em>File, Save as DAISY book</em> makes a DAISY 2.02 talking book in a new folder: the text and its
+audio together, with navigation by headings and by the print pages. Open its <code>ncc.html</code> in
+a DAISY player (for example AMIS, Victor Reader or Dolphin EasyReader): the player shows the text that
+is being read. Both open a dialog with three tabs (Ctrl+Tab goes to the next tab); the choices are
+remembered.</p>
+<p><strong>Save text to audio, tab Text and splitting</strong></p>
 <ul>
-<li><em>Split the book into sections</em> (DAISY book): by chapters (main headings only), by headings
-(chapters, sections and subsections), by headings of every level, or page by page. Every section is
-an entry in the player's navigation and its own audio file. Page by page makes every print page its
-own section and audio file; the headings stay in the navigation. A book without headings is always
-split page by page.</li>
+<li><em>Read into audio</em>: the whole document, only this page, pages from and to, or the selected
+text (select text before you open the dialog).</li>
+<li><em>Split into files</em>: not at all (one file); at every chapter (the main headings); at headings
+up to a level you choose (1 = chapters only, 3 = chapters, sections and subsections); at every page;
+every few pages; every few paragraphs; every few minutes of speech; by file size (megabytes); or where
+a paragraph starts with a text you type (for example "Chapter" or "ಅಧ್ಯಾಯ"). A split by minutes or size
+cuts between sentences, never in the middle of a word. A document without headings is split page by
+page when you choose chapters or headings.</li>
+<li><em>Pause after a paragraph</em> and <em>after a heading</em>, in seconds.</li>
+<li><em>Say the page number where every page starts</em>: "Page 12" is read before the page.</li>
+</ul>
+<p><strong>Tab Voice</strong> (also in the DAISY book dialog)</p>
+<ul>
 <li><em>Synthesizer</em>: Windows voices (SAPI 5), Windows OneCore voices (the voices of Narrator,
 Windows 10 and later; add them in Windows Settings, Time and language, Speech), or eSpeak NG when it
 is installed (it has Kannada, Hindi, Tamil, Telugu and many more languages; install it from
 github.com/espeak-ng/espeak-ng).</li>
 <li><em>Voice</em>: one voice for the whole book, or Automatic: a voice of each paragraph's language
 when the synthesizer has one. If a language has no voice, Sharada Reader says so at the end.</li>
-<li><em>Speech rate</em> and <em>Volume</em> (at first those of <em>Tools, Preferences, Speech</em>).</li>
+<li><em>Voice variant</em> (eSpeak NG only): another speaker for the same language, for example a
+female voice.</li>
+<li><em>Speech rate</em>, <em>Pitch</em> and <em>Volume</em> (rate and volume at first those of
+<em>Tools, Preferences, Speech</em>).</li>
+<li><em>Listen to a sample</em> reads the first sentence of the text with these settings.</li>
+</ul>
+<p><strong>Tab Files</strong></p>
+<ul>
 <li><em>Audio format</em>: MP3 (small files; choose the bit rate, 64 kbit/s is clear speech at about
 half a megabyte a minute) or WAV (best quality, about 2.6 MB a minute).</li>
+<li><em>Save in folder</em> (Browse chooses one), the <em>Book name</em>, and whether the files go
+into a new folder named after the book.</li>
+<li><em>File names</em>: choose a pattern or type your own. <code>{book}</code> is the book name,
+<code>{n}</code> the number of the file, <code>{total}</code> how many files there are,
+<code>{title}</code> the heading (or the first words) of the file, <code>{page}</code> the page it
+starts on and <code>{date}</code> today's date. For example <code>{book} - {n} - {title}</code> gives
+"Gita - 01 - Chapter One.mp3". <em>Digits of the number</em> (automatic: 01, or 001 when there are
+more than 99 files) and the <em>First number</em>.</li>
+<li><em>When a file of that name already exists</em>: keep it and give the new file a number, or
+replace it.</li>
+<li><em>Make a playlist</em> (an M3U8 file that plays the files in order) and <em>Write MP3 tags</em>
+(title, book, author and track number, which phones and MP3 players show).</li>
+<li><em>The files that will be made</em>: the names, as you change the choices. With a split by
+minutes or size, the number of files is a guess until the text has been read.</li>
 </ul>
-<p><em>Stop</em> cancels; an unfinished DAISY book is removed.</p>
+<p><strong>DAISY book, tab Book</strong>: the title, author, publisher, language (found from the text,
+or chosen), ISBN or other identifier; how the book is split into sections (by chapters, by headings up
+to a level you choose, or page by page: every print page its own section and audio file, the
+headings kept in the navigation); whether the print page numbers are in the navigation; the folder
+and the name of the book's folder; and <em>Also make a ZIP file</em>, which is easy to copy or send.
+Tab <em>Audio</em> has the format and the pauses.</p>
+<p><em>Stop</em> cancels. Audio files that were finished are kept; the file being read is not. An
+unfinished DAISY book is removed.</p>
 </section>
 
 <section id="braille">

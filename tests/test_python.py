@@ -1873,6 +1873,26 @@ class GuiSmokeTest(unittest.TestCase):
                         dialogs.ElementsDialog(frame, lambda k, w: [("x", (0, 0))]),
                         dialogs.TextInfoDialog(frame, "Info", "text")):
                 dlg.Destroy()
+            # Save text to audio: the preview follows the choices; the DAISY book dialog
+            book = [[Block(HEADING, "One", 1), Block(PARAGRAPH, "Text.")],
+                    [Block(HEADING, "Two", 1), Block(PARAGRAPH, "More.")]]
+            audio = dialogs.SpeechFileDialog(frame, cfg, False, 1, book, ["1", "2"], "Some words", "Book",
+                                             str(TMP))
+            self.assertTrue(audio.scope.IsItemEnabled(3), "the selected text can be read")
+            audio.split.SetSelection(audio._splits.index("chapters"))
+            audio.format.SetSelection(audio._formats.index("wav"))
+            audio.pattern.SetValue("{n} - {title}")
+            audio._update()
+            self.assertIn("01 - One.wav", audio.preview.GetValue())
+            self.assertIn("02 - Two.wav", audio.preview.GetValue())
+            self.assertFalse(audio.every_pages.IsEnabled(), "only the fields of the split are on")
+            self.assertTrue(audio._valid(audio._collect()))
+            audio.Destroy()
+            daisy = dialogs.SpeechFileDialog(frame, cfg, True, pages=book, labels=["1", "2"],
+                                             book="Book - DAISY", folder=str(TMP), title="Book", lang="kn")
+            o = daisy._collect()
+            self.assertEqual((o["title"], o["lang"], o["book_folder"]), ("Book", "kn", "Book - DAISY"))
+            daisy.Destroy()
             self.assertIn("{query}", dialogs.SEARCH_ENGINES["Google"])
             self.assertIn("q=odu+reader", dialogs.search_url(cfg, "odu reader"))
         finally:
@@ -2018,6 +2038,147 @@ class AudioBookTests(unittest.TestCase):
         self.assertEqual([f.name for f in files], ["book - 001 Chapter One.mp3", "book - 002 A part.mp3",
                                                    "book - 003 Chapter Two.mp3"])
         self.assertTrue(all(f.stat().st_size > 100 for f in files))
+
+    def test_text_audio_splits(self):
+        """Save text to audio: every way of splitting, the names, and what is read."""
+        from sharadareader import audiobook as ab
+        labels = ["i", "ii", "iii"]
+
+        def titles(**o):
+            return [p.title for p in ab.plan_parts(self.PAGES, labels, o, "Book")]
+
+        self.assertEqual(titles(split="whole"), ["Book"])
+        self.assertEqual(titles(split="chapters"), ["Chapter One", "Chapter Two"])
+        self.assertEqual(titles(split="headings", level=3), ["Chapter One", "A part", "Chapter Two"])
+        self.assertEqual(titles(split="headings", level=2), ["Chapter One", "Chapter Two"])
+        self.assertEqual(titles(split="pages"), ["Page i", "Page ii", "Page iii"])
+        self.assertEqual(titles(split="every_pages", every_pages=2), ["Pages i to ii", "Page iii"])
+        self.assertEqual(len(titles(split="paragraphs", every_paragraphs=3)), 3, "8 pieces, 3 a file")
+        self.assertEqual(titles(split="marker", marker="still"), ["Chapter One", "Still chapter one, page two."])
+        plain = [[Block(PARAGRAPH, "x")], [Block(PARAGRAPH, "y")]]
+        self.assertEqual([p.title for p in ab.plan_parts(plain, ["1", "2"], {"split": "chapters"})],
+                         ["Page 1", "Page 2"], "no headings: a file per page")
+        said = ab.audio_units(self.PAGES, labels, {"say_pages": True})
+        self.assertEqual([u.text for u in said if u.say_page], ["Page i.", "Page ii.", "Page iii."])
+        pages = ab.plan_parts(self.PAGES, labels, {"split": "pages", "say_pages": True})
+        self.assertEqual(pages[1].units[0].text, "Page ii.", "the page is said at the start of its own file")
+        # names
+        self.assertEqual(ab.file_stems(["A", "B"], "Gita"), ["Gita - 01 - A", "Gita - 02 - B"])
+        self.assertEqual(ab.file_stems(["A"], "Gita"), ["Gita"], "one file: the book name")
+        self.assertEqual(ab.file_stems(["A", "B"], "G", "{n} of {total} {title} p{page} {x}", 3, 0, ["5", "9"]),
+                         ["000 of 2 A p5 {x}", "001 of 2 B p9 {x}"])
+        self.assertEqual(ab.file_stems(["A/B?", "A/B?"], "G", "{title}"), ["A_B_", "A_B_ (2)"])
+        self.assertEqual(len(ab.file_stems(["t"] * 120, "G")[0].split(" - ")[1]), 3, "001 for 120 files")
+        # what is read
+        sel, labs = ab.choose_pages(self.PAGES, labels, "selection", 1, selection="one\n\ntwo")
+        self.assertEqual(([b.text for b in sel[0]], labs), (["one", "two"], ["ii"]))
+        self.assertEqual(ab.choose_pages(self.PAGES, labels, "range", 0, 2, 3)[1], ["ii", "iii"])
+        self.assertEqual(ab.choose_pages(self.PAGES, labels, "page", 2)[1], ["iii"])
+        names, note = ab.preview_names(self.PAGES, labels, {"split": "chapters", "format": "wav"}, "Book")
+        self.assertEqual(names, ["Book - 01 - Chapter One.wav", "Book - 02 - Chapter Two.wav"])
+        long = ab._sentences("Word. " * 300)
+        self.assertTrue(all(len(t) <= ab.CHUNK for t in long) and "".join(long).count("Word.") == 300)
+
+    def test_text_audio_files(self):
+        """Files by minutes and by size, the folder, the playlist, keeping old files, and stopping."""
+        import threading
+        import wave
+        from sharadareader import audiobook as ab
+        base = TMP / "text_audio"
+        shutil.rmtree(base, ignore_errors=True)
+        long = [[Block(HEADING, "Start", 1)] + [Block(PARAGRAPH, f"Sentence number {i}. " * 20)
+                                                  for i in range(40)]]
+        report: dict = {}
+        files = ab.save_text_audio(long, None, str(base), "Long: book", {}, {
+            "split": "minutes", "minutes": 1, "format": "wav", "pause": 0.1}, synth_factory=_FakeSynth,
+            report=report)
+        self.assertEqual(report["folder"], base / "Long_ book", "a folder named after the book")
+        self.assertGreater(len(files), 2)
+        for f in files:
+            with wave.open(str(f)) as w:
+                self.assertLessEqual(w.getnframes() / w.getframerate(), 60.5, f.name)
+        self.assertEqual(files[0].name, "Long_ book - 01 - Start.wav")
+        playlist = report["playlist"].read_text("utf-8").splitlines()
+        self.assertEqual(playlist[0], "#EXTM3U")
+        self.assertEqual([ln for ln in playlist if ln.endswith(".wav")], [f.name for f in files])
+        self.assertFalse([p for p in report["folder"].iterdir() if p.name.startswith(".sharada")],
+                         "no work folder is left")
+        # by size: 0.98 of a megabyte of 16-bit 22 kHz audio is about 23 seconds
+        size = ab.save_text_audio(long, None, str(base / "size"), "B", {}, {
+            "split": "size", "size_mb": 1, "format": "wav", "own_folder": False}, synth_factory=_FakeSynth)
+        self.assertTrue(all(f.stat().st_size <= ab.MB for f in size), [f.stat().st_size for f in size])
+        self.assertGreater(len(size), 4)
+        # a file that is there is kept: the new one gets a number
+        again = ab.save_text_audio(self.PAGES, None, str(base / "size"), "B", {}, {
+            "split": "whole", "format": "wav", "exists": "number"}, synth_factory=_FakeSynth)
+        self.assertEqual(again[0].name, "B.wav")
+        again = ab.save_text_audio(self.PAGES, None, str(base / "size"), "B", {}, {
+            "split": "whole", "format": "wav", "exists": "number"}, synth_factory=_FakeSynth)
+        self.assertEqual(again[0].name, "B (2).wav")
+        # stopped at the start of the third file: the two finished files are kept
+        stop = threading.Event()
+
+        def progress(done, total):
+            if done == 6:                                 # the end of page 2
+                stop.set()
+
+        with self.assertRaises(ab.Cancelled) as cm:
+            ab.save_text_audio(self.PAGES, None, str(base / "stop"), "S", {}, {
+                "split": "pages", "format": "wav", "playlist": False}, progress=progress, cancel=stop,
+                synth_factory=_FakeSynth)
+        self.assertEqual([f.name for f in cm.exception.files], ["S - 01 - Page 1.wav", "S - 02 - Page 2.wav"])
+        self.assertEqual(sorted(p.name for p in (base / "stop" / "S").iterdir()),
+                         ["S - 01 - Page 1.wav", "S - 02 - Page 2.wav"])
+
+    def test_mp3_tags(self):
+        from sharadareader import audiobook as ab
+        tag = ab.id3_tag({"TIT2": "ಅಧ್ಯಾಯ 1", "TRCK": "1/3", "TPE1": ""})
+        self.assertEqual(tag[:5], b"ID3\x03\x00")
+        size = (tag[6] << 21) | (tag[7] << 14) | (tag[8] << 7) | tag[9]
+        self.assertEqual(size, len(tag) - 10)
+        self.assertIn("ಅಧ್ಯಾಯ 1".encode("utf-16-le"), tag)
+        self.assertNotIn(b"TPE1", tag, "empty frames are left out")
+        if not ab.mp3_available():
+            self.skipTest("lameenc is not installed")
+        base = TMP / "mp3_tags"
+        shutil.rmtree(base, ignore_errors=True)
+        files = ab.save_text_audio(self.PAGES, None, str(base), "Book", {}, {
+            "split": "chapters", "format": "mp3", "bitrate": 32, "author": "Me"}, synth_factory=_FakeSynth)
+        data = files[1].read_bytes()
+        self.assertEqual(data[:3], b"ID3")
+        for text in ("Chapter Two", "Book", "Me", "2/2", "Speech"):
+            self.assertIn(text.encode("utf-16-le"), data[:400], text)
+
+    def test_daisy_details(self):
+        """Author, publisher, ISBN, no page numbers, the heading level and a ZIP file."""
+        import zipfile
+        from sharadareader import audiobook as ab
+        folder = TMP / "daisy_details" / "My book"
+        shutil.rmtree(folder.parent, ignore_errors=True)
+        report: dict = {}
+        ab.export_daisy(self.PAGES, str(folder), "My book", {}, "kn", ["i", "ii", "iii"], synth_factory=_FakeSynth,
+                        report=report, split="headings", level=1, author="A. Writer", publisher="Press",
+                        identifier="978-81-0000-000-0", page_numbers=False, make_zip=True)
+        ncc = (folder / "ncc.html").read_text("utf-8")
+        for meta in ('name="dc:creator" content="A. Writer"', 'name="dc:publisher" content="Press"',
+                     'name="dc:identifier" content="978-81-0000-000-0"', 'name="dc:language" content="kn"',
+                     'name="ncc:pageNormal" content="0"'):
+            self.assertIn(meta, ncc)
+        self.assertNotIn("page-normal", ncc)
+        self.assertEqual(len([p for p in folder.iterdir() if p.suffix == ".smil"]), 2, "level 1: two chapters")
+        self.assertEqual(report["zip"], folder.parent / "My book.zip")
+        with zipfile.ZipFile(report["zip"]) as z:
+            self.assertIn("My book/ncc.html", z.namelist())
+            self.assertEqual(len(z.namelist()), len(list(folder.iterdir())))
+
+    def test_espeak_variants(self):
+        from sharadareader import audiobook as ab
+        listing = ("Pty Language       Age/Gender VoiceName          File                 Other Languages\n"
+                   " 5  variant          M  Alex                 !v/Alex\n"
+                   " 5  variant          F  Andrea               !v\\Andrea\n"
+                   " 5  variant         -/M  max                 !v/max\n")
+        self.assertEqual([(v.id, v.name) for v in ab.parse_variants(listing)],
+                         [("Alex", "Alex (male)"), ("Andrea", "Andrea (female)"), ("max", "max (male)")])
 
     def test_join_other_formats(self):
         """Pieces in another format (a voice that speaks at 16 kHz, in stereo, or writes the
