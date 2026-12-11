@@ -581,6 +581,99 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(i18n.tr("&File"), "&File")
 
 
+class UpdateTests(unittest.TestCase):
+    """sharadareader.updates: the latest GitHub release, compared with APP_VERSION."""
+
+    RELEASE = {"tag_name": "v9.10.0", "name": "Sharada Reader 9.10.0", "body": "## What's new\r\n- More.",
+               "html_url": "https://github.com/Computer-access/SharadaReader/releases/tag/v9.10.0",
+               "assets": [{"name": "notes.txt", "browser_download_url": "https://example.org/n.txt"},
+                          {"name": "SharadaReader-9.10.0-setup.exe", "size": 3,
+                           "browser_download_url": "https://example.org/SharadaReader-9.10.0-setup.exe",
+                           "digest": "sha256:" + __import__("hashlib").sha256(b"abc").hexdigest()}]}
+
+    def test_versions(self):
+        from sharadareader import updates
+        self.assertEqual(updates.parse_version("v4.6.0"), (4, 6, 0))
+        self.assertEqual(updates.parse_version("4.6"), (4, 6, 0))
+        self.assertEqual(updates.parse_version("V4.10.1-beta"), (4, 10, 1))
+        self.assertEqual(updates.parse_version("latest"), ())
+        self.assertGreater(updates.parse_version("4.10.0"), updates.parse_version("4.9.9"))
+
+    def test_release(self):
+        from sharadareader import updates
+        rel = updates.parse_release(self.RELEASE)
+        self.assertEqual((rel.version, rel.setup_name, rel.setup_size),
+                         ("9.10.0", "SharadaReader-9.10.0-setup.exe", 3))
+        self.assertEqual(rel.notes, "## What's new\n- More.")
+        self.assertTrue(rel.newer_than("4.5.0"))
+        self.assertFalse(rel.newer_than("9.10.0"))
+        bare = updates.parse_release({"tag_name": "v1.0.0"})
+        self.assertEqual((bare.setup_url, bare.page), ("", updates.RELEASES_PAGE))
+        with self.assertRaises(updates.UpdateError):
+            updates.parse_release({"tag_name": "nightly"})
+
+    def test_when_to_tell(self):
+        from sharadareader import updates
+        g = {"check_updates": False, "last_update_check": 0, "skip_update_version": ""}
+        self.assertFalse(updates.is_due(g, now=10 ** 9))
+        g["check_updates"] = True
+        self.assertTrue(updates.is_due(g, now=10 ** 9))
+        g["last_update_check"] = 10 ** 9 - 3600
+        self.assertFalse(updates.is_due(g, now=10 ** 9), "at most once a day")
+        g["last_update_check"] = 10 ** 9 + 3600
+        self.assertTrue(updates.is_due(g, now=10 ** 9), "a clock set back does not stop it for good")
+        rel = updates.parse_release(self.RELEASE)
+        self.assertTrue(updates.worth_telling(rel, g, automatic=True))
+        g["skip_update_version"] = "9.10.0"
+        self.assertFalse(updates.worth_telling(rel, g, automatic=True))
+        self.assertTrue(updates.worth_telling(rel, g, automatic=False), "asking always tells")
+        old = updates.parse_release({"tag_name": "v0.1.0"})
+        self.assertFalse(updates.worth_telling(old, g, automatic=False))
+
+    def test_download(self):
+        import http.server
+        import threading
+        from sharadareader import updates
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                data = {"/good.exe": b"abc", "/bad.exe": b"abd", "/short.exe": b"ab"}[self.path]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_port}"
+        folder = TMP / "updates"
+        folder.mkdir(exist_ok=True)
+        try:
+            rel = updates.parse_release(self.RELEASE)
+            rel.setup_url = base + "/good.exe"
+            seen = []
+            path = updates.download_setup(rel, lambda d, t: seen.append((d, t)), folder=folder)
+            self.assertEqual((path.name, path.read_bytes(), seen[-1]),
+                             ("SharadaReader-9.10.0-setup.exe", b"abc", (3, 3)))
+            path.unlink()
+            for name in ("/bad.exe", "/short.exe"):        # wrong SHA-256, too short
+                rel.setup_url = base + name
+                with self.assertRaises(updates.UpdateError, msg=name):
+                    updates.download_setup(rel, folder=folder)
+            stop = threading.Event()
+            stop.set()
+            rel.setup_url = base + "/good.exe"
+            with self.assertRaises(updates.UpdateCancelled):
+                updates.download_setup(rel, cancel=stop, folder=folder)
+            self.assertEqual(list(folder.iterdir()), [], "nothing half downloaded is left")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 class OnlineEngineTests(unittest.TestCase):
     """Gemini and Sarvam AI without a network: urlopen is replaced by a fake server."""
 
@@ -752,6 +845,62 @@ class OnlineEngineTests(unittest.TestCase):
         self.cfg["ocr"]["binarize"] = True
         self.assertTrue(job_config(self.cfg)["ocr"]["binarize"])
         self.assertEqual(self.cfg["ocr"]["accuracy"], "custom")   # saved settings untouched
+
+
+class LargeWordTests(unittest.TestCase):
+    """A large Word file opens quickly: styles are looked up once, not with python-docx's
+    para.style (which searches every style for every paragraph); opening can be stopped."""
+
+    def _make(self, path, paragraphs=300):
+        import docx
+        from docx.enum.style import WD_STYLE_TYPE
+        from docx.enum.text import WD_ALIGN_PARAGRAPH
+        d = docx.Document()
+        d.add_paragraph("The title", style="Title")
+        d.add_heading("Part two", 2)
+        st = d.styles.add_style("Centred Body", WD_STYLE_TYPE.PARAGRAPH)
+        st.paragraph_format.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        d.add_paragraph("centred by its style", style="Centred Body")
+        d.add_paragraph("right", style="Centred Body").alignment = WD_ALIGN_PARAGRAPH.RIGHT
+        d.add_paragraph("one", style="List Number")
+        d.add_paragraph("dot", style="List Bullet")
+        p = d.add_paragraph("unknown style")
+        p._p.get_or_add_pPr().get_or_add_pStyle().val = "NoSuchStyle"
+        for i in range(paragraphs):
+            d.add_paragraph(f"Paragraph {i} " + KANNADA).add_run(" bold").bold = True
+        d.save(str(path))
+        return path
+
+    def test_styles_without_para_style(self):
+        from docx.text.paragraph import Paragraph
+        path = self._make(TMP / "styles.docx", 20)
+        calls = []
+        prop = Paragraph.style
+        Paragraph.style = property(lambda p: (calls.append(1), prop.fget(p))[1], prop.fset)
+        try:
+            blocks, _, _ = importers._docx_blocks(path)
+        finally:
+            Paragraph.style = prop
+        self.assertEqual(calls, [], "python-docx's slow style lookup is not used")
+        got = [(b.kind, b.text, b.level, b.align, b.flags) for b in blocks[:7]]
+        self.assertEqual(got, [(HEADING, "The title", 1, "l", 0), (HEADING, "Part two", 2, "l", 0),
+                               (PARAGRAPH, "centred by its style", 0, "c", 0),
+                               (PARAGRAPH, "right", 0, "r", 0), (LIST_ITEM, "one", 0, "l", 8),
+                               (LIST_ITEM, "dot", 0, "l", 0), (PARAGRAPH, "unknown style", 0, "l", 0)])
+
+    def test_progress_and_stop(self):
+        import threading
+        path = self._make(TMP / "large.docx", 1000)
+        seen = []
+        doc = importers.load_document(str(path), Config(TMP / "lw.json"),
+                                      progress=lambda d, t: seen.append((d, t)))
+        self.assertGreater(len(seen), 3)
+        self.assertTrue(all(t == seen[0][1] and d <= t for d, t in seen))
+        self.assertIn("Paragraph 999", "\n".join(b.text for p in doc.pages for b in p.blocks))
+        stop = threading.Event()
+        stop.set()
+        with self.assertRaises(importers.OpenCancelled):
+            importers.load_document(str(path), Config(TMP / "lw.json"), cancel=stop)
 
 
 class PerformanceTests(unittest.TestCase):
@@ -1213,7 +1362,9 @@ class CameraTests(unittest.TestCase):
             self.assertEqual(dlg.camera.GetSelection(), 3)        # the saved choice stays chosen
             dlg.camera.SetSelection(2)
             dlg.camera_delay.SetValue(4)
+            dlg.updates.SetValue(True)
             dlg.on_ok(None)
+            self.assertTrue(cfg["general"]["check_updates"])
             im = cfg["images"]
             self.assertEqual((im["camera_id"], im["camera_name"], im["camera_delay"]),
                              ("cam-b", "Rear Camera (back)", 4))
@@ -1873,6 +2024,16 @@ class GuiSmokeTest(unittest.TestCase):
                         dialogs.ElementsDialog(frame, lambda k, w: [("x", (0, 0))]),
                         dialogs.TextInfoDialog(frame, "Info", "text")):
                 dlg.Destroy()
+            from sharadareader import updates
+            rel = updates.Release("9.9.9", "Sharada Reader 9.9.9", "- New things.", "https://example.org/r",
+                                  "SharadaReader-9.9.9-setup.exe", "https://example.org/s.exe", 5 * 1048576)
+            upd = dialogs.UpdateDialog(frame, rel, "4.5.0")
+            self.assertTrue(upd.text.GetValue().startswith(
+                "Sharada Reader 9.9.9 is available. You have version 4.5.0."))
+            labels = [w.GetLabel() for w in upd.GetChildren() if isinstance(w, wx.Button)]
+            self.assertIn("&Download and install (5 MB)", labels)
+            upd.Destroy()
+            self.assertIsNotNone(frame.GetMenuBar().FindMenuItem("Help", "Check for updates..."))
             # Save text to audio: the preview follows the choices; the DAISY book dialog
             book = [[Block(HEADING, "One", 1), Block(PARAGRAPH, "Text.")],
                     [Block(HEADING, "Two", 1), Block(PARAGRAPH, "More.")]]

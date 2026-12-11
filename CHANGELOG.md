@@ -31,6 +31,11 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   recognition is stopped (Escape, the Stop button, or closing the book), the pages left are remembered;
   OCR, Continue recognition (Ctrl+Alt+Shift+O) reads them, also after the book was closed and opened
   again. A scanned book opened again has its recognised pages at once.
+- **Check for updates** (Help menu): asks GitHub for the latest release and, when it is newer, shows
+  what's new with Download and install (the setup is checked against GitHub's SHA-256, then started
+  after Sharada Reader closes), Open the release page and Skip this version. Preferences, General,
+  "Check for updates when Sharada Reader starts" does it by itself, at most once a day; it is off
+  until you turn it on. The Microsoft Store version is updated by the Store.
 
 ### Changed
 - With the voice on Automatic, English text after a paragraph in an Indian script is read with the
@@ -45,6 +50,15 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   paragraphs in Word, empty lines in RTF and text files) are shown as empty lines in the page view and
   the document view. Editing keeps each paragraph and its lines; saving a Word document as Word keeps
   its empty paragraphs. A vertical tab or form feed inside a text file is a line break.
+- **Large Word files** open several times faster (a file of 30,000 paragraphs in seconds, not about a
+  minute) and no longer freeze Sharada Reader: the file is read in the background, and when it takes
+  more than a second a window says how far it has got (in per cent) and has a Stop button. The
+  document view of a large file is given the time it needs to get ready instead of failing.
+- **Document view and page view keep your place**: switching with Ctrl+Shift+E goes to the page the
+  cursor is on (no longer back to page 1), the document view opens at the page you were reading, and
+  a document closed in the document view opens again at that page.
+- **Coming back to Sharada Reader** with Alt+Tab or the taskbar after using another program puts the
+  keyboard focus back in the document, also in the document view, so the window no longer seems locked.
 
 ## 4.0.0 - unreleased
 

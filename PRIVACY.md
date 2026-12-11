@@ -1,6 +1,6 @@
 # Privacy policy: Sharada Reader
 
-Last updated: 5 December 2026
+Last updated: 11 December 2026
 
 Sharada Reader is a document reader published by the Computer Access group. It is free and
 open-source software (GNU GPL v3).
@@ -30,6 +30,10 @@ Only when you choose it:
   service they belong to.
 - **Downloads you ask for.** When you download the Tesseract OCR engine or OCR languages, they are
   downloaded from GitHub (github.com). GitHub sees an ordinary download request.
+- **Update check.** When you choose Help, Check for updates, or turn on "Check for updates when
+  Sharada Reader starts" (off until you turn it on), Sharada Reader asks GitHub (api.github.com)
+  for its latest release, and downloads the setup from GitHub only when you choose Download and
+  install. Nothing about you or your documents is sent; GitHub sees an ordinary request.
 - **Web search, dictionary and translation** open the address in your web browser (for example
   Google, Wikipedia or Google Translate) with the word or text you chose. Your browser and that
   website handle it under their own policies.
@@ -47,4 +51,4 @@ Questions: https://github.com/Computer-access/SharadaReader/issues
 
 ## ಖಾಸಗಿತನ ನೀತಿ (ಕನ್ನಡ)
 
-ನೀವು ತೆರೆಯುವ ದಾಖಲೆಗಳು, ಗುರುತಿಸಿದ ಪಠ್ಯ, ಬುಕ್‌ಮಾರ್ಕ್‌ಗಳು, ಸೆಟ್ಟಿಂಗ್‌ಗಳು ಮತ್ತು ಕ್ಯಾಮೆರಾ ಫೋಟೋಗಳು ನಿಮ್ಮ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲಿ ಮಾತ್ರ ಇರುತ್ತವೆ. ಶಾರದಾ ರೀಡರ್ ಯಾವುದೇ ವೈಯಕ್ತಿಕ ಮಾಹಿತಿ ಸಂಗ್ರಹಿಸುವುದಿಲ್ಲ, ಲೇಖಕರಿಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ನೀವೇ ಆನ್‌ಲೈನ್ OCR (Google Gemini, Sarvam AI, Google Cloud Vision) ಆರಿಸಿ ನಿಮ್ಮ ಕೀ ನೀಡಿದಾಗ ಮಾತ್ರ, ನೀವು ಗುರುತಿಸುವ ಪುಟಗಳ ಚಿತ್ರಗಳು ಆ ಸೇವೆಗೆ ಹೋಗುತ್ತವೆ. OCR ಭಾಷೆಗಳನ್ನು ನೀವು ಕೇಳಿದಾಗ GitHub ನಿಂದ ಡೌನ್‌ಲೋಡ್ ಮಾಡಲಾಗುತ್ತದೆ. ವೆಬ್ ಹುಡುಕಾಟ, ನಿಘಂಟು ಮತ್ತು ಅನುವಾದ ನಿಮ್ಮ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ತೆರೆಯುತ್ತವೆ.
+ನೀವು ತೆರೆಯುವ ದಾಖಲೆಗಳು, ಗುರುತಿಸಿದ ಪಠ್ಯ, ಬುಕ್‌ಮಾರ್ಕ್‌ಗಳು, ಸೆಟ್ಟಿಂಗ್‌ಗಳು ಮತ್ತು ಕ್ಯಾಮೆರಾ ಫೋಟೋಗಳು ನಿಮ್ಮ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲಿ ಮಾತ್ರ ಇರುತ್ತವೆ. ಶಾರದಾ ರೀಡರ್ ಯಾವುದೇ ವೈಯಕ್ತಿಕ ಮಾಹಿತಿ ಸಂಗ್ರಹಿಸುವುದಿಲ್ಲ, ಲೇಖಕರಿಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ನೀವೇ ಆನ್‌ಲೈನ್ OCR (Google Gemini, Sarvam AI, Google Cloud Vision) ಆರಿಸಿ ನಿಮ್ಮ ಕೀ ನೀಡಿದಾಗ ಮಾತ್ರ, ನೀವು ಗುರುತಿಸುವ ಪುಟಗಳ ಚಿತ್ರಗಳು ಆ ಸೇವೆಗೆ ಹೋಗುತ್ತವೆ. OCR ಭಾಷೆಗಳನ್ನು ನೀವು ಕೇಳಿದಾಗ GitHub ನಿಂದ ಡೌನ್‌ಲೋಡ್ ಮಾಡಲಾಗುತ್ತದೆ. ಅಪ್‌ಡೇಟ್ ಪರಿಶೀಲನೆಯನ್ನು ನೀವು ಆರಿಸಿದಾಗ ಅಥವಾ ಆನ್ ಮಾಡಿದಾಗ ಮಾತ್ರ, ಹೊಸ ಆವೃತ್ತಿಯ ಬಗ್ಗೆ GitHub ಅನ್ನು ಕೇಳಲಾಗುತ್ತದೆ. ನಿಮ್ಮ ಬಗ್ಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ವೆಬ್ ಹುಡುಕಾಟ, ನಿಘಂಟು ಮತ್ತು ಅನುವಾದ ನಿಮ್ಮ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ತೆರೆಯುತ್ತವೆ.
