@@ -3,9 +3,11 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
-## 4.1.0 - unreleased
+## 4.5.0 - 2026-12-11
 
 ### Added
+- **bump_version.cmd** raises the version number: it asks for the new number, writes it into
+  `config.py`, the C core and this changelog, then commits and pushes to main.
 - **Save text to audio** (File menu, in place of Save as audio): a dialog with three tabs. Read the
   whole document, this page, pages from and to, or the selected text. Split into files at chapters, at
   headings up to a level, at every page, every few pages or paragraphs, every few minutes, by file size
