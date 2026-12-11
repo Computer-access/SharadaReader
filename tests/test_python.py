@@ -3,6 +3,7 @@
 Set SHARADA_SKIP_GUI=1 to skip the GUI smoke test and SHARADA_GOOGLE_KEY=<key> to
 also test Google Cloud Vision.
 """
+import json
 import os
 import shutil
 import sys
@@ -2377,50 +2378,74 @@ class PreprocessTests(unittest.TestCase):
 
 class OnlineProviderTests(unittest.TestCase):
     """Claude and Azure OCR: the request they make and how the answer is read (no network: the
-    anthropic SDK and the HTTP call are replaced by stand-ins)."""
+    HTTP call is replaced by a stand-in)."""
 
     def _cfg(self):
         cfg = Config(TMP / "providers.json")
         cfg["ocr"]["languages"] = ["kan"]
         return cfg
 
-    def test_claude(self):
-        import types
+    def _claude(self, answer):
+        """Recognise a blank page with Claude; answer is the JSON reply, or an HTTP status code.
+        Returns (text or exception, the request that was sent)."""
+        import io
+        import urllib.error
+        from unittest import mock
         from PIL import Image
-        from sharadareader.ocr import ENGINES, cloud
-        sent = {}
+        from sharadareader.ocr import ENGINES
+        sent = []
 
-        class Err(Exception):
-            pass
+        class Reply(io.BytesIO):
+            headers = {}
 
-        def create(**kw):
-            sent.update(kw)
-            return types.SimpleNamespace(stop_reason="end_turn", content=[
-                types.SimpleNamespace(type="thinking", text="ignored"),
-                types.SimpleNamespace(type="text", text="```\nಕನ್ನಡ ಪಠ್ಯ\n```")])
+            def __enter__(self):
+                return self
 
-        fake = types.ModuleType("anthropic")
-        for name in ("AuthenticationError", "PermissionDeniedError", "RateLimitError", "APIStatusError",
-                     "APIConnectionError"):
-            setattr(fake, name, Err)
-        fake.Anthropic = lambda **kw: types.SimpleNamespace(
-            beta=types.SimpleNamespace(messages=types.SimpleNamespace(create=create)))
-        saved = sys.modules.get("anthropic")
-        sys.modules["anthropic"] = fake
-        try:
-            eng = ENGINES["claude"](self._cfg())
-            self.assertFalse(eng.check()[0], "without a key the engine says so")
-            text = eng.recognize(Image.new("RGB", (40, 20), "white"), api_key="k")
-        finally:
-            if saved is None:
-                sys.modules.pop("anthropic", None)
-            else:
-                sys.modules["anthropic"] = saved
+            def __exit__(self, *a):
+                return False
+
+        def urlopen(req, timeout=None):
+            sent.append(req)
+            if isinstance(answer, int):
+                body = io.BytesIO(json.dumps({"type": "error", "error": {
+                    "type": "authentication_error", "message": "invalid x-api-key"}}).encode())
+                raise urllib.error.HTTPError(req.full_url, answer, "error", {}, body)
+            return Reply(json.dumps(answer).encode("utf-8"))
+
+        eng = ENGINES["claude"](self._cfg())
+        with mock.patch("urllib.request.urlopen", urlopen):
+            try:
+                result = eng.recognize(Image.new("RGB", (40, 20), "white"), api_key="k")
+            except Exception as exc:
+                result = exc
+        return result, sent
+
+    def test_claude(self):
+        from sharadareader.ocr import ENGINES, OcrError, cloud
+        self.assertFalse(ENGINES["claude"](self._cfg()).check()[0], "without a key the engine says so")
+        text, sent = self._claude({"stop_reason": "end_turn", "content": [
+            {"type": "thinking", "thinking": "", "signature": "x"},
+            {"type": "text", "text": "```\nಕನ್ನಡ ಪಠ್ಯ\n```"}]})
         self.assertEqual(text, "ಕನ್ನಡ ಪಠ್ಯ", "only the text, without code fences or thinking")
-        self.assertEqual(sent["model"], cloud.CLAUDE_DEFAULT_MODEL)
-        self.assertEqual(sent["fallbacks"], "default")
-        self.assertIn("Kannada", sent["system"])
-        self.assertEqual(sent["messages"][0]["content"][0]["type"], "image")
+        req = sent[0]
+        self.assertEqual(req.full_url, cloud.CLAUDE_URL)
+        self.assertEqual(req.get_header("X-api-key"), "k")
+        self.assertEqual(req.get_header("Anthropic-version"), cloud.CLAUDE_API_VERSION)
+        self.assertEqual(req.get_header("Anthropic-beta"), cloud.CLAUDE_FALLBACK_BETA)
+        body = json.loads(req.data.decode("utf-8"))
+        self.assertEqual(body["model"], cloud.CLAUDE_DEFAULT_MODEL)
+        self.assertEqual(body["fallbacks"], "default")
+        self.assertIn("Kannada", body["system"])
+        self.assertEqual(body["messages"][0]["content"][0]["type"], "image")
+        self.assertNotIn("temperature", body)
+
+        refused, _ = self._claude({"stop_reason": "refusal", "content": []})
+        self.assertIsInstance(refused, OcrError)
+        self.assertIn("declined", str(refused))
+        bad_key, sent = self._claude(401)
+        self.assertIsInstance(bad_key, OcrError)
+        self.assertEqual(str(bad_key), cloud.CLAUDE_ERRORS[401])
+        self.assertEqual(len(sent), 1, "a wrong key is not asked again")
 
     def test_azure(self):
         from sharadareader.ocr import ENGINES, cloud

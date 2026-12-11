@@ -22,6 +22,9 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
 ### Changed
 - With the voice on Automatic, English text after a paragraph in an Indian script is read with the
   chosen voice again, not with the voice of the Indian language.
+- **A smaller download**: PyMuPDF stays below version 2 (about 20 MB; version 2 is 63 MB and adds
+  nothing Sharada Reader uses), and Claude OCR calls Anthropic's API directly over HTTPS, like Gemini and
+  Sarvam AI, so the anthropic package and its dependencies (about 7 MB) are no longer needed.
 
 ### Fixed
 - **Blank lines and line breaks** in Word, RTF, text, PDF and other documents: a line break inside a
