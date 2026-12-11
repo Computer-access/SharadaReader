@@ -174,6 +174,9 @@ DEFAULTS: dict = {
         "document_view": True,      # Word, RTF, HTML, Markdown: the document view (like Word)
         "keep_line_breaks": True,   # show the lines of a document as they are in the file
         "file_types": [],           # file groups Sharada Reader opens; [] = all (see importers.FILE_GROUPS)
+        "check_updates": False,     # ask GitHub for a newer release at start, at most once a day
+        "last_update_check": 0,     # time.time() of the last automatic check
+        "skip_update_version": "",  # a version the user chose to skip (the automatic check is quiet about it)
     },
     "view": {
         "font_face": "Nirmala UI",     # Latin + all Indian scripts

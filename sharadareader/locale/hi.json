@@ -612,9 +612,59 @@
   "Continue recognition": "पहचान जारी रखें",
   "Recognise the pages left when recognition was stopped, also after the book was closed and opened again": "पहचान रोकने पर बचे पृष्ठ पहचानें, पुस्तक बंद करके फिर खोलने के बाद भी",
   "Recognition is already running": "पहचान पहले से चल रही है",
-  "OCR is still running. Stop it and close the document? The pages left can be recognised when you open it again (OCR, Continue recognition).": "OCR अभी चल रहा है। इसे रोककर दस्तावेज़ बंद करें? दोबारा खोलने पर बचे पृष्ठ पहचाने जा सकते हैं (OCR, पहचान जारी रखें)।"
+  "OCR is still running. Stop it and close the document? The pages left can be recognised when you open it again (OCR, Continue recognition).": "OCR अभी चल रहा है। इसे रोककर दस्तावेज़ बंद करें? दोबारा खोलने पर बचे पृष्ठ पहचाने जा सकते हैं (OCR, पहचान जारी रखें)।",
+  "Check for updates...": "अपडेट जाँचें...",
+  "Check for updates": "अपडेट जाँच",
+  "Look for a newer version on GitHub": "GitHub पर नया संस्करण खोजें",
+  "Sharada Reader update": "शारदा रीडर अपडेट",
+  "What's new:": "नया क्या है:",
+  "Download and install": "डाउनलोड करके इंस्टॉल करें",
+  "Open the release page": "रिलीज़ पेज खोलें",
+  "Skip this version": "यह संस्करण छोड़ें",
+  "Check for updates when Sharada Reader starts (once a day)": "शारदा रीडर शुरू होने पर अपडेट जाँचें (दिन में एक बार)",
+  "This copy of Sharada Reader comes from the Microsoft Store, which updates it by itself.": "शारदा रीडर की यह प्रति Microsoft Store से है, जो इसे अपने आप अपडेट करता है।",
+  "Asking GitHub for the latest version": "GitHub से नवीनतम संस्करण पूछा जा रहा है",
+  "Download update": "अपडेट डाउनलोड",
+  "Stop download": "डाउनलोड रोकें",
+  "The setup is in your Downloads folder": "सेटअप आपके Downloads फ़ोल्डर में है"
  },
  "patterns": [
+  [
+   "Download and install \\((\\d+) MB\\)",
+   "डाउनलोड करके इंस्टॉल करें (\\1 MB)"
+  ],
+  [
+   "Sharada Reader ([\\d.]+) is available\\. You have version ([\\d.]+)\\.",
+   "शारदा रीडर \\1 उपलब्ध है। आपके पास संस्करण \\2 है।"
+  ],
+  [
+   "You have the latest version, ([\\d.]+)\\.",
+   "आपके पास नवीनतम संस्करण \\1 है।"
+  ],
+  [
+   "Version ([\\d.]+) skipped",
+   "संस्करण \\1 छोड़ा गया"
+  ],
+  [
+   "Downloading (\\S+-setup\\.exe)",
+   "\\1 डाउनलोड हो रहा है"
+  ],
+  [
+   "The update check did not work: (.+)\\n\\nCheck the internet connection and try again\\.",
+   "अपडेट जाँच नहीं हो पाई: \\1\\n\\nइंटरनेट कनेक्शन देखकर फिर से कोशिश करें।"
+  ],
+  [
+   "(.+)\\n\\nOpen the release page in your web browser instead\\?",
+   "\\1\\n\\nइसके बजाय रिलीज़ पेज वेब ब्राउज़र में खोलें?"
+  ],
+  [
+   "The setup of Sharada Reader ([\\d.]+) is saved as (.+)\\.\\n\\nClose Sharada Reader and start the setup now\\?",
+   "शारदा रीडर \\1 का सेटअप \\2 के रूप में सहेजा गया।\\n\\nशारदा रीडर बंद करके अभी सेटअप शुरू करें?"
+  ],
+  [
+   "The setup could not be started: (.+)",
+   "सेटअप शुरू नहीं हो सका: \\1"
+  ],
   [
    "Only this page \\((\\d+)\\)",
    "केवल यह पृष्ठ (\\1)"
