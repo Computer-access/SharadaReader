@@ -96,9 +96,11 @@ it. Every button is also in the menus with a shortcut key.</li>
 into "virtual pages" of about 4000 characters (change this in Preferences).</p>
 <h3>Lines as in the document</h3>
 <p>The lines of a document are shown one below the other exactly as they are in the file, in
-PDF, text and Markdown files and in OCR text. In text and RTF files the blank lines are shown as
-real empty lines too (your screen reader says "blank"), and they are kept when you save the file
-back. To have the lines of a paragraph joined into one
+PDF, text and Markdown files and in OCR text. A line break inside a paragraph (Shift+Enter in
+Word) is a real line, so your screen reader reads the next line and never says "vertical tab". The
+blank lines of a document (empty paragraphs in Word, empty lines in RTF and text files) are shown
+as real empty lines too, in the page view and in the document view (your screen reader says
+"blank"), and they are kept when you save a text, RTF or Word file back. To have the lines of a paragraph joined into one
 long line instead, turn off <em>Keep the line breaks of the document</em> in <em>Tools,
 Preferences, General</em> and open the document again.</p>
 <h3>Which file types open</h3>
@@ -337,6 +339,15 @@ page is recognised in advance, so it is ready when you get there. To stop any re
 press <kbd>Escape</kbd> in the text, the <em>Stop recognition</em> button, or <em>OCR, Stop
 recognition</em>. Downloads and training have a <em>Stop</em> button too; it has the focus, so
 <kbd>Enter</kbd> or <kbd>Escape</kbd> stops at once.</p>
+<h3>Stop OCR and continue later</h3>
+<p>Every page OCR reads is kept on your computer (a few kilobytes a page, in your local
+application data folder), so stopping loses nothing. When you stop the recognition of several
+pages, or close the book while it runs, Sharada Reader remembers the pages it had not read yet
+and tells you how many are left. <em>OCR, Continue recognition</em> (<kbd>Ctrl+Alt+Shift+O</kbd>)
+reads them, now or another day. When you open the book again, its recognised pages are there at
+once (also if the file was renamed or moved), and you are told if a stopped recognition is
+waiting. With nothing left to continue, the same command recognises every page that still has no
+text. Books not opened for a year are forgotten.</p>
 <p>Before OCR the C core improves the image: contrast, light-on-dark inversion,
 straightening tilted pages, noise removal, sharpening and black-and-white conversion. Choose the
 engine in <em>OCR menu, OCR engine</em> (Tesseract is the default) and set it up in <em>OCR
@@ -632,6 +643,7 @@ open in your e-mail program.</li>
 <tr><td>Ctrl+F / Ctrl+H / F3 / Shift+F3</td><td>Find / replace / next / previous</td></tr>
 <tr><td>Ctrl+Shift+C</td><td>Copy page text</td></tr>
 <tr><td>Ctrl+Shift+O / Ctrl+Alt+O</td><td>OCR this page / several pages</td></tr>
+<tr><td>Ctrl+Alt+Shift+O</td><td>Continue a stopped recognition</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Read aloud or pause / stop</td></tr>
 <tr><td>Ctrl+= / Ctrl+- / Ctrl+Shift+T / F11</td><td>Zoom in / out / next theme / full screen</td></tr>
 <tr><td>Ctrl+Shift+I</td><td>Original page image</td></tr>

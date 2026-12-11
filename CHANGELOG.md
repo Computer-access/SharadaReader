@@ -14,10 +14,24 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
 - **Choose the synthesizer and voice** for audio and DAISY books: Windows voices (SAPI 5), Windows
   OneCore voices (the voices of Narrator) or eSpeak NG when it is installed; one voice for the whole book
   or a voice for each paragraph's language; its own speech rate and volume. The choices are remembered.
+- **Stop OCR and continue later**: every page OCR reads is kept on disk (a few kilobytes a page). When
+  recognition is stopped (Escape, the Stop button, or closing the book), the pages left are remembered;
+  OCR, Continue recognition (Ctrl+Alt+Shift+O) reads them, also after the book was closed and opened
+  again. A scanned book opened again has its recognised pages at once.
 
 ### Changed
 - With the voice on Automatic, English text after a paragraph in an Indian script is read with the
   chosen voice again, not with the voice of the Indian language.
+- **A smaller download**: PyMuPDF stays below version 2 (about 20 MB; version 2 is 63 MB and adds
+  nothing Sharada Reader uses), and Claude OCR calls Anthropic's API directly over HTTPS, like Gemini and
+  Sarvam AI, so the anthropic package and its dependencies (about 7 MB) are no longer needed.
+
+### Fixed
+- **Blank lines and line breaks** in Word, RTF, text, PDF and other documents: a line break inside a
+  paragraph is a real line (screen readers no longer say "vertical tab"), and blank lines (empty
+  paragraphs in Word, empty lines in RTF and text files) are shown as empty lines in the page view and
+  the document view. Editing keeps each paragraph and its lines; saving a Word document as Word keeps
+  its empty paragraphs. A vertical tab or form feed inside a text file is a line break.
 
 ## 4.0.0 - unreleased
 

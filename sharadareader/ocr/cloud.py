@@ -49,7 +49,7 @@ def _png(image, max_side: int) -> bytes:
     return buf.getvalue()
 
 
-RETRY_CODES = (429, 500, 502, 503, 504)
+RETRY_CODES = (429, 500, 502, 503, 504, 529)       # 529: Claude is overloaded
 
 
 def _http(req: urllib.request.Request, service: str, timeout: int = 120, cancel=None,
@@ -347,8 +347,48 @@ CLAUDE_KEY_URL = "https://platform.claude.com/settings/keys"
 CLAUDE_DEFAULT_MODEL = "claude-opus-5-5"
 
 
+CLAUDE_URL = "https://api.anthropic.com/v1/messages"
+CLAUDE_API_VERSION = "2026-10-21"
+# a page Claude declines is read again by a fallback model in the same request
+CLAUDE_FALLBACK_BETA = "server-side-fallback-2026-07-01"
+CLAUDE_ERRORS = {
+    401: "Claude: the API key is not valid.",
+    402: "Claude: there is no credit left on the account (Claude Console, Billing).",
+    403: "Claude: the API key has no access to this model.",
+    404: "Claude: this model does not exist or the key cannot use it.",
+    429: "Claude: too many requests or no credit left; try again later.",
+}
+
+
+def claude_request(model: str, prompt: str, png_base64: str) -> dict:
+    """The Messages API request for one page (no anthropic package needed: a plain HTTPS call,
+    as for Gemini and Sarvam AI)."""
+    return {
+        "model": model,
+        "max_tokens": 16000,
+        "fallbacks": "default",                    # a declined page is retried on a fallback model
+        "output_config": {"effort": "low"},        # copying text needs little thinking
+        "system": prompt,
+        "messages": [{"role": "user", "content": [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                         "data": png_base64}},
+            {"type": "text", "text": "Transcribe this page."}]}],
+    }
+
+
+def claude_text(answer: dict) -> str:
+    """The transcription from a Messages API answer: only the text blocks, without code fences."""
+    if answer.get("stop_reason") == "refusal":
+        raise OcrError("Claude declined to read this page.")
+    text = "".join(str(b.get("text", "")) for b in answer.get("content") or []
+                   if isinstance(b, dict) and b.get("type") == "text")
+    if answer.get("stop_reason") == "max_tokens":
+        log.warning("Claude OCR: the page was longer than the answer limit")
+    return re.sub(r"^```[a-z]*\n|\n```\s*$", "", text.strip())
+
+
 class ClaudeEngine(OcrEngine):
-    """Anthropic's Claude reads the page image (official anthropic SDK, imported only when used)."""
+    """Anthropic's Claude reads the page image (Messages API over HTTPS)."""
     key = "claude"
     title = "Claude OCR (online, Anthropic)"
 
@@ -367,45 +407,26 @@ class ClaudeEngine(OcrEngine):
         key = api_key or get_key(self.config, "claude_api_key")
         if not key:
             raise OcrError("The Claude API key is not configured.")
-        try:
-            import anthropic
-        except ImportError as exc:
-            raise OcrError("Claude OCR needs the 'anthropic' package, which this copy of "
-                           "Sharada Reader does not have.") from exc
         prompt = GEMINI_PROMPT                  # the same transcription rules as Gemini
         langs = [INDIC[l].english for l in _languages(self.config) if l in INDIC]
         if langs:
             prompt += " The page is in " + ", ".join(langs) + "."
-        client = anthropic.Anthropic(api_key=key, max_retries=4, timeout=180)
+        body = claude_request(self._model(), prompt, native.lib().base64(_png(image, 2576)))
+        req = urllib.request.Request(
+            CLAUDE_URL, data=json.dumps(body).encode("utf-8"), method="POST",
+            headers={"Content-Type": "application/json", "User-Agent": USER_AGENT,
+                     "x-api-key": key, "anthropic-version": CLAUDE_API_VERSION,
+                     "anthropic-beta": CLAUDE_FALLBACK_BETA})
         try:
-            resp = client.beta.messages.create(
-                model=self._model(),
-                max_tokens=16000,
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",                       # a declined page is retried on a fallback model
-                output_config={"effort": "low"},           # copying text needs little thinking
-                system=prompt,
-                messages=[{"role": "user", "content": [
-                    {"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                                 "data": native.lib().base64(_png(image, 2576))}},
-                    {"type": "text", "text": "Transcribe this page."}]}],
-            )
-        except anthropic.AuthenticationError as exc:
-            raise OcrError("Claude: the API key is not valid.") from exc
-        except anthropic.PermissionDeniedError as exc:
-            raise OcrError("Claude: the API key has no access to this model.") from exc
-        except anthropic.RateLimitError as exc:
-            raise OcrError("Claude: too many requests or no credit left; try again later.") from exc
-        except anthropic.APIStatusError as exc:
-            raise OcrError(f"Claude error {exc.status_code}: {exc.message}") from exc
-        except anthropic.APIConnectionError as exc:
-            raise OcrError("Cannot reach Claude: check the internet connection.") from exc
-        if resp.stop_reason == "refusal":
-            raise OcrError("Claude declined to read this page.")
-        text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
-        if resp.stop_reason == "max_tokens":
-            log.warning("Claude OCR: the page was longer than the answer limit")
-        return re.sub(r"^```[a-z]*\n|\n```\s*$", "", text.strip())
+            data = _http(req, "Claude", 180, self.cancel, tries=5)
+        except OcrError as exc:
+            msg = CLAUDE_ERRORS.get(getattr(exc, "status", 0))
+            if msg:
+                raise OcrError(msg) from exc
+            if str(exc).startswith("Cannot reach"):
+                raise OcrError("Cannot reach Claude: check the internet connection.") from exc
+            raise
+        return claude_text(json.loads(data.decode("utf-8")))
 
 
 # ----------------------------------------------------------------------

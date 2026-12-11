@@ -202,6 +202,7 @@ DEFAULTS: dict = {
         "remove_page_headers": True,    # leave running headers / footers out
         "use_trained_models": True,     # use <lang>_trained models taught by the user
         "ocr_next_page": True,          # recognise the next page in advance while reading
+        "remember_pages": True,         # keep recognised pages on disk: stop and continue later
         "priority": "auto",             # OCR / training programs: auto | low | below_normal | normal
         "threads": 0,                   # processor cores for OCR / training, 0 = recommended
         "tesseract_path": "",
