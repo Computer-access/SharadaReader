@@ -826,6 +826,11 @@ class MainFrame(wx.Frame):
         if not self or not self.IsActive() or wx.GetActiveWindow() not in (None, self):
             return                       # closed, or one of our dialogs has the focus
         if self.doc_mode and self.docview.shown:
+            if self.docview.busy:
+                # a script call is waiting for the page: calling the page again from inside
+                # that wait never returns, so try again in a moment
+                wx.CallLater(200, self._restore_focus)
+                return
             self.docview.wv.SetFocus()
             if self.docview.ready:
                 try:

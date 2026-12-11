@@ -623,6 +623,7 @@ class DocView:
         self.wv = None
         self.ready = False
         self.dirty = False
+        self.busy = 0                     # a script call or a wait for the page is running
         self.caret_info = ""
         self.page = 1                     # page of the caret (document view page marks)
         self.pages = 1
@@ -741,9 +742,13 @@ class DocView:
 
     def wait_ready(self, timeout: float = 15.0) -> bool:
         end = time.monotonic() + timeout
-        while not self.ready and time.monotonic() < end:
-            wx.GetApp().Yield(True)
-            time.sleep(0.01)
+        self.busy += 1
+        try:
+            while not self.ready and time.monotonic() < end:
+                wx.GetApp().Yield(True)
+                time.sleep(0.01)
+        finally:
+            self.busy -= 1
         return self.ready
 
     # ------------------------------------------------------------------
@@ -776,7 +781,11 @@ class DocView:
 
     # ------------------------------------------------------------------
     def _call_raw(self, js: str):
-        res = self.wv.RunScript(f"JSON.stringify({js})")
+        self.busy += 1                  # RunScript waits in an event loop; see App._restore_focus
+        try:
+            res = self.wv.RunScript(f"JSON.stringify({js})")
+        finally:
+            self.busy -= 1
         ok, value = res if isinstance(res, tuple) else (True, res)
         if not ok:
             raise RuntimeError("document view script failed")

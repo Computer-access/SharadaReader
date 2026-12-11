@@ -428,6 +428,18 @@ def guarded():
 
 keeper = wx.Frame(None)           # the main loop needs a window from the start
 wx.CallLater(300, guarded)
-wx.CallLater(240000, lambda: (errors.append("TIMEOUT"), finish()))
+
+
+def timeout():
+    """Where the check was waiting when the time ran out (the main thread is then inside a
+    nested event loop, so its stack names the step that never finished)."""
+    import faulthandler
+    sys.stdout.flush()
+    faulthandler.dump_traceback(all_threads=True)
+    errors.append("TIMEOUT in:\n" + "".join(traceback.format_stack(limit=14)[:-1]))
+    finish()
+
+
+wx.CallLater(240000, timeout)
 app.MainLoop()
 keeper.Destroy()
