@@ -6,7 +6,6 @@ import logging
 import os
 import subprocess
 import threading
-import webbrowser
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -15,7 +14,8 @@ import wx
 from . import ocr as ocr_pkg
 from pathlib import Path
 
-from .config import APP_NAME, data_dirs, explorer_path, is_packaged, tessdata_dir
+from .config import (APP_NAME, data_dirs, explorer_path, is_packaged, open_file, open_url,
+                     tessdata_dir)
 from .editor import THEMES
 from .i18n import tr
 from .ocr import chrome_ocr, google_vision, tesseract
@@ -828,7 +828,7 @@ class OcrConfigDialog(wx.Dialog):
         psm = int(self.o.get("psm", 3))
         self.t_psm.SetSelection(psm_keys.index(psm) if psm in psm_keys else 1)
         folder = wx.Button(p, label="Open language data f&older")
-        folder.Bind(wx.EVT_BUTTON, lambda e: os.startfile(str(explorer_path(tessdata_dir()))))
+        folder.Bind(wx.EVT_BUTTON, lambda e: open_file(str(explorer_path(tessdata_dir()))))
         s.Add(folder, 0, wx.ALL, 6)
         p.SetSizer(s)
         self.t_scripts.Bind(wx.EVT_CHECKBOX, lambda e: self._t_refresh())
@@ -902,7 +902,7 @@ class OcrConfigDialog(wx.Dialog):
                 "Studio (free to start); page images are sent to Google. The key is stored "
                 "encrypted.", "gemini_api_key",
             lambda e: self._cloud_test("gemini", self.gm_key, "Gemini"),
-            [("&Get a key (browser)", lambda e: webbrowser.open(cloud.GEMINI_KEY_URL))])
+            [("&Get a key (browser)", lambda e: open_url(cloud.GEMINI_KEY_URL))])
         self.gm_model = add_field(p, s, "&Model (empty = automatic: the newest Flash model):",
                                   lambda: wx.TextCtrl(p, value=self.o.get("gemini_model", "")))
         b = wx.Button(p, label="&Choose a model...")
@@ -943,7 +943,7 @@ class OcrConfigDialog(wx.Dialog):
                 "document language is taken from the Tesseract page (Document language). The key "
                 "is stored encrypted.", "sarvam_api_key",
             lambda e: self._cloud_test("sarvam", self.sv_key, "Sarvam AI"),
-            [("&Get a key (browser)", lambda e: webbrowser.open(cloud.SARVAM_KEY_URL))])
+            [("&Get a key (browser)", lambda e: open_url(cloud.SARVAM_KEY_URL))])
         p.SetSizer(s)
         return p
 
@@ -954,7 +954,7 @@ class OcrConfigDialog(wx.Dialog):
                 "handwritten text, also in Indian languages. Needs an Anthropic API key (paid per "
                 "page); page images are sent to Anthropic. The key is stored encrypted.",
             "claude_api_key", lambda e: self._cloud_test("claude", self.cl_key, "Claude"),
-            [("&Get a key (browser)", lambda e: webbrowser.open(cloud.CLAUDE_KEY_URL))])
+            [("&Get a key (browser)", lambda e: open_url(cloud.CLAUDE_KEY_URL))])
         self.cl_model = add_field(p, s, f"&Model (empty = {cloud.CLAUDE_DEFAULT_MODEL}):",
                                   lambda: wx.TextCtrl(p, value=self.o.get("claude_model", "")))
         p.SetSizer(s)
@@ -969,7 +969,7 @@ class OcrConfigDialog(wx.Dialog):
                 "made, open it in the Azure portal: Resource Management, Keys and Endpoint lists KEY 1 "
                 "and the Endpoint. Paste both here. The key is stored encrypted.",
             "azure_api_key", lambda e: self._cloud_test("azure", self.az_key, "Azure"),
-            [("&Create a resource (browser)", lambda e: webbrowser.open(cloud.AZURE_KEY_URL))])
+            [("&Create a resource (browser)", lambda e: open_url(cloud.AZURE_KEY_URL))])
         self.az_endpoint = add_field(p, s, "&Endpoint (https://<name>.cognitiveservices.azure.com):",
                                      lambda: wx.TextCtrl(p, value=self.o.get("azure_endpoint", "")))
         p.SetSizer(s)
@@ -1013,8 +1013,8 @@ class OcrConfigDialog(wx.Dialog):
         self.g_feature.SetSelection(1 if self.o.get("google_feature") == "TEXT_DETECTION" else 0)
         row = wx.BoxSizer(wx.HORIZONTAL)
         for label, fn in (("&Test key", self._g_test),
-                          ("&Enable Vision API (browser)", lambda e: webbrowser.open(google_vision.CONSOLE_URL)),
-                          ("Create API &key (browser)", lambda e: webbrowser.open(google_vision.CREDENTIALS_URL))):
+                          ("&Enable Vision API (browser)", lambda e: open_url(google_vision.CONSOLE_URL)),
+                          ("Create API &key (browser)", lambda e: open_url(google_vision.CREDENTIALS_URL))):
             b = wx.Button(p, label=label)
             b.Bind(wx.EVT_BUTTON, fn)
             row.Add(b, 0, wx.ALL, 3)
@@ -1335,7 +1335,7 @@ def download_tesseract(parent) -> bool:
         log.exception("Tesseract download failed")
         if wx.MessageBox(f"Download failed: {exc}\n\nOpen the download page in your browser?",
                          "Download Tesseract", wx.YES_NO | wx.ICON_ERROR, parent) == wx.YES:
-            webbrowser.open(tesseract.INSTALLER_WIKI)
+            open_url(tesseract.INSTALLER_WIKI)
         return False
     if not done:
         wx.MessageBox(f"Tesseract was downloaded to\n{path}\nbut could not be installed. Run that "
@@ -2468,7 +2468,7 @@ class FeedbackDialog(wx.Dialog):
         body = self._report()[:1800]   # mailto links have a practical length limit
         url = f"mailto:{quote(to)}?subject={quote('Sharada Reader: ' + self.subject.GetValue())}" \
               f"&body={quote(body)}"
-        webbrowser.open(url)
+        open_url(url)
 
 
 # ----------------------------------------------------------------------
@@ -2829,7 +2829,7 @@ class CameraScanDialog(wx.Dialog):
             if code == self.camera_mod.NOT_ALLOWED:
                 if wx.MessageBox(error + "\n\n" + tr("Open the camera settings of Windows now?"),
                                  "Scan with camera", wx.YES_NO | wx.ICON_WARNING, self) == wx.YES:
-                    os.startfile(self.camera_mod.CAMERA_PRIVACY_PAGE)
+                    open_file(self.camera_mod.CAMERA_PRIVACY_PAGE)
             else:
                 wx.MessageBox(error, "Scan with camera", wx.ICON_WARNING, self)
             self.capture_btn.SetFocus()

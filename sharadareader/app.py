@@ -8,14 +8,13 @@ import re
 import shutil
 import threading
 import time
-import webbrowser
 from pathlib import Path
 
 import wx
 
-from . import exporters, native, updates
+from . import exporters, native, updates, winfocus
 from .config import (APP_NAME, APP_TAGLINE, APP_VERSION, LOG_FILE_NAME, PROGRAM_DIR, explorer_path,
-                     is_packaged, log_dir)
+                     is_packaged, log_dir, open_file, open_url)
 from .dialogs import (FIND_ALL, FIND_NEXT, REPLACE, REPLACE_ALL, BrailleDialog, ChoiceListDialog,
                       ProgressWindow, TrainingLinesDialog,
                       ElementsDialog, FeedbackDialog, FindDialog, FindState, OcrConfigDialog,
@@ -33,6 +32,7 @@ from .ocr import (ENGINE_TITLES, OcrCancelled, create_engine, job_config, recogn
 from .ocr.indic import INDIC, SCRIPT_DEFAULT_LANG, dominant_script
 from .i18n import tr
 from .speech import Speaker
+from .watchdog import FreezeWatch
 
 log = logging.getLogger(__name__)
 MANUAL = PROGRAM_DIR / "docs" / "user_manual.html"
@@ -159,6 +159,7 @@ class MainFrame(wx.Frame):
     def __init__(self, config, files=()):
         super().__init__(None, title=APP_NAME, size=(1100, 780))
         self.config = config
+        self._on_return: list = []       # work that waits until the user is back in the program
         self.lib = native.lib()
         native.keep_lines = bool(config["general"].get("keep_line_breaks", True))
         self.speaker = Speaker(config)
@@ -203,6 +204,17 @@ class MainFrame(wx.Frame):
         self.reader = ReadAloud(self)
         self.Bind(wx.EVT_CLOSE, self.on_close)
         self.Bind(wx.EVT_ACTIVATE, self._on_activate)
+        app = wx.GetApp()
+        if app:
+            app.Bind(wx.EVT_ACTIVATE_APP, self._on_activate_app)
+        # a note in the log when the window stops answering, with where it is stuck
+        self._freeze_watch = FreezeWatch()
+        self._beat = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, lambda e: self._freeze_watch.beat(), self._beat)
+        self._beat.Start(1000)
+        self._freeze_watch.start()
+        self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)
+        self.Bind(wx.EVT_ICONIZE, self._on_iconize)
         self.SetDropTarget(_Drop(self))
         self.show_welcome()
         if files:
@@ -270,6 +282,10 @@ class MainFrame(wx.Frame):
             ("Save as &DAISY book...", self.on_save_daisy,
              "Make a DAISY 2.02 talking book: the text with its audio in MP3 or WAV, split by headings or "
              "pages, with its title, author and language"),
+            None,
+            ("Con&vert files (pandoc)...\tCtrl+Shift+M", self.on_convert,
+             "Convert Word, text, RTF, LaTeX, HTML, Markdown, EPUB and other files into another "
+             "format with pandoc, also writing their text in another script"),
             None,
             ("Proper&ties\tAlt+Enter", self.on_properties, "Information about the document"),
             None,
@@ -432,6 +448,10 @@ class MainFrame(wx.Frame):
             ("Read &aloud / pause\tF5", lambda e: self.reader.toggle(), "Read from the cursor"),
             ("St&op reading\tShift+F5", lambda e: self.reader.stop(), "Stop reading aloud"),
             None,
+            ("Trans&literate...\tCtrl+Shift+Y", self.on_transliterate,
+             "Write the selected text, this page, the whole document or text you type in another "
+             "script: Kannada, Devanagari, Telugu, Tamil, Malayalam and more, or Roman letters"),
+            None,
             ("Statist&ics\tCtrl+Shift+Q", self.on_statistics, "Words, sentences and reading time"),
             ("&Preferences...\tCtrl+,", self.on_preferences,
              "General, view, speech, saving and image settings"),
@@ -442,12 +462,13 @@ class MainFrame(wx.Frame):
             None,
             ("Send &feedback...", self.on_feedback, "Report a problem or an idea"),
             ("Save &log...", self.on_save_log, "Save the log file for support"),
-            ("&Open log folder", lambda e: os.startfile(str(explorer_path(log_dir()))), "Folder with the log files"),
+            ("&Open log folder", lambda e: open_file(str(explorer_path(log_dir()))), "Folder with the log files"),
             None,
             ("Check for &updates...", self.on_check_updates, "Look for a newer version on GitHub"),
             ("&About Sharada Reader", self.on_about, "Version information"),
         ]), "&Help")
         self.SetMenuBar(mb)
+        self._guard_menus()
         self._items["Use trained models"].Check(bool(self.config["ocr"].get("use_trained_models", True)))
 
     # ==================================================================
@@ -797,8 +818,9 @@ class MainFrame(wx.Frame):
         else:
             err = "the document did not load in time"
         if not ready:
-            wx.MessageBox(f"The document view could not be shown ({err}). The page view is used.",
-                          APP_NAME, wx.ICON_WARNING, self)
+            self._when_back(wx.MessageBox,
+                            f"The document view could not be shown ({err}). The page view is used.",
+                            APP_NAME, wx.ICON_WARNING, self)
             self.docview.show(False)
             item and item.Check(False)
             return False
@@ -825,7 +847,90 @@ class MainFrame(wx.Frame):
         the window looked locked: keys went nowhere and the screen reader said nothing."""
         evt.Skip()
         if evt.GetActive():
-            wx.CallAfter(self._restore_focus)
+            wx.CallAfter(self._back_in_program)
+
+    def _on_activate_app(self, evt):
+        evt.Skip()
+        if evt.GetActive() and self:
+            wx.CallAfter(self._back_in_program)
+
+    def _back_in_program(self):
+        """The user is back in Sharada Reader. A dialog that opened while another program was in
+        front never got the focus, yet it blocks the main window: the window then took no keys
+        and could not even be closed. Bring that dialog to the front; otherwise run what waited
+        for the user (see _when_back) and give the keyboard back to the document."""
+        if not self:
+            return
+        if winfocus.bring_forward_blocking_window(self.GetHandle()):
+            return
+        if self._on_return and self.IsActive():
+            jobs, self._on_return = self._on_return, []
+            for fn, args in jobs:
+                wx.CallLater(400, fn, *args)
+        self._restore_focus()
+
+    def _when_back(self, fn, *args, attention: bool = True):
+        """Run fn now when the user is in this window, otherwise when they come back to it.
+        A dialog opened while another program is in front cannot take the focus and locks the
+        main window, so messages the program shows by itself wait for the user."""
+        app = wx.GetApp()
+        if self.IsActive() and (app is None or app.IsActive()):
+            fn(*args)
+            return
+        self._on_return.append((fn, args))
+        if attention:
+            try:
+                self.RequestUserAttention()            # the taskbar button flashes
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _when_view_free(self, fn, *args, tries: int = 0):
+        """Run fn once no call to the document view is waiting for its answer."""
+        if not self:
+            return
+        if self.docview.busy and tries < 1200:
+            wx.CallLater(50, self._when_view_free, fn, *args, tries=tries + 1)
+            return
+        fn(*args)
+
+    def _guard_menus(self):
+        """Bound last, so it is asked first (wx asks the latest binding first)."""
+        self.Unbind(wx.EVT_MENU, handler=self._menu_guard)
+        self.Bind(wx.EVT_MENU, self._menu_guard)
+
+    def _menu_guard(self, evt):
+        """A command that arrives while a call to the document view waits for its answer runs
+        right after that answer. Run at once, its own call to the page could never be answered
+        and the window froze for good."""
+        if self.docview.busy:
+            again = wx.CommandEvent(evt.GetEventType(), evt.GetId())
+            again.SetInt(evt.GetInt())
+            again.SetEventObject(self)
+            wx.CallLater(50, self._when_view_free, wx.PostEvent, self.GetEventHandler(), again)
+            return
+        evt.Skip()
+
+    def _on_destroy(self, evt):
+        evt.Skip()
+        if evt.GetEventObject() is self:
+            self._freeze_watch.stop()
+            if self._beat.IsRunning():
+                self._beat.Stop()
+
+    def _on_iconize(self, evt):
+        """Restored from the taskbar: lay the window out again, redraw the document view (Edge
+        may have stopped drawing it while the window was minimised) and give back the focus."""
+        evt.Skip()
+        if not evt.IsIconized():
+            wx.CallAfter(self._after_restore)
+
+    def _after_restore(self):
+        if not self or self.IsIconized():
+            return
+        self.Layout()
+        if self.doc_mode and self.docview.wv:
+            self.docview.wv.Refresh()
+        self._restore_focus()
 
     def _restore_focus(self):
         if not self or not self.IsActive() or wx.GetActiveWindow() not in (None, self):
@@ -910,7 +1015,7 @@ class MainFrame(wx.Frame):
         elif t == "menu":
             wx.CallAfter(self._open_menu, msg.get("k", ""))
         elif t == "ctx":
-            wx.CallAfter(self.on_context_menu, None)
+            wx.CallAfter(self._when_view_free, self.on_context_menu, None)
         elif t == "say":
             self.announce(msg.get("text", ""))
         elif t == "caret":
@@ -919,7 +1024,7 @@ class MainFrame(wx.Frame):
         elif t == "dirty":
             self.update_title()
         elif t == "open":
-            wx.CallAfter(self.open_path, msg.get("path", ""))
+            wx.CallAfter(self._when_view_free, self.open_path, msg.get("path", ""))
 
     def _open_menu(self, key: str):
         """Alt, F10 or Alt+letter pressed in the document view: open the menu bar (the Edge
@@ -1109,7 +1214,14 @@ class MainFrame(wx.Frame):
             self._ocr_pending = None
             self.ocr_cancel.set()
             self.ocr_thread.join(30)
-        self.sync_page()
+        try:
+            self.sync_page()
+        except RuntimeError:
+            log.warning("closing: the document view did not give its text", exc_info=True)
+            if wx.MessageBox("The document view does not answer, so its latest changes cannot be "
+                             "read. Close the document anyway?", APP_NAME,
+                             wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
+                return False
         if self.doc.modified:
             ocr = any(p.source == "ocr" for p in self.doc.pages)
             what = "the recognised text of" if ocr else "the changes to"
@@ -1137,7 +1249,12 @@ class MainFrame(wx.Frame):
         return True
 
     def on_close(self, evt):
-
+        if self.docview.busy and evt.CanVeto():
+            # a call to the document view waits for its answer (at most a minute, and the
+            # window keeps working meanwhile): close as soon as it has it
+            evt.Veto()
+            wx.CallLater(150, self._when_view_free, self.Close)
+            return
         if not self.close_document() and evt.CanVeto():
             evt.Veto()
             return
@@ -1972,7 +2089,8 @@ class MainFrame(wx.Frame):
                 wx.TheClipboard.SetData(wx.TextDataObject(text.replace("\v", "\n")))
             finally:
                 wx.TheClipboard.Close()
-            self.announce(f"{what} copied, {len(text.split())} words")
+            self.announce(tr("{what} copied, {count} words").format(
+                what=tr(what), count=len(text.split())))
 
     def on_copy_page(self, evt):
         if self.doc and self.doc_mode:
@@ -2060,6 +2178,7 @@ class MainFrame(wx.Frame):
                 continue
             it = menu.Append(wx.ID_ANY, label)
             self.Bind(wx.EVT_MENU, fn, it)
+        self._guard_menus()
         self.PopupMenu(menu)
         menu.Destroy()
 
@@ -2693,8 +2812,9 @@ class MainFrame(wx.Frame):
             return
         if errors:
             first = errors[0]
-            wx.MessageBox(f"OCR finished {done} of {total} page(s).\nPage {first[0] + 1}: {first[1]}",
-                          "OCR", wx.ICON_WARNING, self)
+            self._when_back(wx.MessageBox,
+                            f"OCR finished {done} of {total} page(s).\nPage {first[0] + 1}: {first[1]}",
+                            "OCR", wx.ICON_WARNING, self)
         elif background:
             self.announce(f"Recognition in the background finished: {done} page(s) recognised.",
                           interrupt=False)          # does not cut off what is being read
@@ -3034,7 +3154,7 @@ class MainFrame(wx.Frame):
             self.announce("Select some text first")
             wx.Bell()
             return
-        webbrowser.open(search_url(self.config, q, kind))
+        open_url(search_url(self.config, q, kind))
         self.announce(f"Opening browser for {q[:60]}")
 
     def on_web_config(self, evt):
@@ -3063,6 +3183,219 @@ class MainFrame(wx.Frame):
             lines += [f"  Headings: {heads}", f"  Tables: {tables}",
                       f"  Pages without text: {empty}", f"  Pages recognised with OCR: {ocrp}"]
         TextInfoDialog(self, "Document statistics", "\n".join(lines)).ShowModal()
+
+    # ------------------------------------------------------------------
+    # convert files, transliterate
+    # ------------------------------------------------------------------
+    def on_convert(self, evt):
+        from .convert import can_convert
+        from .convertdlg import run_convert_dialog
+        files = []
+        if self.doc and self.doc.path and can_convert(self.doc.path):
+            self.sync_page()
+            if self.doc.modified or (self.doc_mode and self.docview.is_modified()):
+                ans = wx.MessageBox("The file on the disk is converted, and this document has "
+                                    "changes that are not saved. Save them first?", APP_NAME,
+                                    wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION, self)
+                if ans == wx.CANCEL or (ans == wx.YES and not self.save()):
+                    return
+            files.append(self.doc.save_path if self.doc.save_path and
+                         can_convert(self.doc.save_path) else self.doc.path)
+        run_convert_dialog(self, self.config, files)
+
+    def _document_preview(self, limit: int) -> str:
+        """The beginning of the document's text (only pages already read)."""
+        if self.doc_mode:
+            return (self.docview.call("flat") or "")[:limit]
+        parts, size = [], 0
+        for i in range(self.doc.page_count):
+            if size >= limit:
+                break
+            page = self.doc.pages[i]
+            if page.blocks is None and i > self.page_index + 3:
+                break
+            text = page_display_text(self.doc.ensure_page(i).blocks or [])
+            parts.append(text)
+            size += len(text)
+        return "\n\n".join(parts)[:limit]
+
+    def on_transliterate(self, evt):
+        from .convertdlg import (PREVIEW_CHARS, TR_COPY, TR_REPLACE, TR_SAVE,
+                                 TransliterateDialog)
+        texts = {}
+        if self.doc:
+            try:
+                sel = self._selected_text()
+                if sel:
+                    texts["selection"] = sel.replace("\v", "\n")
+                if not self.doc_mode and not self.view.placeholder:
+                    texts["page"] = self.view.value().replace("\v", "\n")
+                texts["document"] = self._document_preview(PREVIEW_CHARS).replace("\v", "\n")
+            except RuntimeError as exc:                 # the document view is not ready
+                log.info("transliterate: %s", exc)
+        dlg = TransliterateDialog(self, self.config, texts, self.doc_mode)
+        action = dlg.ShowModal()
+        scope, typed, fn = dlg.scope_key, dlg.typed_text, dlg.transliterate
+        target, source = dlg.target_key, dlg.source_key
+        digits = dlg.digits.GetValue()
+        dlg.Destroy()
+        if action not in (TR_COPY, TR_REPLACE, TR_SAVE):
+            return
+        from . import translit
+        name = tr(translit.label(target))
+        try:
+            if action == TR_COPY:
+                if scope == "document":
+                    pages = self._translit_document(target, source, digits)
+                    if pages is None:
+                        return
+                    text = "\n\n".join(page_display_text(p) for p, _ in pages)
+                elif scope == "typed":
+                    text = fn(typed)
+                else:
+                    text = fn(texts.get(scope, ""))
+                self._clip(text, "Transliterated text")
+            elif action == TR_REPLACE:
+                self._translit_replace(scope, fn, target, source, digits, name)
+            else:
+                self._translit_save(scope, fn, typed, texts, target, source, digits, name)
+        except ValueError as exc:
+            wx.MessageBox(str(exc), "Transliterate", wx.ICON_ERROR, self)
+
+    def _translit_document(self, target, source, digits):
+        """Every page's blocks and notes, transliterated: [(blocks, notes), ...] or None."""
+        from .translit import transliterate_blocks, transliterate_notes
+        self.sync_page()
+        if not self.load_all_pages():
+            return None
+        doc = self.doc
+
+        def work(progress, cancel):
+            out = []
+            for i, p in enumerate(doc.pages):
+                if cancel.is_set():
+                    return None
+                progress(i, doc.page_count, "Transliterating")
+                out.append((transliterate_blocks(p.blocks or [], target, source, digits),
+                            transliterate_notes(p.notes, target, source, digits)))
+            return out
+
+        return run_with_progress(self, "Transliterate", "Transliterating", work, delay=0.5)
+
+    def _translit_replace(self, scope, fn, target, source, digits, name):
+        from .translit import transliterate_blocks, transliterate_notes
+        if not self.doc:
+            return
+        if scope == "selection":
+            if self.doc_mode:
+                a, b = self.docview.call("selection")
+                if a == b:
+                    return
+                flat = self.docview.call("flat") or ""
+                new = fn(flat[a:b])
+                self.docview.call("replace", [[a, b - a, new]])
+            else:
+                value = self.view.value()
+                a, b = self.view.selection()
+                if a == b or self.view.placeholder:
+                    return
+                new = fn(value[a:b])
+                self.view.ctrl.Replace(self.view.to_ctrl(a, value), self.view.to_ctrl(b, value),
+                                       new)
+                self.view.dirty = True
+                self.view.select(a, a + len(new))
+            self.update_title()
+            self.announce(tr("Selection written in {name}").format(name=name))
+            return
+        question = (tr("Write the text of this page in {name}?") if scope == "page" else
+                    tr("Write the text of the whole document in {name}?")).format(name=name)
+        if wx.MessageBox(question + " " + tr("To keep the original, save the result with Save "
+                                             "as under another name afterwards."),
+                         "Transliterate", wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            return
+        if scope == "page" and not self.doc_mode:
+            self.sync_page()
+            page = self.doc.ensure_page(self.page_index)
+            if not page.blocks:
+                return
+            caret = self.view.caret()
+            page.blocks = transliterate_blocks(page.blocks, target, source, digits)
+            page.notes = transliterate_notes(page.notes, target, source, digits)
+            page.source = "edited"
+            self.doc.modified = True
+            self.render_current(caret=min(caret, len(self.view.value())))
+            self.update_title()
+            self.announce(tr("Page written in {name}").format(name=name))
+            return
+        in_doc_view = self.doc_mode
+        if in_doc_view:
+            self.leave_doc_mode(render=True)
+        pages = self._translit_document(target, source, digits)
+        if pages is not None:
+            for p, (blocks, notes) in zip(self.doc.pages, pages):
+                if p.blocks:
+                    p.blocks, p.notes, p.source = blocks, notes, "edited"
+            self.doc.footnotes = transliterate_notes(self.doc.footnotes, target, source, digits)
+            self.doc.modified = True
+        if in_doc_view:
+            self.enter_doc_mode(announce=False)
+        else:
+            self.render_current()
+        self.update_title()
+        if pages is not None:
+            self.announce(tr("Document written in {name}").format(name=name))
+
+    def _translit_save(self, scope, fn, typed, texts, target, source, digits, name):
+        from .importers import text_to_blocks
+        from .translit import transliterate_blocks, transliterate_notes
+        notes = None
+        if scope == "document":
+            pages = self._translit_document(target, source, digits)
+            if pages is None:
+                return
+            blocks = [list(b) + [Block(PARAGRAPH, f"[{lab}] {t}") for lab, t in n.items()]
+                      for b, n in pages]
+            notes = transliterate_notes(self.doc.footnotes, target, source, digits)
+        elif scope == "page" and self.doc and not self.doc_mode:
+            self.sync_page()
+            page = self.doc.ensure_page(self.page_index)
+            blocks = [transliterate_blocks(page.blocks or [], target, source, digits)]
+        else:
+            blocks = [text_to_blocks(fn(typed if scope == "typed" else texts.get(scope, "")))]
+        ex = self.config["export"]
+        keys = [k for k, _, _ in exporters.FORMATS if k != "brf"]
+        fmts = [f for f in exporters.FORMATS if f[0] != "brf"]
+        last = ex.get("last_format", "docx")
+        last = last if last in keys else "docx"
+        src = (self.doc.save_path or self.doc.path) if self.doc else ""
+        stem = (Path(self.doc.path).stem if self.doc else "Text") + f" - {name}"
+        with wx.FileDialog(self, tr("Save the transliterated text as"),
+                           defaultDir=os.path.dirname(src) if src else "",
+                           defaultFile=stem + dict((k, e) for k, _, e in fmts)[last],
+                           wildcard="|".join(f"{d}|*{e}" for _, d, e in fmts),
+                           style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as d:
+            d.SetFilterIndex(keys.index(last))
+            if d.ShowModal() != wx.ID_OK:
+                return
+            path, fmt = d.GetPath(), keys[d.GetFilterIndex()]
+        want = dict((k, e) for k, _, e in fmts)[fmt]
+        if exporters.format_for_path(path, "") != fmt:
+            path += want
+        if self.doc and os.path.normcase(os.path.abspath(path)) == \
+                os.path.normcase(os.path.abspath(self.doc.path)):
+            wx.MessageBox("Choose another name: this is the document's own file.",
+                          "Transliterate", wx.ICON_INFORMATION, self)
+            return
+        title = self.doc.title if self.doc else stem
+        try:
+            with wx.BusyCursor():
+                exporters.export(blocks, path, fmt, title, self.config, notes=notes)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("saving the transliteration failed")
+            wx.MessageBox(f"Could not save {os.path.basename(path)}:\n{exc}", APP_NAME,
+                          wx.ICON_ERROR, self)
+            return
+        self.announce(f"Saved {os.path.basename(path)}")
 
     def on_properties(self, evt):
         if not self.doc:
@@ -3105,7 +3438,7 @@ class MainFrame(wx.Frame):
     # ==================================================================
     def on_manual(self, evt):
         if MANUAL.exists():
-            os.startfile(str(MANUAL))
+            open_file(str(MANUAL))
         else:
             wx.MessageBox(f"The manual was not found at {MANUAL}", APP_NAME, wx.ICON_WARNING, self)
 
@@ -3181,15 +3514,18 @@ class MainFrame(wx.Frame):
     def _offer_update(self, rel, automatic: bool = False):
         if not self:
             return
-        if automatic and wx.GetActiveWindow() not in (None, self):
-            wx.CallLater(30000, self._offer_update, rel, True)   # a dialog is open: wait for it
+        if automatic and not (self.IsActive() and wx.GetApp().IsActive()):
+            # another program is in front, or one of our dialogs is open: offer it when the
+            # user is back in this window (shown now, it could not take the focus and the
+            # window would be locked behind it)
+            self._when_back(self._offer_update, rel, True, attention=False)
             return
         dlg = UpdateDialog(self, rel, APP_VERSION)
         dlg.ShowModal()
         choice = dlg.choice
         dlg.Destroy()
         if choice == "page":
-            webbrowser.open(rel.page)
+            open_url(rel.page)
         elif choice == "skip":
             self.config["general"]["skip_update_version"] = rel.version
             self.config.save()
@@ -3209,7 +3545,7 @@ class MainFrame(wx.Frame):
             log.warning("update download failed: %s", exc)
             if wx.MessageBox(f"{exc}\n\nOpen the release page in your web browser instead?",
                              "Download update", wx.YES_NO | wx.ICON_ERROR, self) == wx.YES:
-                webbrowser.open(rel.page)
+                open_url(rel.page)
             return
         if wx.MessageBox(f"The setup of Sharada Reader {rel.version} is saved as {path}.\n\n"
                          "Close Sharada Reader and start the setup now?", "Download update",
@@ -3217,7 +3553,7 @@ class MainFrame(wx.Frame):
             self.announce("The setup is in your Downloads folder")
             return
         try:
-            os.startfile(str(path))
+            open_file(str(path))
         except OSError as exc:
             wx.MessageBox(f"The setup could not be started: {exc}", "Download update",
                           wx.ICON_ERROR, self)

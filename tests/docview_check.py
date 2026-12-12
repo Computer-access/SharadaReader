@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import time
 import traceback
 import webbrowser
 from pathlib import Path
@@ -203,6 +204,42 @@ def run():
     f.open_path(str(long_doc))
     check(f.doc_mode and f.docview.call("pageAt") == 3, "opened again at page 3")
     f._restore_focus()                                   # back from another program: no error
+    f._back_in_program()
+    # a call to the page made from an event handled while another call waits for its answer
+    # is refused at once: it used to wait forever and freeze the whole window
+    from sharadareader.docview import DocViewBusy
+    inner: list = []
+
+    def nested():
+        try:
+            inner.append(f.docview.call("pageAt"))
+        except DocViewBusy:
+            inner.append("busy")
+
+    wx.CallAfter(nested)
+    outer = f.docview.call("flat")
+    for _ in range(20):
+        wx.Yield()
+    check(bool(outer) and inner == ["busy"], f"a call inside another call is refused: {inner}")
+    # a menu command that arrives during such a wait runs right after it
+    ran: list = []
+    test_id = wx.NewIdRef()
+    f.Bind(wx.EVT_MENU, lambda e: ran.append(f.docview.busy), id=test_id)
+    f._guard_menus()                                    # stays the first to be asked
+    wx.CallAfter(lambda: wx.PostEvent(f.GetEventHandler(), wx.CommandEvent(wx.wxEVT_MENU, int(test_id))))
+    f.docview.call("flat")
+    end = time.time() + 5
+    while not ran and time.time() < end:
+        wx.Yield()
+        time.sleep(0.02)
+    check(ran == [0], f"a menu command during a page call runs after it: {ran}")
+    f.Unbind(wx.EVT_MENU, id=test_id)
+    # a message the program shows by itself waits while another program is in front
+    if not f.IsActive():
+        before = len(_msgs)
+        f._when_back(wx.MessageBox, "test message", "t", wx.OK, f)
+        check(len(_msgs) == before and f._on_return, "message kept for when the user comes back")
+        f._on_return.clear()
     # page by page: a visible "Page N" line at every page start, never part of the saved text
     shown = f.docview.call("flat") or ""
     check("Page 2" in shown and f"Page {f.docview.pages}" in shown, "every page start shows 'Page N'")

@@ -570,6 +570,7 @@ class TranslationTests(unittest.TestCase):
             self.assertEqual(i18n.tr("Page 5 of 20"), "ಪುಟ 5 / 20")       # pattern
             self.assertEqual(i18n.tr("O&CR"), "O&CR")                      # same in Kannada
             self.assertEqual(i18n.tr("Not in the catalog"), "Not in the catalog")
+            self.assertEqual(i18n.tr("Saved C:\\a & b.docx"), "ಉಳಿಸಲಾಗಿದೆ: C:\\a & b.docx")
             self.assertTrue(i18n.load("hi"))
             self.assertEqual(i18n.tr("&Help"), "सहायता (&H)")
             import json
@@ -579,6 +580,115 @@ class TranslationTests(unittest.TestCase):
         finally:
             i18n.load("en")
         self.assertEqual(i18n.tr("&File"), "&File")
+
+
+class TranslitTests(unittest.TestCase):
+    def test_scripts(self):
+        from sharadareader.translit import transliterate as t
+        self.assertEqual(t("ಕನ್ನಡ", "devanagari"), "कन्नड")
+        self.assertEqual(t("कन्नड", "kannada"), "ಕನ್ನಡ")
+        self.assertEqual(t("संस्कृतम्", "iast"), "saṃskṛtam")
+        self.assertEqual(t("संस्कृतम्", "hk"), "saMskRtam")
+        self.assertEqual(t("saṃskṛtam", "devanagari", "iast"), "संस्कृतम्")
+        self.assertEqual(t("rAmAyaNa", "kannada", "hk"), "ರಾಮಾಯಣ")
+        self.assertEqual(t("kShatriya GYAna", "devanagari", "itrans"), "क्षत्रिय ज्ञान")
+        self.assertEqual(t("Hello ಕನ್ನಡ 123 ೧೨೩", "telugu"), "Hello కన్నడ 123 ౧౨౩")
+        self.assertEqual(t("123", "kannada", digits=True), "೧೨೩")
+        self.assertEqual(t("ಎರಡು", "devanagari"), "ऎरडु")           # short e kept
+        self.assertEqual(t("ಎರಡು", "tamil"), "எரடு")
+        with self.assertRaises(ValueError):
+            t("x", "klingon")
+
+    def test_round_trips(self):
+        from sharadareader.translit import SCRIPTS, transliterate as t
+        text = "भारत देश महान् है। कृष्ण ज्ञान श्री"
+        for key in ("kannada", "telugu", "gujarati", "iast", "hk", "itrans", "slp1", "iso"):
+            there = t(text, key)
+            back = t(there, "devanagari", "auto" if key in SCRIPTS else key)
+            self.assertEqual(back, text, key)
+
+    def test_blocks_keep_formatting(self):
+        from sharadareader.translit import transliterate_blocks
+        b = [Block(PARAGRAPH, "ಕನ್ನಡ ನಾಡು", runs=[["ಕನ್ನಡ ", BOLD], ["ನಾಡು", 0]]),
+             Block(TABLE, rows=[["ಒಂದು", "2"]])]
+        out = transliterate_blocks(b, "devanagari")
+        self.assertEqual(out[0].runs, [["कन्नड ", BOLD], ["नाडु", 0]])
+        self.assertEqual(out[1].rows, [["ऒंदु", "2"]])
+        self.assertEqual(b[0].text, "ಕನ್ನಡ ನಾಡು")                    # the original stays
+
+
+class ConvertTests(unittest.TestCase):
+    def setUp(self):
+        from sharadareader import convert
+        self.convert = convert
+        self.exe = convert.find_pandoc()
+        if not self.exe:
+            self.skipTest("pandoc is not installed")
+        self.dir = TMP / "convert"
+        self.dir.mkdir(exist_ok=True)
+
+    def test_formats(self):
+        c = self.convert
+        tex = self.dir / "paper.tex"
+        tex.write_text("\\documentclass{article}\\begin{document}\\section{Intro}\n"
+                       "Hello \\textbf{world}.\n\\end{document}\n", "utf-8")
+        docx, _ = c.convert(str(tex), "docx")
+        self.assertEqual(docx.name, "paper.docx")
+        rtf, _ = c.convert(str(tex), "rtf")
+        self.assertTrue(rtf.read_text("latin-1").startswith("{\\rtf1"))
+        txt, _ = c.convert(str(docx), "txt")
+        self.assertIn("Hello world.", txt.read_text("utf-8"))
+        rtf2, _ = c.convert(str(docx), "rtf")
+        self.assertEqual(rtf2.name, "paper (2).rtf")                   # never over a file
+        back, _ = c.convert(str(txt), "docx", str(self.dir / "from text.docx"))
+        doc = importers.load_document(str(back), Config(TMP / "cv.json"))
+        self.assertIn("Hello world.", doc.ensure_page(0).text())
+
+    def test_text_and_transliteration(self):
+        c = self.convert
+        src = self.dir / "kannada.txt"
+        src.write_bytes("ಕನ್ನಡ ನಾಡು\nಎರಡನೇ ಸಾಲು\n\n<b> & co\n".encode("utf-8"))
+        out, _ = c.convert(str(src), "txt", str(self.dir / "deva.txt"),
+                           translit_to="devanagari")
+        self.assertEqual(out.read_bytes().decode("utf-8").split("\r\n")[:4],
+                         ["कन्नड नाडु", "ऎरडने सालु", "", "<b> & co"])
+        html, _ = c.convert(str(src), "html")
+        self.assertIn("ಕನ್ನಡ", html.read_text("utf-8"))
+        rtf, _ = c.convert(str(src), "rtf")                 # a font with Indian letters
+        data = rtf.read_text("latin-1")
+        self.assertIn("Nirmala UI;", data)
+        self.assertNotIn("\\b \\fs36 kannada", data)       # the file name is no title
+
+    def test_errors(self):
+        c = self.convert
+        with self.assertRaises(c.ConvertError):
+            c.convert(str(self.dir / "missing.docx"), "txt")
+        bad = self.dir / "bad.xyz"
+        bad.write_text("x")
+        with self.assertRaises(c.ConvertError):
+            c.convert(str(bad), "txt")
+        with self.assertRaises(c.ConvertError):
+            c.convert(str(bad), "nope")
+
+
+class PandocReleaseTests(unittest.TestCase):
+    def test_parse(self):
+        from sharadareader import convert
+        rel = convert.parse_pandoc_release({"tag_name": "3.6", "assets": [
+            {"name": "pandoc-3.6-arm64-macOS.zip", "browser_download_url": "https://github.com/a"},
+            {"name": "pandoc-3.6-windows-x86_64.msi", "browser_download_url": "https://github.com/b"},
+            {"name": "pandoc-3.6-windows-x86_64.zip", "browser_download_url": "https://github.com/c",
+             "size": 5, "digest": "sha256:ABC"}]})
+        self.assertEqual((rel.url, rel.size, rel.sha256), ("https://github.com/c", 5, "abc"))
+        with self.assertRaises(convert.ConvertError):
+            convert.parse_pandoc_release({"tag_name": "3.6", "assets": []})
+
+    def test_find(self):
+        from sharadareader import convert
+        exe = TMP / "fake" / convert.EXE
+        exe.parent.mkdir(exist_ok=True)
+        exe.write_text("")
+        self.assertEqual(convert.find_pandoc(str(exe.parent)), exe)      # the chosen one first
 
 
 class UpdateTests(unittest.TestCase):
@@ -2054,6 +2164,22 @@ class GuiSmokeTest(unittest.TestCase):
             o = daisy._collect()
             self.assertEqual((o["title"], o["lang"], o["book_folder"]), ("Book", "kn", "Book - DAISY"))
             daisy.Destroy()
+            # File, Convert files and Tools, Transliterate
+            from sharadareader import convertdlg
+            conv = convertdlg.ConvertDialog(frame, cfg, [str(path)])
+            self.assertEqual(conv.paths, [str(path)])
+            conv.Destroy()
+            tdlg = convertdlg.TransliterateDialog(frame, cfg, {"selection": "ಕನ್ನಡ",
+                                                               "document": "ಕನ್ನಡ ನಾಡು"})
+            tdlg.target.SetSelection([k for k, _ in tdlg.targets].index("devanagari"))
+            tdlg._update()
+            self.assertEqual(tdlg.result.GetValue(), "कन्नड")
+            self.assertEqual([k for k, _ in tdlg.scopes], ["selection", "document", "typed"])
+            tdlg.Destroy()
+            self.assertNotEqual(frame.GetMenuBar().FindMenuItem("Tools", "Transliterate..."),
+                                wx.NOT_FOUND)
+            self.assertNotEqual(frame.GetMenuBar().FindMenuItem("File", "Convert files (pandoc)..."),
+                                wx.NOT_FOUND)
             self.assertIn("{query}", dialogs.SEARCH_ENGINES["Google"])
             self.assertIn("q=odu+reader", dialogs.search_url(cfg, "odu reader"))
         finally:
@@ -2916,6 +3042,42 @@ class BumpVersionTests(unittest.TestCase):
         text = "# Changelog\n\n## 4.5.0 - 2026-12-11\n\n- Old.\n"
         self.assertEqual(self.bv.changelog(text, "4.6.0", "2030-01-02"),
                          "# Changelog\n\n## 4.6.0 - 2030-01-02\n\n## 4.5.0 - 2026-12-11\n\n- Old.\n")
+
+
+class FreezeTests(unittest.TestCase):
+    """The window must never stay locked: a waiting dialog is found, and a stuck window is
+    written to the log with where it was stuck."""
+
+    def test_blocking_dialog_is_found(self):
+        from sharadareader.winfocus import pick_blocking_window
+        owners = {11: 1, 12: 11, 13: 0, 14: 1}         # 12 belongs to a dialog of the window
+        get_owner = owners.get
+        wins = [(13, True, True), (12, True, True), (11, True, False), (1, True, False)]
+        self.assertEqual(pick_blocking_window(wins, 1, get_owner), 12)
+        # hidden or disabled windows, and windows of other owners, are not it
+        self.assertIsNone(pick_blocking_window([(13, True, True), (14, False, True), (11, True, False)],
+                                               1, get_owner))
+        self.assertIsNone(pick_blocking_window([], 1, get_owner))
+
+    def test_freeze_watch_logs_once_and_when_back(self):
+        from sharadareader.watchdog import FreezeWatch
+        now = [100.0]
+        w = FreezeWatch(limit=10, clock=lambda: now[0])
+        w.beat()
+        now[0] = 105
+        self.assertIsNone(w.check())
+        now[0] = 112
+        with self.assertLogs("sharadareader.watchdog", "WARNING") as logs:
+            self.assertEqual(w.check(), "stuck")
+        self.assertIn("has not answered for 12 seconds", logs.output[0])
+        self.assertIn("test_freeze_watch_logs_once_and_when_back", logs.output[0])   # where
+        now[0] = 130
+        self.assertIsNone(w.check())                     # said once, not every check
+        w.beat()
+        with self.assertLogs("sharadareader.watchdog", "WARNING") as logs:
+            self.assertEqual(w.check(), "back")
+        self.assertIn("answers again after 30 seconds", logs.output[0])
+        self.assertIsNone(w.check())
 
 
 if __name__ == "__main__":

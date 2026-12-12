@@ -1,4 +1,9 @@
-"""Entry point: python -m sharadareader [document]"""
+"""Entry point: python -m sharadareader [document]
+
+    --convert FILE...            the Convert files window for the files
+    --convert-to FORMAT FILE...  convert the files into FORMAT (docx, txt, rtf, html, md, odt,
+                                 tex, epub...) next to them (the right-click menu of Explorer)
+"""
 from __future__ import annotations
 
 import logging
@@ -45,6 +50,11 @@ def main(argv=None) -> int:
     config = Config()
     from . import i18n                       # before any window: menus, dialogs, messages
     i18n.install(config["general"].get("ui_language", "en"))
+    if argv[:1] in (["--convert"], ["--convert-to"]):   # the right-click menu of Explorer
+        from .convertdlg import command_line
+        code = command_line(config, argv)
+        log.info("exit (convert)")
+        return code
     from .app import MainFrame
     frame = MainFrame(config, [a for a in argv if not a.startswith("-")])
     frame.Show()

@@ -217,6 +217,26 @@ line is normal text.</p>
 italic or a heading as a whole. To make a table, put cells on one line separated by Tab. For bold
 or italic single words, numbered lists and real tables, use the document view
 (<kbd>Ctrl+Shift+E</kbd>).</p>
+<h3 id="translit">Transliteration: writing text in another script</h3>
+<p><em>Tools, Transliterate</em> (<kbd>Ctrl+Shift+Y</kbd>) writes text in another script, for
+example Kannada as Devanagari, Devanagari as Kannada or Telugu, or any of them in Roman letters. In the
+window:</p>
+<ul>
+<li><em>Text to transliterate</em>: the selected text, this page, the whole document, or text you
+type or paste into the <em>Text</em> box.</li>
+<li><em>From</em>: <em>Any Indian script</em> finds the script by itself; choose IAST, ISO 15919,
+Harvard-Kyoto, ITRANS or SLP1 when the text is in Roman letters.</li>
+<li><em>Into</em>: Devanagari, Kannada, Telugu, Tamil, Malayalam, Bengali, Gujarati, Gurmukhi, Odia,
+or one of the Roman schemes.</li>
+<li><em>Write the numbers 0-9 in the script's own digits</em>, if you want that.</li>
+<li><em>Result</em> shows the transliteration as you change the choices.</li>
+</ul>
+<p>The buttons: <em>Copy result</em> puts it on the clipboard; <em>Replace in the document</em> writes
+the selected text, the page or the whole document in the new script (it asks first for a page or the
+document; save with <em>Save as</em> under another name to keep the original); <em>Save as</em> saves
+the result as Word, RTF, HTML, text or Markdown. Bold and italic words, headings, lists and tables are
+kept. English words, numbers and punctuation stay as they are. When a script has no letter for a sound
+(Tamil has no aspirated letters, for example), the nearest letter is written.</p>
 </section>
 
 <section id="saving">
@@ -297,6 +317,33 @@ and the name of the book's folder; and <em>Also make a ZIP file</em>, which is e
 Tab <em>Audio</em> has the format and the pauses.</p>
 <p><em>Stop</em> cancels. Audio files that were finished are kept; the file being read is not. An
 unfinished DAISY book is removed.</p>
+<h3 id="convert">Converting files with pandoc</h3>
+<p><em>File, Convert files</em> (<kbd>Ctrl+Shift+M</kbd>) turns documents into another format
+without opening them: Word into plain text, text into Word, Word into RTF, LaTeX into RTF or Word, and
+more. It uses <a href="https://pandoc.org">pandoc</a>, a free program. When pandoc is not on the
+computer, Sharada Reader offers to download it (about 40 MB) from pandoc's official page on GitHub and
+checks the file before using it; the button <em>Pandoc program</em> chooses a pandoc.exe you already
+have.</p>
+<ul>
+<li>It reads Word (.docx), OpenDocument (.odt), RTF, plain text, Markdown, HTML, LaTeX (.tex), EPUB,
+reStructuredText, Org, Typst, CSV, Jupyter notebooks, DocBook and other formats; PDF files are read by
+Sharada Reader itself (pages without text, such as scans, are listed; recognise them first with OCR).</li>
+<li>It writes Word, plain text, RTF, OpenDocument, HTML, Markdown, LaTeX, EPUB, reStructuredText, Org,
+AsciiDoc, Typst, DocBook and MediaWiki.</li>
+<li>The converted file is saved next to the original with the new extension (a number is added when a
+file of that name exists), or in another folder you choose. <em>Open the converted file</em> opens it
+afterwards.</li>
+<li><em>Transliterate the text into</em> also writes the text in another script while converting.</li>
+<li>Several files can be added and converted at once; <kbd>Delete</kbd> removes a file from the list.
+A Stop button ends a long conversion.</li>
+</ul>
+<p><strong>From the right-click menu</strong>: when the setup option <em>Convert files from the
+right-click menu</em> is on, Word, text, RTF, Markdown, HTML, LaTeX, EPUB, reStructuredText, Org,
+Typst and PDF files have the entry <em>Convert with Sharada Reader</em> in File Explorer. Its submenu
+converts the file straight into Word, plain text, RTF, HTML, Markdown, OpenDocument, LaTeX or EPUB, or
+<em>Choose the format and options</em> opens the Convert files window. With a screen reader the result
+is spoken; otherwise a notification shows it. In Windows 11 the entry is under <em>Show more
+options</em> (<kbd>Shift+F10</kbd> opens that menu directly).</p>
 </section>
 
 <section id="braille">
@@ -697,6 +744,8 @@ Microsoft Store version is updated by the Store.</li>
 <tr><td>Ctrl+= / Ctrl+- / Ctrl+Shift+T / F11</td><td>Zoom in / out / next theme / full screen</td></tr>
 <tr><td>Ctrl+Shift+I</td><td>Original page image</td></tr>
 <tr><td>Ctrl+Shift+F / D / R</td><td>Web search / dictionary / translate</td></tr>
+<tr><td>Ctrl+Shift+M</td><td>Convert files (pandoc)</td></tr>
+<tr><td>Ctrl+Shift+Y</td><td>Transliterate</td></tr>
 <tr><td>Ctrl+Shift+Q</td><td>Statistics</td></tr>
 <tr><td>Ctrl+,</td><td>Preferences</td></tr>
 <tr><td>F1 / Ctrl+F1</td><td>Manual / all shortcuts</td></tr>
@@ -707,6 +756,18 @@ Microsoft Store version is updated by the Store.</li>
 <section id="trouble">
 <h2>15. Troubleshooting</h2>
 <dl>
+<dt>The window takes no keys or cannot be closed after using other programs</dt>
+<dd>Sharada Reader now keeps its own messages until you come back to it, and a message that is
+already waiting comes to the front when you return with <kbd>Alt+Tab</kbd>. If the window still
+stops answering, wait a minute, then use <em>Help, Save log</em> and send the log with
+<em>Help, Send feedback</em>: it says where the program was stuck.</dd>
+<dt>Convert with Sharada Reader is not in the right-click menu</dt>
+<dd>In Windows 11 it is under <em>Show more options</em> (or press <kbd>Shift+F10</kbd>). If it is
+not there either, run the setup again with <em>Convert files from the right-click menu</em>
+ticked.</dd>
+<dt>"Pandoc was not found"</dt>
+<dd>Use <em>Download pandoc</em> in <em>File, Convert files</em>, or install pandoc from
+pandoc.org and choose its pandoc.exe with <em>Pandoc program</em>.</dd>
 <dt>"Native library sharada_native.dll not found"</dt>
 <dd>Installed version: run the setup again. Source version: run build.cmd (it needs GCC; see
 Getting started).</dd>
