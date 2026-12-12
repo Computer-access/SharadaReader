@@ -25,6 +25,10 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   (bold, italic, headings, lists and tables kept) or save it as a new file.
 
 ### Fixed
+- **Braille keeps the spaces between words.** With a braille table that has no rule for a space,
+  every word of a BRF ran into the next. Such text is now translated word by word with a blank
+  cell between words, and tabs, no-break spaces and other Unicode spaces count as spaces. Braille
+  with "no braille pages" (page height 0) no longer overruns a buffer while writing a line.
 - **Windows of Sharada Reader and of the programs it opens stay usable** when another program is
   opened: the document view no longer stops drawing itself while another window covers it, the window
   is laid out again and gets the focus back after being minimised and restored, and a program Sharada

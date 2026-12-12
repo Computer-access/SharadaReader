@@ -341,12 +341,50 @@ static const char *table_for(const bopts_t *o, int script)
     return o->table;
 }
 
+/* translate text[0..n) and make sure the spaces between words stay blank cells.
+ * Some tables (or liblouis builds) have no rule for a space, and with noUndefined the
+ * space is then dropped, so every word runs into the next. When far fewer blank cells
+ * come out than there are gaps between words, the text is translated again word by
+ * word, with one blank cell for every space. */
+static int translate_spaced(const char *tables, const uint32_t *text, size_t n, int emphasis,
+                            sb_t *out)
+{
+    size_t gaps = 0;
+    for (size_t k = 0; k < n; k++)
+        if (text[k] == ' ' && (k == 0 || text[k - 1] != ' ')) gaps++;
+    size_t start = out->len;
+    if (!translate_cells(tables, text, n, emphasis, out)) return 0;
+    if (!gaps) return 1;
+    size_t blanks = 0;
+    for (size_t k = start; k < out->len; k++)
+        if (out->data[k] == 0) blanks++;
+    if (blanks * 2 >= gaps) return 1;
+    out->len = start;                                   /* spaces were lost: word by word */
+    size_t i = 0;
+    while (i < n) {
+        if (text[i] == ' ') {
+            sb_putc(out, 0);
+            i++;
+            continue;
+        }
+        size_t j = i;
+        while (j < n && text[j] != ' ') j++;
+        if (!translate_cells(tables, text + i, j - i, emphasis, out)) return 0;
+        i = j;
+    }
+    return !out->failed;
+}
+
 /* translate a UTF-8 piece; every script goes through its own table */
 static int translate_utf8(const bopts_t *o, const char *s, size_t len, int emphasis, sb_t *cells)
 {
     uint32_t *t;
     size_t n = utf8_to_u32(s, len, &t);
     if (!t) return 0;
+    /* a tab, a no-break space or any other space between words is an ordinary space:
+       not every table knows them all, and an unknown one would be dropped */
+    for (size_t k = 0; k < n; k++)
+        if (t[k] != '\n' && is_space_cp(t[k])) t[k] = ' ';
     int ok = 1;
     size_t i = 0;
     while (ok && i < n) {
@@ -364,7 +402,7 @@ static int translate_utf8(const bopts_t *o, const char *s, size_t len, int empha
             if (s2 >= 0 && strcmp(table_for(o, s2), tab) != 0) break;
             j++;
         }
-        ok = translate_cells(tab, t + i, j - i, emphasis, cells);
+        ok = translate_spaced(tab, t + i, j - i, emphasis, cells);
         i = j;
     }
     free(t);
@@ -501,8 +539,8 @@ static void put_row(lay_t *L, const unsigned char *c, int n, int pad)
 {
     const bopts_t *o = L->o;
     if (o->height && L->line >= o->height) flush_page(L);
-    unsigned char tmp[MAX_WIDTH];
-    row_t *r = o->height ? &L->rows[L->line] : (row_t *)tmp;
+    row_t tmp;
+    row_t *r = o->height ? &L->rows[L->line] : &tmp;
     int k = 0;
     for (int i = 0; i < pad && k < o->width; i++) r->c[k++] = 0;
     for (int i = 0; i < n && k < o->width; i++) r->c[k++] = c[i];
