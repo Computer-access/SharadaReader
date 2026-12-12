@@ -31,6 +31,19 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   Reader opens (a browser, Word, File Explorer, the e-mail program) comes to the front instead of
   opening behind it.
 - A translated message that holds a file name with "&" in it keeps the "&".
+- **The window no longer locks up after you switch to other programs.** Two causes are fixed:
+  - A message Sharada Reader showed by itself (a new version, an OCR problem, a document view that
+    could not open) while another program was in front never got the keyboard. It still blocked the
+    main window, so the window took no keys and could not be closed. Such messages now wait until
+    you come back. A dialog that is already waiting is brought to the front when you return with
+    Alt+Tab or the taskbar.
+  - In the document view, a command that arrived while the page was still answering an earlier one
+    waited forever, and the whole window froze. It now runs right after that answer, and no wait for
+    the page lasts more than a minute.
+  - Closing works even when the document view stops answering: Sharada Reader asks whether to close
+    anyway.
+  - If the window ever stops answering for more than 10 seconds, the log says where it was stuck
+    (Help, Save log).
 
 ## 4.5.0 - 2026-12-11
 

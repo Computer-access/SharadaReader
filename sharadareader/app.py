@@ -12,7 +12,7 @@ from pathlib import Path
 
 import wx
 
-from . import exporters, native, updates
+from . import exporters, native, updates, winfocus
 from .config import (APP_NAME, APP_TAGLINE, APP_VERSION, LOG_FILE_NAME, PROGRAM_DIR, explorer_path,
                      is_packaged, log_dir, open_file, open_url)
 from .dialogs import (FIND_ALL, FIND_NEXT, REPLACE, REPLACE_ALL, BrailleDialog, ChoiceListDialog,
@@ -32,6 +32,7 @@ from .ocr import (ENGINE_TITLES, OcrCancelled, create_engine, job_config, recogn
 from .ocr.indic import INDIC, SCRIPT_DEFAULT_LANG, dominant_script
 from .i18n import tr
 from .speech import Speaker
+from .watchdog import FreezeWatch
 
 log = logging.getLogger(__name__)
 MANUAL = PROGRAM_DIR / "docs" / "user_manual.html"
@@ -158,6 +159,7 @@ class MainFrame(wx.Frame):
     def __init__(self, config, files=()):
         super().__init__(None, title=APP_NAME, size=(1100, 780))
         self.config = config
+        self._on_return: list = []       # work that waits until the user is back in the program
         self.lib = native.lib()
         native.keep_lines = bool(config["general"].get("keep_line_breaks", True))
         self.speaker = Speaker(config)
@@ -202,6 +204,16 @@ class MainFrame(wx.Frame):
         self.reader = ReadAloud(self)
         self.Bind(wx.EVT_CLOSE, self.on_close)
         self.Bind(wx.EVT_ACTIVATE, self._on_activate)
+        app = wx.GetApp()
+        if app:
+            app.Bind(wx.EVT_ACTIVATE_APP, self._on_activate_app)
+        # a note in the log when the window stops answering, with where it is stuck
+        self._freeze_watch = FreezeWatch()
+        self._beat = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, lambda e: self._freeze_watch.beat(), self._beat)
+        self._beat.Start(1000)
+        self._freeze_watch.start()
+        self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)
         self.Bind(wx.EVT_ICONIZE, self._on_iconize)
         self.SetDropTarget(_Drop(self))
         self.show_welcome()
@@ -456,6 +468,7 @@ class MainFrame(wx.Frame):
             ("&About Sharada Reader", self.on_about, "Version information"),
         ]), "&Help")
         self.SetMenuBar(mb)
+        self._guard_menus()
         self._items["Use trained models"].Check(bool(self.config["ocr"].get("use_trained_models", True)))
 
     # ==================================================================
@@ -805,8 +818,9 @@ class MainFrame(wx.Frame):
         else:
             err = "the document did not load in time"
         if not ready:
-            wx.MessageBox(f"The document view could not be shown ({err}). The page view is used.",
-                          APP_NAME, wx.ICON_WARNING, self)
+            self._when_back(wx.MessageBox,
+                            f"The document view could not be shown ({err}). The page view is used.",
+                            APP_NAME, wx.ICON_WARNING, self)
             self.docview.show(False)
             item and item.Check(False)
             return False
@@ -833,7 +847,75 @@ class MainFrame(wx.Frame):
         the window looked locked: keys went nowhere and the screen reader said nothing."""
         evt.Skip()
         if evt.GetActive():
-            wx.CallAfter(self._restore_focus)
+            wx.CallAfter(self._back_in_program)
+
+    def _on_activate_app(self, evt):
+        evt.Skip()
+        if evt.GetActive() and self:
+            wx.CallAfter(self._back_in_program)
+
+    def _back_in_program(self):
+        """The user is back in Sharada Reader. A dialog that opened while another program was in
+        front never got the focus, yet it blocks the main window: the window then took no keys
+        and could not even be closed. Bring that dialog to the front; otherwise run what waited
+        for the user (see _when_back) and give the keyboard back to the document."""
+        if not self:
+            return
+        if winfocus.bring_forward_blocking_window(self.GetHandle()):
+            return
+        if self._on_return and self.IsActive():
+            jobs, self._on_return = self._on_return, []
+            for fn, args in jobs:
+                wx.CallLater(400, fn, *args)
+        self._restore_focus()
+
+    def _when_back(self, fn, *args, attention: bool = True):
+        """Run fn now when the user is in this window, otherwise when they come back to it.
+        A dialog opened while another program is in front cannot take the focus and locks the
+        main window, so messages the program shows by itself wait for the user."""
+        app = wx.GetApp()
+        if self.IsActive() and (app is None or app.IsActive()):
+            fn(*args)
+            return
+        self._on_return.append((fn, args))
+        if attention:
+            try:
+                self.RequestUserAttention()            # the taskbar button flashes
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _when_view_free(self, fn, *args, tries: int = 0):
+        """Run fn once no call to the document view is waiting for its answer."""
+        if not self:
+            return
+        if self.docview.busy and tries < 1200:
+            wx.CallLater(50, self._when_view_free, fn, *args, tries=tries + 1)
+            return
+        fn(*args)
+
+    def _guard_menus(self):
+        """Bound last, so it is asked first (wx asks the latest binding first)."""
+        self.Unbind(wx.EVT_MENU, handler=self._menu_guard)
+        self.Bind(wx.EVT_MENU, self._menu_guard)
+
+    def _menu_guard(self, evt):
+        """A command that arrives while a call to the document view waits for its answer runs
+        right after that answer. Run at once, its own call to the page could never be answered
+        and the window froze for good."""
+        if self.docview.busy:
+            again = wx.CommandEvent(evt.GetEventType(), evt.GetId())
+            again.SetInt(evt.GetInt())
+            again.SetEventObject(self)
+            wx.CallLater(50, self._when_view_free, wx.PostEvent, self.GetEventHandler(), again)
+            return
+        evt.Skip()
+
+    def _on_destroy(self, evt):
+        evt.Skip()
+        if evt.GetEventObject() is self:
+            self._freeze_watch.stop()
+            if self._beat.IsRunning():
+                self._beat.Stop()
 
     def _on_iconize(self, evt):
         """Restored from the taskbar: lay the window out again, redraw the document view (Edge
@@ -933,7 +1015,7 @@ class MainFrame(wx.Frame):
         elif t == "menu":
             wx.CallAfter(self._open_menu, msg.get("k", ""))
         elif t == "ctx":
-            wx.CallAfter(self.on_context_menu, None)
+            wx.CallAfter(self._when_view_free, self.on_context_menu, None)
         elif t == "say":
             self.announce(msg.get("text", ""))
         elif t == "caret":
@@ -942,7 +1024,7 @@ class MainFrame(wx.Frame):
         elif t == "dirty":
             self.update_title()
         elif t == "open":
-            wx.CallAfter(self.open_path, msg.get("path", ""))
+            wx.CallAfter(self._when_view_free, self.open_path, msg.get("path", ""))
 
     def _open_menu(self, key: str):
         """Alt, F10 or Alt+letter pressed in the document view: open the menu bar (the Edge
@@ -1132,7 +1214,14 @@ class MainFrame(wx.Frame):
             self._ocr_pending = None
             self.ocr_cancel.set()
             self.ocr_thread.join(30)
-        self.sync_page()
+        try:
+            self.sync_page()
+        except RuntimeError:
+            log.warning("closing: the document view did not give its text", exc_info=True)
+            if wx.MessageBox("The document view does not answer, so its latest changes cannot be "
+                             "read. Close the document anyway?", APP_NAME,
+                             wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
+                return False
         if self.doc.modified:
             ocr = any(p.source == "ocr" for p in self.doc.pages)
             what = "the recognised text of" if ocr else "the changes to"
@@ -1160,7 +1249,12 @@ class MainFrame(wx.Frame):
         return True
 
     def on_close(self, evt):
-
+        if self.docview.busy and evt.CanVeto():
+            # a call to the document view waits for its answer (at most a minute, and the
+            # window keeps working meanwhile): close as soon as it has it
+            evt.Veto()
+            wx.CallLater(150, self._when_view_free, self.Close)
+            return
         if not self.close_document() and evt.CanVeto():
             evt.Veto()
             return
@@ -2084,6 +2178,7 @@ class MainFrame(wx.Frame):
                 continue
             it = menu.Append(wx.ID_ANY, label)
             self.Bind(wx.EVT_MENU, fn, it)
+        self._guard_menus()
         self.PopupMenu(menu)
         menu.Destroy()
 
@@ -2717,8 +2812,9 @@ class MainFrame(wx.Frame):
             return
         if errors:
             first = errors[0]
-            wx.MessageBox(f"OCR finished {done} of {total} page(s).\nPage {first[0] + 1}: {first[1]}",
-                          "OCR", wx.ICON_WARNING, self)
+            self._when_back(wx.MessageBox,
+                            f"OCR finished {done} of {total} page(s).\nPage {first[0] + 1}: {first[1]}",
+                            "OCR", wx.ICON_WARNING, self)
         elif background:
             self.announce(f"Recognition in the background finished: {done} page(s) recognised.",
                           interrupt=False)          # does not cut off what is being read
@@ -3418,8 +3514,11 @@ class MainFrame(wx.Frame):
     def _offer_update(self, rel, automatic: bool = False):
         if not self:
             return
-        if automatic and wx.GetActiveWindow() not in (None, self):
-            wx.CallLater(30000, self._offer_update, rel, True)   # a dialog is open: wait for it
+        if automatic and not (self.IsActive() and wx.GetApp().IsActive()):
+            # another program is in front, or one of our dialogs is open: offer it when the
+            # user is back in this window (shown now, it could not take the focus and the
+            # window would be locked behind it)
+            self._when_back(self._offer_update, rel, True, attention=False)
             return
         dlg = UpdateDialog(self, rel, APP_VERSION)
         dlg.ShowModal()

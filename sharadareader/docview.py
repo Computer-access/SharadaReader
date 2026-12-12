@@ -30,6 +30,28 @@ from .richhtml import blocks_to_html, notes_html
 
 log = logging.getLogger(__name__)
 
+# Longest wait for the page to answer one script call. The window keeps working while it waits
+# (events are let through), so a long limit costs nothing; it only keeps a page that never
+# answers (Edge stopped, its process gone) from freezing the program for good.
+SCRIPT_TIMEOUT = 60.0
+
+
+class DocViewBusy(RuntimeError):
+    """A call to the page made while another call, or a wait for the page, is still running.
+
+    Such a call is refused: wx waits for a script's answer by letting events through, and a
+    second wait started from one of those events can never let anything through, so the answer
+    never arrives and the whole window freezes (it could not even be closed)."""
+
+
+def _event_loop_yielding() -> bool:
+    """True inside wx.Yield: a wait started here could not let events through."""
+    try:
+        loop = wx.EventLoopBase.GetActive()
+        return bool(loop and loop.IsYielding())
+    except Exception:  # noqa: BLE001 - old wx without these calls
+        return False
+
 # Keys the Edge control handles itself (editing keeps its own undo history).
 NATIVE_KEYS = {"Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+X", "Ctrl+C", "Ctrl+A",
                "Ctrl+Ins", "Shift+Ins", "Shift+Del"}
@@ -661,6 +683,9 @@ class DocView:
         self.ready = False
         self.dirty = False
         self.busy = 0                     # a script call or a wait for the page is running
+        self._async = False               # script answers come as events (no endless wait)
+        self._pending: dict | None = None  # the script call waiting for its answer
+        self._token = 0
         self.caret_info = ""
         self.page = 1                     # page of the caret (document view page marks)
         self.pages = 1
@@ -693,6 +718,12 @@ class DocView:
         if not self.wv.AddScriptMessageHandler("sharada"):
             log.warning("document view: no script message handler")
         self.wv.Bind(h.EVT_WEBVIEW_SCRIPT_MESSAGE_RECEIVED, self._on_script)
+        result_evt = getattr(h, "EVT_WEBVIEW_SCRIPT_RESULT", None)
+        if result_evt is not None and hasattr(self.wv, "RunScriptAsync"):
+            # wx's own RunScript waits for the answer with no time limit; with the answer as an
+            # event the wait is ours, and it ends
+            self.wv.Bind(result_evt, self._on_script_result)
+            self._async = True
         self.wv.Bind(h.EVT_WEBVIEW_NAVIGATING, self._on_navigating)
         self.wv.Bind(h.EVT_WEBVIEW_NEWWINDOW, lambda e: None)     # never opens a window
         self.wv.Bind(h.EVT_WEBVIEW_ERROR, lambda e: log.info("document view load: %s",
@@ -778,16 +809,32 @@ class DocView:
         self.dirty = False
         self._remove_file()
 
-    def wait_ready(self, timeout: float = 15.0) -> bool:
+    def _wait(self, done, timeout: float) -> bool:
+        """Let events through until done() or the time is up. Never waits without letting
+        events through: that is what froze the window."""
+        app = wx.GetApp()
         end = time.monotonic() + timeout
+        while not done():
+            if time.monotonic() >= end or not app:
+                break
+            if _event_loop_yielding():       # inside another wait: nothing could arrive
+                break
+            app.Yield(True)
+            if not done():
+                time.sleep(0.002)
+        return bool(done())
+
+    def wait_ready(self, timeout: float = 15.0) -> bool:
+        if self.ready:
+            return True
+        if self.busy or _event_loop_yielding():
+            log.info("document view: wait for the page refused inside another wait")
+            return False
         self.busy += 1
         try:
-            while not self.ready and time.monotonic() < end:
-                wx.GetApp().Yield(True)
-                time.sleep(0.01)
+            return self._wait(lambda: self.ready, timeout)
         finally:
             self.busy -= 1
-        return self.ready
 
     # ------------------------------------------------------------------
     def _on_navigating(self, evt):
@@ -819,11 +866,41 @@ class DocView:
         self.on_message(msg)
 
     # ------------------------------------------------------------------
-    def _call_raw(self, js: str):
-        self.busy += 1                  # RunScript waits in an event loop; see App._restore_focus
+    def _on_script_result(self, evt):
+        box = self._pending
+        if box is None or box["done"]:
+            return                             # an answer that came after its wait ended
+        if evt.IsError():
+            box.update(done=True, ok=False, value=evt.GetString())
+            return
         try:
+            data = json.loads(evt.GetString())
+            if isinstance(data, str):          # in case wx hands the JSON text over quoted
+                data = json.loads(data)
+        except (ValueError, TypeError):
+            return
+        if isinstance(data, list) and len(data) == 2 and data[0] == box["token"]:
+            box.update(done=True, ok=True, value=data[1])
+
+    def _call_raw(self, js: str):
+        if self.busy or _event_loop_yielding():
+            raise DocViewBusy("The document view is busy")
+        self.busy += 1                  # see App._restore_focus and App._menu_guard
+        try:
+            if self._async:
+                self._token += 1
+                box = {"token": self._token, "done": False, "ok": False, "value": None}
+                self._pending = box
+                self.wv.RunScriptAsync(f"JSON.stringify([{self._token}, ({js})])")
+                if not self._wait(lambda: box["done"], SCRIPT_TIMEOUT):
+                    log.warning("document view: no answer to %s", js[:80])
+                    raise RuntimeError("The document view did not answer")
+                if not box["ok"]:
+                    raise RuntimeError("document view script failed")
+                return box["value"]
             res = self.wv.RunScript(f"JSON.stringify({js})")
         finally:
+            self._pending = None
             self.busy -= 1
         ok, value = res if isinstance(res, tuple) else (True, res)
         if not ok:
@@ -834,6 +911,8 @@ class DocView:
             return value
 
     def call(self, fn: str, *args):
+        if self.busy or _event_loop_yielding():
+            raise DocViewBusy("The document view is busy")
         if not self.wv or not self.wait_ready():
             raise RuntimeError("The document view is not ready")
         return self._call_raw(f"SR.{fn}({', '.join(json.dumps(a) for a in args)})")

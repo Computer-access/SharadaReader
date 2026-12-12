@@ -3044,5 +3044,41 @@ class BumpVersionTests(unittest.TestCase):
                          "# Changelog\n\n## 4.6.0 - 2030-01-02\n\n## 4.5.0 - 2026-12-11\n\n- Old.\n")
 
 
+class FreezeTests(unittest.TestCase):
+    """The window must never stay locked: a waiting dialog is found, and a stuck window is
+    written to the log with where it was stuck."""
+
+    def test_blocking_dialog_is_found(self):
+        from sharadareader.winfocus import pick_blocking_window
+        owners = {11: 1, 12: 11, 13: 0, 14: 1}         # 12 belongs to a dialog of the window
+        get_owner = owners.get
+        wins = [(13, True, True), (12, True, True), (11, True, False), (1, True, False)]
+        self.assertEqual(pick_blocking_window(wins, 1, get_owner), 12)
+        # hidden or disabled windows, and windows of other owners, are not it
+        self.assertIsNone(pick_blocking_window([(13, True, True), (14, False, True), (11, True, False)],
+                                               1, get_owner))
+        self.assertIsNone(pick_blocking_window([], 1, get_owner))
+
+    def test_freeze_watch_logs_once_and_when_back(self):
+        from sharadareader.watchdog import FreezeWatch
+        now = [100.0]
+        w = FreezeWatch(limit=10, clock=lambda: now[0])
+        w.beat()
+        now[0] = 105
+        self.assertIsNone(w.check())
+        now[0] = 112
+        with self.assertLogs("sharadareader.watchdog", "WARNING") as logs:
+            self.assertEqual(w.check(), "stuck")
+        self.assertIn("has not answered for 12 seconds", logs.output[0])
+        self.assertIn("test_freeze_watch_logs_once_and_when_back", logs.output[0])   # where
+        now[0] = 130
+        self.assertIsNone(w.check())                     # said once, not every check
+        w.beat()
+        with self.assertLogs("sharadareader.watchdog", "WARNING") as logs:
+            self.assertEqual(w.check(), "back")
+        self.assertIn("answers again after 30 seconds", logs.output[0])
+        self.assertIsNone(w.check())
+
+
 if __name__ == "__main__":
     unittest.main()

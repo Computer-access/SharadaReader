@@ -392,6 +392,9 @@ T = [
     # ---- document view (like Word)
     ("Document view (like Word)", "ದಾಖಲೆ ನೋಟ (Word ನಂತೆ)", "दस्तावेज़ दृश्य (Word जैसा)"),
     ("Document view", "ದಾಖಲೆ ನೋಟ", "दस्तावेज़ दृश्य"),
+    ("The document view does not answer, so its latest changes cannot be read. Close the document anyway?",
+     "ದಾಖಲೆ ನೋಟ ಉತ್ತರಿಸುತ್ತಿಲ್ಲ, ಆದ್ದರಿಂದ ಅದರ ಇತ್ತೀಚಿನ ಬದಲಾವಣೆಗಳನ್ನು ಓದಲು ಆಗುತ್ತಿಲ್ಲ. ಆದರೂ ದಾಖಲೆಯನ್ನು ಮುಚ್ಚಬೇಕೆ?",
+     "दस्तावेज़ दृश्य जवाब नहीं दे रहा, इसलिए उसके नए बदलाव पढ़े नहीं जा सकते। फिर भी दस्तावेज़ बंद करें?"),
     ("Headings, lists and tables as in Word, for Word, RTF, HTML and Markdown files",
      "Word, RTF, HTML, Markdown ಕಡತಗಳಿಗೆ Word ನಂತೆ ಶೀರ್ಷಿಕೆ, ಪಟ್ಟಿ, ಕೋಷ್ಟಕಗಳು",
      "Word, RTF, HTML, Markdown फ़ाइलों के लिए Word जैसे शीर्षक, सूचियाँ, तालिकाएँ"),
