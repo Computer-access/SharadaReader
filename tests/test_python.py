@@ -1703,7 +1703,7 @@ def _liblouis():
         return None
 
 
-@unittest.skipUnless(_liblouis(), "liblouis not found (build.cmd copies it to data\\liblouis)")
+@unittest.skipUnless(_liblouis(), "liblouis not found (build.cmd downloads it to data\\liblouis)")
 class BrailleTests(unittest.TestCase):
     def setUp(self):
         self.cfg = Config(TMP / "braille.json")
@@ -1763,6 +1763,63 @@ class BrailleTests(unittest.TestCase):
         std = dict(self.cfg["braille"], height=0)
         out = braille.convert([[Block(PARAGRAPH, "ಎಲ್ಲ ಪದಗಳು\tಬೇರೆ ಬೇರೆ")]], std).decode("ascii")
         self.assertEqual(len(out.split()), 4)
+
+    def test_breaks_shown_in_braille(self):
+        """A new line, a new paragraph, a section break and a page break can be told apart."""
+        from sharadareader import braille
+        from sharadareader.document import PAGE_BREAK
+        cfg = dict(self.cfg["braille"], main="eng1", height=0)
+        long1 = "First paragraph that is long enough to need two braille lines here."
+        long2 = "Second paragraph on the next line, also longer than one braille line."
+        page1 = [Block(PARAGRAPH, long1 + "\n" + long2),
+                 Block(PARAGRAPH, "After one blank line."),
+                 Block(PARAGRAPH, "After two blank lines.\n* * *\nAfter the stars.")]
+        page1[1].gap, page1[2].gap = 1, 2
+        verse = Block(PARAGRAPH, "Short line one\nShort line two")
+        out = braille.convert([page1, [verse]], cfg, ["1", "2"]).decode("ascii").split("\r\n")
+        starts = [ln for ln in out if ln.startswith("  ,")]
+        self.assertEqual(len(starts), 5)              # every prose line is its own paragraph
+        self.assertTrue(starts[1].startswith("  ,SECOND"))
+        i = out.index(next(ln for ln in out if "TWO BLANK" in ln))
+        self.assertEqual(out[i - 1], "")              # more blank lines than usual: a section
+        stars = next(ln for ln in out if '"9' in ln)
+        self.assertTrue(stars.startswith(" " * 10))   # the separator line is centred
+        self.assertNotIn("", out[:out.index(next(ln for ln in out if "ONE BLANK" in ln))])
+        self.assertTrue(any(ln.startswith("-" * 20) for ln in out))     # print page change
+        self.assertIn(",SHORT LINE ONE", out)         # verse: each line in cell 1
+        # parts of a long text (virtual pages) are not print pages
+        blocks = braille.braille_blocks([page1, [verse]], ["1", None], cfg)
+        self.assertNotIn(PAGE_BREAK, [b.kind for b in blocks])
+        # a new braille page at each print page, when chosen
+        cfg = dict(self.cfg["braille"], main="eng1", print_pages="page")
+        data = braille.convert([[Block(PARAGRAPH, "One")], [Block(PARAGRAPH, "Two")]], cfg,
+                               ["1", "2"])
+        self.assertEqual(data.count(b"\f"), 2)
+        self.assertNotIn(b"---", data)
+
+    def test_print_labels(self):
+        from sharadareader import braille
+        from sharadareader.document import Page
+        pages = [Page(blocks=[]), Page(blocks=[], cont=True), Page(blocks=[]), Page(blocks=[], label="iv")]
+        self.assertEqual(braille.print_labels(pages, [0, 1, 2, 3]), ["1", None, "2", "iv"])
+        self.assertEqual(braille.print_labels(pages, [1]), ["1"])
+
+    def test_kannada_vowel_signs_in_two_parts(self):
+        """ಕೇ typed as ಕ + ೆ + length mark gives the same braille as the one-character sign."""
+        import unicodedata
+        from sharadareader import braille
+        cfg = dict(self.cfg["braille"], main="kan", height=0, output="unicode")
+        word = "ಕೇಳಿ ಕೊಡು ಕೋಟೆ ಕೈ ಕೀರ್ತಿ"
+        two_parts = unicodedata.normalize("NFD", word)
+        self.assertNotEqual(two_parts, word)
+        self.assertEqual(braille.convert([[Block(PARAGRAPH, two_parts)]], cfg),
+                         braille.convert([[Block(PARAGRAPH, word)]], cfg))
+        self.assertEqual(braille.translate(two_parts, cfg), braille.translate(word, cfg))
+
+    def test_own_liblouis_only(self):
+        """liblouis comes with Sharada Reader; NVDA's copy is never used."""
+        from sharadareader import braille
+        self.assertFalse(any("NVDA" in str(dll) for dll, _ in braille.candidates()))
 
     def test_quick_braille(self):
         from sharadareader import braille
@@ -2555,6 +2612,36 @@ class AudioBookTests(unittest.TestCase):
         with wave.open(str(out)) as w:
             self.assertEqual((w.getframerate(), w.getnchannels()), (22050, 1))
             self.assertGreater(w.getnframes(), 22050 // 4, "about a second of speech")
+
+
+class TextPageBreakTests(unittest.TestCase):
+    def test_form_feed_is_a_page_break(self):
+        p = TMP / "ff.txt"
+        p.write_text("Page one text.\n\fPage two text.\n", "utf-8")
+        doc = importers.load_document(str(p), Config(TMP / "ff.json"))
+        self.assertEqual([[b.text for b in pg.blocks] for pg in doc.pages],
+                         [["Page one text."], ["Page two text."]])
+        self.assertFalse(doc.pages[1].cont)
+
+    def test_long_text_parts_continue(self):
+        from sharadareader.document import paginate_marked
+        blocks = [Block(PARAGRAPH, "x" * 30) for _ in range(5)]
+        self.assertEqual([c for _, c in paginate_marked(blocks, 70)], [False, True, True])
+
+    def test_word_section_breaks(self):
+        import docx
+        from docx.enum.section import WD_SECTION
+        d = docx.Document()
+        d.add_paragraph("One")
+        d.add_section(WD_SECTION.CONTINUOUS)
+        d.add_paragraph("Two")
+        d.add_section(WD_SECTION.NEW_PAGE)
+        d.add_paragraph("Three")
+        p = TMP / "sections.docx"
+        d.save(str(p))
+        doc = importers.load_document(str(p), Config(TMP / "sec.json"))
+        pages = [[(b.text, b.section) for b in pg.blocks] for pg in doc.pages]
+        self.assertEqual(pages, [[("One", False), ("Two", True)], [("Three", True)]])
 
 
 class BlankLineTests(unittest.TestCase):

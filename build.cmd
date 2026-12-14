@@ -54,22 +54,23 @@ if errorlevel 1 ( echo [ERROR] native test build failed & goto :fail )
 echo [ok] C core built
 
 rem ---------- liblouis (braille translation, LGPL) ----------
-rem Sharada Reader loads liblouis at run time. A copy in data\liblouis goes into the installer;
-rem it is taken from NVDA, which ships a 64-bit liblouis.dll with all braille tables.
-if not exist "data\liblouis\liblouis.dll" (
-    for %%D in ("%ProgramFiles%\NVDA" "%ProgramW6432%\NVDA" "%LOCALAPPDATA%\Programs\NVDA") do (
-        if not exist "data\liblouis\liblouis.dll" if exist "%%~D\liblouis.dll" if exist "%%~D\louis\tables" (
-            echo [..] copying liblouis from %%~D
-            xcopy /e /i /q /y "%%~D\louis\tables" "data\liblouis\tables" >nul
-            copy /y "%%~D\liblouis.dll" "data\liblouis\" >nul
-        )
-    )
+rem Sharada Reader brings its own liblouis: the official 64-bit release from
+rem github.com/liblouis/liblouis, checked with SHA-256, in data\liblouis (it goes into the
+rem installer). A copy taken from NVDA or an older release is replaced.
+set "LIBLOUIS_VERSION=3.40.0"
+set "LIBLOUIS_SHA256=3a72c502598f3eff4692a26421754491818b280f6b8f858ef148baaa1d076bb6"
+set "LOUIS_HAVE="
+if exist "data\liblouis\liblouis.dll" if exist "data\liblouis\VERSION.txt" set /p LOUIS_HAVE=<"data\liblouis\VERSION.txt"
+if not "!LOUIS_HAVE!"=="%LIBLOUIS_VERSION%" (
+    echo [..] downloading liblouis %LIBLOUIS_VERSION% from github.com/liblouis
+    powershell -NoProfile -ExecutionPolicy Bypass -File "tools\get_liblouis.ps1" -Version %LIBLOUIS_VERSION% -Sha256 %LIBLOUIS_SHA256% -Dest "data\liblouis"
+    if errorlevel 1 echo [WARNING] liblouis could not be downloaded ^(see above^).
 )
 if exist "data\liblouis\liblouis.dll" (
     echo [ok] liblouis in data\liblouis
 ) else (
-    echo [WARNING] liblouis not found: braille ^(BRF^) export needs liblouis.dll and its tables
-    echo           in data\liblouis\ ^(installing NVDA and building again copies them^).
+    echo [WARNING] liblouis is missing: braille ^(BRF^) export needs data\liblouis.
+    echo           Connect to the internet and run build.cmd again.
 )
 
 rem ---------- pandoc (File, Convert files; GPL) ----------

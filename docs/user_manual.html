@@ -383,8 +383,12 @@ level 3 and lower in cell 7), all centred, or as in the document. A heading neve
 the bottom of a page.</li>
 <li>Centred and right-aligned paragraphs stay centred or right-aligned. Paragraphs start in cell
 3 and continue in cell 1 (both can be changed); you can add a blank line between paragraphs.</li>
-<li>Verses and poems keep their lines: each line in cell 1, runover in cell 3. Sanskrit verse
+<li>Every new line of the text starts a new braille line. In a text written with one paragraph per
+line, each line is a paragraph (cell 3). Short lines together are a verse: each line in cell 1,
+runover in cell 3, with a blank line before and after a verse inside prose. Sanskrit verse
 numbers such as ॥ १२ ॥ are kept.</li>
+<li>Section breaks: more blank lines than usually separate the paragraphs, and Word section
+breaks, become a blank braille line; a line such as <code>* * *</code> is centred.</li>
 <li>Lists: items in cell 1, runover in cell 3, a blank line before and after the list.</li>
 <li>Tables: in columns when they fit on the line, otherwise linear (one row per paragraph, cells
 separated by dots 2-5).</li>
@@ -394,14 +398,16 @@ separated by dots 2-5).</li>
 <ul>
 <li>Braille page number at the bottom right (or top right, or none), starting at any number.</li>
 <li>Print page numbers: a print page change line (dots 3-6 across the line, then the print page
-number) and the current print page number at the top right of every braille page. Printed page
-labels of the PDF (for example "iv" or "12") are used.</li>
+number) and the current print page number at the top right of every braille page, or a new
+braille page at every print page. Printed page labels of the PDF (for example "iv" or "12") are
+used. Page breaks are the pages of a PDF, page breaks and section breaks of a Word file, and form
+feeds in a text file; a long text without page breaks has no print page changes.</li>
 <li>Form feed after every page (needed by Duxbury and embossers) and upper- or lower-case
 braille ASCII.</li>
 </ul>
 <p>The options are remembered. The Save as dialog also offers "Braille Ready File (*.brf)"; it
 uses the last braille options. liblouis is installed with Sharada Reader in
-<code>data\liblouis</code>; if it is missing, an installed NVDA is used.</p>
+<code>data\liblouis</code>; Sharada Reader always uses this copy, never the one inside NVDA.</p>
 </section>
 
 <section id="ocr">

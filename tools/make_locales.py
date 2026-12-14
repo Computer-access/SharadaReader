@@ -281,6 +281,8 @@ T = [
     ("Unicode braille text (.txt)", "Unicode ಬ್ರೈಲ್ ಪಠ್ಯ (.txt)", "यूनिकोड ब्रेल पाठ (.txt)"),
     ("Change line and number at the top right (BANA)", "ಬದಲಾವಣೆ ಸಾಲು ಮತ್ತು ಮೇಲೆ ಬಲಕ್ಕೆ ಸಂಖ್ಯೆ (BANA)",
      "परिवर्तन पंक्ति और ऊपर दाएँ संख्या (BANA)"),
+    ("New braille page and number at the top right", "ಹೊಸ ಬ್ರೈಲ್ ಪುಟ ಮತ್ತು ಮೇಲೆ ಬಲಕ್ಕೆ ಸಂಖ್ಯೆ",
+     "नया ब्रेल पृष्ठ और ऊपर दाएँ संख्या"),
     ("Change line only", "ಬದಲಾವಣೆ ಸಾಲು ಮಾತ್ರ", "केवल परिवर्तन पंक्ति"),
     ("Number at the top right only", "ಮೇಲೆ ಬಲಕ್ಕೆ ಸಂಖ್ಯೆ ಮಾತ್ರ", "केवल ऊपर दाएँ संख्या"),
     ("English, uncontracted (UEB grade 1)", "ಇಂಗ್ಲಿಷ್, ಸಂಕ್ಷಿಪ್ತವಲ್ಲದ (UEB ಗ್ರೇಡ್ 1)", "अंग्रेज़ी, असंक्षिप्त (UEB ग्रेड 1)"),

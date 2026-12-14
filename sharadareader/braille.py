@@ -7,14 +7,18 @@ Duxbury DBT opens ("Braille Ready Format"), embossers print and notetakers read.
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
+import re
 import threading
+import unicodedata
+from collections import Counter
 from pathlib import Path
 
 from . import native
 from .config import PROGRAM_DIR
-from .document import PAGE_BREAK, Block, serialize
+from .document import PAGE_BREAK, PARAGRAPH, Block, serialize
 
 log = logging.getLogger(__name__)
 
@@ -151,6 +155,7 @@ def main_choices() -> list[tuple[str, str]]:
 
 PRINT_PAGE_CHOICES = [
     ("both", "Change line and number at the top right (BANA)"),
+    ("page", "New braille page and number at the top right"),
     ("line", "Change line only"),
     ("top", "Number at the top right only"),
     ("none", "None"),
@@ -176,7 +181,9 @@ _tables_cache: dict[str, list[tuple[str, str]]] = {}
 # finding and loading liblouis
 # ----------------------------------------------------------------------
 def candidates() -> list[tuple[Path, Path]]:
-    """(liblouis.dll, tables folder) in the order they are tried."""
+    """(liblouis.dll, tables folder) in the order they are tried. Sharada Reader uses its own
+    liblouis (data\\liblouis, installed with it), never the copy inside NVDA: NVDA's version
+    and tables change with every NVDA update."""
     out = []
     env = os.environ.get("SHARADA_LIBLOUIS")
     if env:
@@ -184,11 +191,6 @@ def candidates() -> list[tuple[Path, Path]]:
         out.append((dll, Path(os.environ.get("SHARADA_LIBLOUIS_TABLES") or dll.parent / "tables")))
     out.append((PROGRAM_DIR / "data" / "liblouis" / "liblouis.dll",
                 PROGRAM_DIR / "data" / "liblouis" / "tables"))
-    for base in {os.environ.get("ProgramW6432", ""), os.environ.get("ProgramFiles", ""),
-                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")}:
-        if base:
-            nvda = Path(base) / "NVDA"
-            out.append((nvda / "liblouis.dll", nvda / "louis" / "tables"))
     return out
 
 
@@ -209,9 +211,10 @@ def load() -> str:
                     return _loaded
                 errors.append(f"{dll}: {lib.braille_error()}")
         raise BrailleError(
-            "liblouis, the braille translator, was not found. Install Sharada Reader again with "
-            "its installer, or put liblouis.dll and its tables folder into "
-            f"{PROGRAM_DIR / 'data' / 'liblouis'}."
+            "liblouis, the braille translator that comes with Sharada Reader, was not found. "
+            "Install Sharada Reader again with its installer (or run build.cmd, which downloads "
+            f"liblouis), so that {PROGRAM_DIR / 'data' / 'liblouis'} holds liblouis.dll and its "
+            "tables folder."
             + ("\n" + "\n".join(errors) if errors else ""))
 
 
@@ -308,13 +311,145 @@ def options(cfg: dict, sample: str = "", first_label: str = "1") -> str:
     return "\n".join(f"{k}={str(v).replace(chr(10), ' ')}" for k, v in o.items())
 
 
-def _stream(pages: list[list[Block]], labels: list[str]) -> str:
-    blocks: list[Block] = []
+SECTION = "S"           # braille stream only: a break in the text (blank line or "* * *")
+
+# a line that only separates sections in print: "* * *", "***", "----", "~~~~", "####", ...
+_SEPARATOR = re.compile(r"[*\-_=~#\u2022\u00b7+\u25c6\u25c7\u25cf\u25cb\u25a0\u25a1\u2042\u2051 ]*")
+
+
+def is_separator(line: str) -> bool:
+    t = line.strip()
+    return len(t.replace(" ", "")) >= 3 and bool(_SEPARATOR.fullmatch(t))
+
+
+def print_labels(pages, indices: list[int]) -> list[str | None]:
+    """Print page numbers of the chosen pages for braille. None: the page only continues the
+    one before it (a long text cut into parts), so braille shows no print page break there."""
+    numbers, n = [], 0
+    for p in pages:
+        n += 0 if getattr(p, "cont", False) and n else 1
+        numbers.append(n)
+    out: list[str | None] = []
+    for k, i in enumerate(indices):
+        p = pages[i]
+        if k and getattr(p, "cont", False) and indices[k - 1] == i - 1:
+            out.append(None)
+        else:
+            out.append(p.label or str(numbers[i]))
+    return out
+
+
+def _nfc(b: Block) -> Block:
+    """A copy with the text in Unicode NFC. Kannada, Telugu, Malayalam, Tamil, Bengali and
+    Odia vowel signs typed in two parts (e + length mark, ...) become the one character the
+    braille tables know, so a word like ಕೇಳಿ is not turned into ಕೆ + an unknown sign."""
+    c = dataclasses.replace(b)
+    c.text = unicodedata.normalize("NFC", b.text or "")
+    if b.rows:
+        c.rows = [[unicodedata.normalize("NFC", x or "") for x in r] for r in b.rows]
+    c.runs = None
+    return c
+
+
+def _is_prose(lines: list[str], width: int) -> bool:
+    """Most lines are longer than a braille line: one paragraph per line, not verse."""
+    content = [ln for ln in lines if ln.strip() and not is_separator(ln)]
+    long_lines = sum(1 for ln in content if len(ln.strip()) >= width)
+    return bool(content) and 2 * long_lines >= len(content)
+
+
+def _lines_as_paragraphs(b: Block, width: int, verse_before: bool) -> tuple[list[Block], bool]:
+    """A paragraph with line breaks, for braille: each line on a new braille line, so that a
+    new line, a new paragraph and a section break can be told apart.
+    - Prose (most lines longer than a braille line, as in a text file with one paragraph per
+      line): every line is a paragraph of its own: cell 3, runover in cell 1. Two or more short
+      lines together among them (a verse quoted in the prose) are a verse with a blank line
+      before and after it.
+    - Verse (short lines): the lines stay together: each line in cell 1, runover in cell 3.
+    A separator line such as "* * *" becomes a centred line. Returns (blocks, ends in verse)."""
+    lines = [ln.rstrip() for ln in b.text.split("\n")]
+    prose = _is_prose(lines, width)
+    out: list[Block] = []
+    group: list[str] = []
+    verse = verse_before
+
+    def flush():
+        nonlocal verse
+        if not group:
+            return
+        if prose and len(group) == 1:                # one short line: a paragraph of its own
+            out.append(dataclasses.replace(b, text=group[0].strip()))
+            verse = False
+        else:
+            if prose and out and out[-1].kind != SECTION:
+                out.append(Block(SECTION))           # a verse inside prose: blank line before
+            out.append(dataclasses.replace(b, text="\n".join(group)))
+            verse = True
+        group.clear()
+
+    for ln in lines:
+        if not ln.strip():
+            flush()
+            out.append(Block(SECTION))                 # an empty line: a blank braille line
+        elif is_separator(ln):
+            flush()
+            out.append(Block(SECTION, ln.strip()))
+            verse = False
+        elif prose and len(ln.strip()) >= width:
+            flush()
+            if verse and out and out[-1].kind != SECTION:
+                out.append(Block(SECTION))           # blank line after a verse
+            out.append(dataclasses.replace(b, text=ln.strip()))
+            verse = False
+        else:
+            group.append(ln)
+    flush()
+    return out, verse
+
+
+def braille_blocks(pages: list[list[Block]], labels: list | None, cfg: dict) -> list[Block]:
+    """The blocks the braille layout gets: print page breaks only where the document has them,
+    blank lines and section breaks of the text as breaks, lines of a paragraph as lines."""
+    width = int(cfg.get("width", 40) or 40)
+    line_breaks = bool(cfg.get("line_breaks", True))
+    labels = labels or []
+    flat: list[Block] = []
     for i, page in enumerate(pages):
-        if i:
-            blocks.append(Block(PAGE_BREAK, labels[i] if i < len(labels) else str(i + 1)))
-        blocks.extend(b for b in page if b.kind != PAGE_BREAK)
-    return serialize(blocks)
+        label = labels[i] if i < len(labels) else str(i + 1)
+        if i and label is not None:
+            flat.append(Block(PAGE_BREAK, label))
+        flat.extend(_nfc(b) for b in page if b.kind != PAGE_BREAK)
+    # the blank lines that usually separate paragraphs; more than that is a section break
+    gaps = Counter(b.gap for k, b in enumerate(flat)
+                   if k and b.kind != PAGE_BREAK and flat[k - 1].kind != PAGE_BREAK)
+    usual = min(gaps, key=lambda g: (-gaps[g], g)) if gaps else 0
+    out: list[Block] = []
+    verse = False
+    for b in flat:
+        if b.kind == PAGE_BREAK:
+            out.append(b)
+            verse = False
+            continue
+        first = not out or out[-1].kind == PAGE_BREAK
+        multi = b.kind == PARAGRAPH and "\n" in b.text and line_breaks
+        this_verse = multi and not _is_prose(b.text.split("\n"), width)
+        if not first and (b.section or b.gap > usual or
+                          (b.gap and (verse or this_verse))):
+            out.append(Block(SECTION))
+        if b.kind == PARAGRAPH and is_separator(b.text) and "\n" not in b.text:
+            out.append(Block(SECTION, b.text.strip()))
+            verse = False
+        elif multi:
+            parts, verse = _lines_as_paragraphs(b, width, verse)
+            out.extend(parts)
+        else:
+            out.append(b)
+            verse = False
+    return out
+
+
+def _stream(pages: list[list[Block]], labels: list | None, cfg: dict | None = None) -> str:
+    return serialize(braille_blocks(pages, labels, cfg or {}))
 
 
 def convert(pages: list[list[Block]], cfg: dict, labels: list[str] | None = None) -> bytes:
@@ -322,11 +457,13 @@ def convert(pages: list[list[Block]], cfg: dict, labels: list[str] | None = None
     load()
     labels = labels or [str(i + 1) for i in range(len(pages))]
     sample = " ".join(b.plain() for page in pages for b in page)[:20000]
-    opts = options(effective_config(cfg), sample, labels[0] if labels else "1")
+    eff = effective_config(cfg)
+    opts = options(eff, sample, (labels[0] if labels else None) or "1")
+    stream = _stream(pages, labels, eff)
     lib = native.lib()
     with _lock:
         try:
-            out = lib.export_brf(_stream(pages, labels), opts)
+            out = lib.export_brf(stream, opts)
         except native.NativeError:
             raise BrailleError("Braille translation failed: " + (lib.braille_error() or
                                                                   "unknown error")) from None
@@ -341,6 +478,7 @@ def translate(text: str, cfg: dict) -> str:
     lib = native.lib()
     with _lock:
         try:
+            text = unicodedata.normalize("NFC", text or "")
             return lib.braille_translate(text, options(effective_config(cfg), text))
         except native.NativeError:
             raise BrailleError(lib.braille_error() or "Braille translation failed") from None

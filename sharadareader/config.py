@@ -337,7 +337,7 @@ DEFAULTS: dict = {
         "height": 25,               # lines per page (0 = no braille pages)
         "page_numbers": "bottom",   # braille page number: bottom | top | none
         "first_page": 1,
-        "print_pages": "both",      # both | line | top | none
+        "print_pages": "both",      # both | page | line | top | none
         "headings": "bana",         # bana | centred | source
         "para_cell": 3,             # paragraphs start in cell 3
         "runover_cell": 1,

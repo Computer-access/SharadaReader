@@ -239,9 +239,11 @@ SectionEnd
 
 !if /FileExists "${DATA}\liblouis\liblouis.dll"
 Section "Braille translator (liblouis)" SecBraille
+  SectionIn RO
   SetOutPath "$INSTDIR\data\liblouis"
   RMDir /r "$INSTDIR\data\liblouis\tables"
   File "${DATA}\liblouis\liblouis.dll"
+  File /nonfatal "${DATA}\liblouis\VERSION.txt"
   File "/oname=README.txt" "liblouis-README.txt"
   SetOutPath "$INSTDIR\data\liblouis\tables"
   File /r "${DATA}\liblouis\tables\*.*"

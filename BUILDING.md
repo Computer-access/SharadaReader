@@ -14,7 +14,6 @@ can be double-clicked or run from a command prompt.
 | Python | 3.10 or newer, 64-bit | https://www.python.org |
 | GCC (MinGW-w64) | any recent | MSYS2: `pacman -S mingw-w64-x86_64-gcc` |
 | NSIS 3 (installer only) | 3.x | `winget install NSIS.NSIS` |
-| NVDA (optional) | 2024.1 or newer, 64-bit | supplies liblouis for braille |
 
 `build.cmd` finds GCC on the PATH or in `C:\msys64\mingw64`, `C:\msys64\ucrt64`,
 `C:\msys64\clang64`, `C:\mingw64`, `C:\w64devkit`, `C:\TDM-GCC-64` or `C:\Strawberry\c`.
@@ -23,7 +22,7 @@ can be double-clicked or run from a command prompt.
 
 | File | What it does |
 |---|---|
-| `build.cmd` | Creates `.venv` (with the system site packages), installs `requirements.txt`, compiles `build\sharada_native.dll` and `build\test_native.exe`, copies liblouis from NVDA to `data\liblouis` and the NVDA controller client to `lib\`. `build.cmd native` compiles only the C code. |
+| `build.cmd` | Creates `.venv` (with the system site packages), installs `requirements.txt`, compiles `build\sharada_native.dll` and `build\test_native.exe`, downloads liblouis (the official 64-bit release, checked with SHA-256) to `data\liblouis` and the NVDA controller client to `lib\`. `build.cmd native` compiles only the C code. |
 | `test.cmd` | Builds when needed, runs the C tests (`build\test_native.exe`) and the Python tests (`tests\test_python.py`). |
 | `run.cmd` | Starts Sharada Reader from the sources (drop a document on it to open it). |
 | `build_test_run.cmd` | Build, test and run in one go. |
@@ -37,8 +36,10 @@ Set `SHARADA_NOPAUSE=1` to stop the command files from waiting for a key at the 
 
 These are fetched or copied by the build, or downloaded by the app itself:
 
-- `data\liblouis\` - liblouis 3.x 64-bit DLL and braille tables (LGPL). `build.cmd` copies them
-  from an installed NVDA. Without them braille export is disabled.
+- `data\liblouis\` - liblouis 64-bit DLL and braille tables (LGPL). `build.cmd` downloads the
+  release named in it (`LIBLOUIS_VERSION`, checked with `LIBLOUIS_SHA256`) with
+  `tools\get_liblouis.ps1`, and replaces an older copy or one taken from NVDA. Sharada Reader never
+  uses NVDA's liblouis. Without it braille export is disabled and `installer.cmd` stops.
 - `lib\nvdaControllerClient64.dll` - NVDA controller client (LGPL), copied from the
   `accessible_output2` Python package by `build.cmd`.
 - `data\Tesseract-OCR\`, `data\tessdata\` - the Tesseract engine and language data. The app downloads
