@@ -1750,6 +1750,20 @@ class BrailleTests(unittest.TestCase):
         sa = braille.resolve_tables(dict(self.cfg["braille"]), "रामः वनं गच्छति इति")
         self.assertEqual(sa["table.Devanagari"], "sa.tbl")
 
+    def test_spaces_between_words_kept(self):
+        """Words stay apart even with a table that has no rule for a space (IPA.utb), and
+        tabs and no-break spaces are spaces too."""
+        from sharadareader import braille
+        if not (braille.tables_dir() / "IPA.utb").is_file():
+            self.skipTest("IPA.utb not in this liblouis")
+        cfg = dict(self.cfg["braille"], mode="single", single_table="IPA.utb", height=0)
+        cfg.pop("main", None)
+        out = braille.convert([[Block(PARAGRAPH, "abc def\tghi jkl")]], cfg).decode("ascii")
+        self.assertEqual(out.split(), ["ABC", "DEF", "GHI", "JKL"])
+        std = dict(self.cfg["braille"], height=0)
+        out = braille.convert([[Block(PARAGRAPH, "ಎಲ್ಲ ಪದಗಳು\tಬೇರೆ ಬೇರೆ")]], std).decode("ascii")
+        self.assertEqual(len(out.split()), 4)
+
     def test_quick_braille(self):
         from sharadareader import braille
         base = dict(self.cfg["braille"], height=0)
