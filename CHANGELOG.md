@@ -25,6 +25,21 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   (bold, italic, headings, lists and tables kept) or save it as a new file.
 
 ### Fixed
+- **Sharada Reader brings its own liblouis** (the braille translator): `build.cmd` downloads the
+  official 64-bit release 3.40.0 (checked with SHA-256) into `data\liblouis`, the setup always
+  installs it, and the liblouis inside NVDA is never used, so braille no longer changes with NVDA's
+  version.
+- **Lines, paragraphs, section breaks and page breaks can be told apart in braille.** Every new line
+  of the text starts a new braille line: in a text with one paragraph per line each line is a
+  paragraph (cell 3, runover cell 1), short lines together are a verse (cell 1, runover cell 3).
+  More blank lines than usual and Word section breaks give a blank braille line, and a line such as
+  "* * *" is centred. A form feed in a text file is a page break, Word "next page" sections start a
+  new page, and the parts a long text is cut into no longer get print page change lines. A new
+  braille page at every print page can be chosen (Braille options, Page numbers).
+- **Kannada braille with vowel signs typed in two parts.** Text where ಕೇ, ಕೊ, ಕೋ, ಕೈ or ಕೀ is
+  typed as the short vowel sign plus a length mark (as some keyboards and converters write it) gave
+  wrong braille; the text is now put into its usual Unicode form (NFC) first. Telugu, Malayalam,
+  Tamil, Bengali and Odia gain the same.
 - **Braille keeps the spaces between words.** With a braille table that has no rule for a space,
   every word of a BRF ran into the next. Such text is now translated word by word with a blank
   cell between words, and tabs, no-break spaces and other Unicode spaces count as spaces. Braille

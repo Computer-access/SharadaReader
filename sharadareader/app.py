@@ -21,8 +21,8 @@ from .dialogs import (FIND_ALL, FIND_NEXT, REPLACE, REPLACE_ALL, BrailleDialog, 
                       OcrPagesDialog, PageImageFrame, PreferencesDialog, SpeechFileDialog, TextInfoDialog,
                       UpdateDialog,
                       WebSearchDialog, run_with_progress, search_url, show_engine_status)
-from .document import (HEADING, LIST_ITEM, PARAGRAPH, TABLE, Block, Page, note_refs,
-                       paginate)
+from .document import (HEADING, LIST_ITEM, PARAGRAPH, TABLE, Block, make_pages,
+                       note_refs)
 from .docview import NATIVE_KEYS, DocView, canonical_key, theme_css
 from .editor import THEMES, PageView, block_display_text, page_display_text
 from .importers import (IMAGE_EXT, PDF_EXT, DocumentError, OpenCancelled, group_label, group_of,
@@ -1277,7 +1277,7 @@ class MainFrame(wx.Frame):
             if self.docview.is_modified():
                 blocks = self.docview.blocks()
                 size = int(self.config["general"].get("page_chars", 4000))
-                self.doc.pages = [Page(blocks=b, source="edited") for b in paginate(blocks, size)]
+                self.doc.pages = make_pages(blocks, size, "edited")
                 self.page_index = 0
                 self.doc.modified = True
                 self.docview.mark_clean()
@@ -3108,7 +3108,11 @@ class MainFrame(wx.Frame):
             page = self.doc.pages[i]
             extra = [Block(PARAGRAPH, f"[{lab}] {text}") for lab, text in page.notes.items()]
             blocks.append(list(page.blocks or []) + extra)
-        labels = [self.doc.pages[i].label or str(i + 1) for i in pages]
+        if fmt in ("brf", "ubrl"):
+            from .braille import print_labels       # parts of a long text are not print pages
+            labels = print_labels(self.doc.pages, list(pages))
+        else:
+            labels = [self.doc.pages[i].label or str(i + 1) for i in pages]
         try:
             with wx.BusyCursor():
                 exporters.export(blocks, path, fmt, self.doc.title, self.config, labels,

@@ -14,7 +14,7 @@ from .ocr.indic import looks_garbled
 from .document import blank_lines_to_gaps, text_gaps  # noqa: E402  (blank lines of txt / rtf)
 from .document import (BOLD, FS, GS, HEADING, ITALIC, LIST_ITEM, MAX_GAP, NUMBERED,
                        PAGE_BREAK, PARAGRAPH, TABLE, UNDERLINE, US, RS, Block, Document, Page,
-                       clean, make_runs, paginate, parse, roman)
+                       clean, make_pages, make_runs, parse, roman)
 
 log = logging.getLogger(__name__)
 
@@ -133,11 +133,15 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
             data = p.read_bytes()
             lib = native.lib()
             # a vertical tab or a Unicode line separator is a line break (never read aloud
-            # as "vertical tab"); a form feed starts a new line too
-            text = lib.decode_text(data).translate(_LINE_BREAKS)
+            # as "vertical tab"); in a plain text file a form feed is a page break
+            raw = lib.decode_text(data)
             notes: dict = {}
-            blocks = (markdown_to_blocks(text, notes) if ext in (".md", ".markdown")
-                      else text_gaps(text, text_to_blocks(text)))
+            if ext in (".md", ".markdown"):
+                text = raw.translate(_LINE_BREAKS)
+                blocks = markdown_to_blocks(text, notes)
+            else:
+                text = raw.translate(_TEXT_LINE_BREAKS)
+                blocks = text_page_blocks(text)
             doc = _from_blocks(p, "md" if ext in (".md", ".markdown") else "txt", blocks, "",
                                page_chars)
             doc.footnotes = notes
@@ -156,15 +160,27 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
 
 
 _LINE_BREAKS = str.maketrans({"\v": "\n", "\f": "\n", "\u2028": "\n", "\u2029": "\n"})
+_TEXT_LINE_BREAKS = str.maketrans({"\v": "\n", "\u2028": "\n", "\u2029": "\n"})
 
 
 def _from_blocks(p: Path, kind: str, blocks: list[Block], title: str, page_chars: int) -> Document:
-    pages = [Page(blocks=b, source="text") for b in paginate(blocks, page_chars)]
+    pages = make_pages(blocks, page_chars, "text")
     return Document(path=str(p), kind=kind, title=title or p.stem, pages=pages)
 
 
 def text_to_blocks(text: str) -> list[Block]:
     return parse(native.lib().analyze_text(text))
+
+
+def text_page_blocks(text: str) -> list[Block]:
+    """Blocks of a plain text whose form feeds (\\f) are page breaks."""
+    blocks: list[Block] = []
+    for part in text.split("\f"):
+        if blocks and part.strip() and blocks[-1].kind != PAGE_BREAK:
+            blocks.append(Block(PAGE_BREAK))
+        if part.strip():
+            blocks.extend(text_gaps(part, text_to_blocks(part)))
+    return blocks
 
 
 # ----------------------------------------------------------------------
@@ -566,15 +582,20 @@ def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
     notes: dict = {}
     blocks: list[Block] = []
     blank = 0                     # empty paragraphs (blank lines) before the next block
+    section = False               # a section break came before the next block
 
     def add(b: Block):
-        nonlocal blank
+        nonlocal blank, section
         if blocks and blocks[-1].kind != PAGE_BREAK:
             b.gap = min(MAX_GAP, blank)
+        b.section = section and bool(blocks)
         blank = 0
+        section = False
         blocks.append(b)
 
     children = list(d.element.body.iterchildren())
+    sects = _xp(d.element.body, "./w:p/w:pPr/w:sectPr|./w:sectPr")   # in document order
+    sect_no = 0
     for n, child in enumerate(children):
         if n % 200 == 0:
             if cancel is not None and cancel.is_set():
@@ -620,6 +641,17 @@ def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
         if hard and blocks and blocks[-1].kind != PAGE_BREAK:
             blocks.append(Block(PAGE_BREAK))
             blank = 0
+        # a section break ends this paragraph's section. How the next section starts is in
+        # that section's own properties (the next w:sectPr): "next page" (Word's default),
+        # "odd page" and "even page" start on a new page, "continuous" does not
+        if _xp(child, "./w:pPr/w:sectPr"):
+            section = True
+            sect_no += 1
+            kind = _xp(sects[sect_no], "./w:type/@w:val") if sect_no < len(sects) else []
+            if (not kind or kind[0] in ("nextPage", "oddPage", "evenPage")) and blocks \
+                    and blocks[-1].kind != PAGE_BREAK:
+                blocks.append(Block(PAGE_BREAK))
+                blank = 0
     title = d.core_properties.title or ""
     return blocks, title, notes
 

@@ -254,7 +254,7 @@ static int script_of(uint32_t c)
 }
 
 enum { NUM_NONE, NUM_TOP, NUM_BOTTOM };
-enum { PRINT_LINE = 1, PRINT_TOP = 2 };
+enum { PRINT_LINE = 1, PRINT_TOP = 2, PRINT_PAGE = 4 };
 enum { HEAD_BANA, HEAD_CENTRED, HEAD_SOURCE };
 
 typedef struct {
@@ -317,6 +317,7 @@ static void parse_options(const char *opts, bopts_t *o)
                  opt_is(opts, "page_numbers", "top") ? NUM_TOP : NUM_BOTTOM;
     o->print = opt_is(opts, "print_pages", "none") ? 0 :
                opt_is(opts, "print_pages", "line") ? PRINT_LINE :
+               opt_is(opts, "print_pages", "page") ? PRINT_PAGE | PRINT_TOP :
                opt_is(opts, "print_pages", "top") ? PRINT_TOP : PRINT_LINE | PRINT_TOP;
     o->first_page = opt_int(opts, "first_page", 1, 1, 99999);
     o->headings = opt_is(opts, "headings", "centred") ? HEAD_CENTRED :
@@ -332,6 +333,7 @@ static void parse_options(const char *opts, bopts_t *o)
     o->formfeed = opt_int(opts, "formfeed", 1, 0, 1);
     opt_get(opts, "print_first", o->print_first, sizeof o->print_first);
     if (!o->height) o->numbers = NUM_NONE;
+    if (!o->height && (o->print & PRINT_PAGE)) o->print = PRINT_LINE;   /* one long page */
     if (!o->height) o->print &= ~PRINT_TOP;
 }
 
@@ -752,6 +754,10 @@ static void lay_print_page(lay_t *L, const char *label)
     L->print_no++;
     if (label && *label) snprintf(L->print_label, sizeof L->print_label, "%s", label);
     else snprintf(L->print_label, sizeof L->print_label, "%d", L->print_no);
+    if ((o->print & PRINT_PAGE) && o->height && !L->at_top) {   /* a new braille page */
+        while (L->line < o->height) L->line++;
+        flush_page(L);
+    }
     if (o->height && L->at_top) {
         snprintf(L->page_label, sizeof L->page_label, "%s", L->print_label);
         if (o->print & PRINT_TOP) return;    /* shown at the top: no change line needed */
@@ -770,7 +776,27 @@ static void lay_print_page(lay_t *L, const char *label)
     L->want_blank = 0;
 }
 
-/* blocks -> BRF (or Unicode braille). options: "key=value" lines, see parse_options */
+/* 'S' block: a break in the text (a section break, or the blank lines between verses). Empty:
+ * a blank line before the next text, as print shows it. With text (a line such as "* * *" that
+ * separates sections in print): that line, centred. */
+static int lay_section(lay_t *L, const sharada_block *b)
+{
+    if (!b->text[0]) {
+        L->want_blank = 1;
+        return 1;
+    }
+    sb_t cells;
+    sb_init(&cells);
+    for (char *p = b->text; *p; p++) if (*p == '\n') *p = ' ';
+    int ok = translate_utf8(L->o, b->text, strlen(b->text), 0, &cells);
+    if (ok) put_text(L, (unsigned char *)cells.data, (int)cells.len, 0, 0, 'c');
+    sb_free(&cells);
+    return ok;
+}
+
+/* blocks -> BRF (or Unicode braille). options: "key=value" lines, see parse_options.
+ * Block types: H heading, P paragraph, L list item, T table, B print page break (text = the
+ * print page number), S break in the text (see lay_section). */
 SHARADA_API char *sharada_export_brf(const char *blocks, const char *options)
 {
     bopts_t o;
@@ -795,6 +821,7 @@ SHARADA_API char *sharada_export_brf(const char *blocks, const char *options)
         case 'H': ok = lay_heading(&L, b); break;
         case 'T': ok = lay_table(&L, b); break;
         case 'B': lay_print_page(&L, b->text); break;
+        case 'S': ok = lay_section(&L, b); break;
         case 'L': {
             int first = i == 0 || bl.items[i - 1].type != 'L';
             int last = i + 1 >= bl.count || bl.items[i + 1].type != 'L';

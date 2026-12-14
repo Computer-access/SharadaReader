@@ -1,6 +1,6 @@
 # Builds the C core with GCC and runs the tests on every push and pull request.
-# liblouis (64-bit, from its GitHub release, checked with SHA-256) is put into data\liblouis,
-# so the braille tests run here too and the installer contains the braille translator.
+# build.cmd downloads liblouis (64-bit, from its GitHub release, checked with SHA-256) into
+# data\liblouis, so the braille tests run here too and the installer contains the braille translator.
 # A version tag (v3.0.0) or "Run workflow" also makes the installer; a tag publishes a
 # GitHub release with dist\SharadaReader-<version>-setup.exe attached.
 # (Tesseract and the OCR languages are downloaded by users inside Sharada Reader.)
@@ -15,10 +15,6 @@ on:
 
 permissions:
   contents: write
-
-env:
-  LIBLOUIS_VERSION: "3.40.0"
-  LIBLOUIS_SHA256: "3a72c502598f3eff4692a26421754491818b280f6b8f858ef148baaa1d076bb6"
 
 jobs:
   windows:
@@ -47,23 +43,6 @@ jobs:
           if ($tag -ne $version) { throw "The tag says $tag but sharadareader/config.py says APP_VERSION = $version. Change APP_VERSION, push, and tag again." }
           "Tag and version agree: $version"
 
-      - name: liblouis (braille translator)
-        shell: pwsh
-        run: |
-          $zip = "$env:RUNNER_TEMP\liblouis.zip"
-          Invoke-WebRequest "https://github.com/liblouis/liblouis/releases/download/v$env:LIBLOUIS_VERSION/liblouis-$env:LIBLOUIS_VERSION-win64.zip" -OutFile $zip
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          if ($hash -ne $env:LIBLOUIS_SHA256) { throw "liblouis zip has the wrong SHA-256: $hash" }
-          $tmp = "$env:RUNNER_TEMP\liblouis"
-          Expand-Archive $zip $tmp -Force
-          $dll = Get-ChildItem $tmp -Recurse -Filter liblouis.dll | Select-Object -First 1
-          $tables = Get-ChildItem $tmp -Recurse -Directory -Filter tables | Where-Object { Test-Path "$($_.FullName)\en-us-g2.ctb" } | Select-Object -First 1
-          if (-not $dll -or -not $tables) { Get-ChildItem $tmp -Recurse | Select-Object -First 50 FullName; throw "liblouis.dll or tables not found in the zip" }
-          New-Item -ItemType Directory -Force data\liblouis | Out-Null
-          Copy-Item $dll.FullName data\liblouis\
-          Copy-Item $tables.FullName data\liblouis\tables -Recurse
-          "liblouis ${env:LIBLOUIS_VERSION}: $($dll.FullName), $((Get-ChildItem data\liblouis\tables).Count) tables"
-
       # pandoc for the conversion tests only (SHARADA_PANDOC; not put into the installer),
       # checked against the SHA-256 GitHub publishes for the release file
       - name: pandoc (conversion tests)
@@ -91,6 +70,9 @@ jobs:
         run: |
           for /f "delims=" %%M in ('msys2 -c "cygpath -w /mingw64/bin"') do set "PATH=%%M;%PATH%"
           call build.cmd
+          if not exist data\liblouis\liblouis.dll ( echo liblouis was not downloaded & exit /b 1 )
+          set /p LOUIS=<data\liblouis\VERSION.txt
+          echo liblouis %LOUIS% in data\liblouis
 
       - name: Tests
         shell: cmd
