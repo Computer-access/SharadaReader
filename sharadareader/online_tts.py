@@ -5,6 +5,9 @@ user's own API key (stored encrypted, like the keys of the online OCR engines):
   Tamil, Telugu, Malayalam, Marathi, Bengali, Gujarati and many more languages.
 - Google Cloud Text-to-Speech: voices for most Indian languages (kn-IN, hi-IN, ta-IN ...).
 - Microsoft Azure Speech: neural voices for most Indian languages (kn-IN-SapnaNeural ...).
+- Google Gemini (AI Studio key): Gemini's speech models, free of charge on the Gemini API free tier
+  (with limits per minute and per day); they find the language of the text themselves. It takes the
+  same key as Gemini OCR.
 - Sarvam AI Bulbul (made in India): Hindi, Kannada, Tamil, Telugu, Malayalam, Marathi, Bengali,
   Gujarati, Punjabi, Odia and Indian English. It takes the same key as Sarvam AI OCR.
 
@@ -49,6 +52,7 @@ class Provider:
     has_model: bool = False
     default_model: str = ""
     has_region: bool = False
+    static_voices: bool = False     # the voices are known without asking the service
 
 
 PROVIDERS = {
@@ -75,6 +79,16 @@ PROVIDERS = {
         "portal: Keys and Endpoint lists KEY 1 and the Location/Region (for example centralindia). "
         "The text is sent to Microsoft. The key is stored encrypted.",
         3000, has_region=True),
+    "gemini_tts": Provider(
+        "gemini_tts", "Google Gemini voices, AI Studio (online, free tier)", "Google Gemini",
+        "https://aistudio.google.com/apikey",
+        "Google Gemini reads with natural voices and finds the language by itself: Kannada, Hindi, "
+        "Tamil, Telugu, Malayalam, Marathi, Bengali, Gujarati and many more. Needs a Gemini API key "
+        "from Google AI Studio; the key of Gemini OCR is used when this one is empty. Its free tier "
+        "costs nothing but allows only some requests a minute and a day, and Google may use what is "
+        "sent on the free tier to improve its products. Speech rate and pitch are not used by this "
+        "service. The text is sent to Google. The key is stored encrypted.",
+        1500, has_model=True, default_model="gemini-3.8-flash-tts", static_voices=True),
     "sarvam_tts": Provider(
         "sarvam_tts", "Sarvam AI Bulbul (online, Indian languages)", "Sarvam AI",
         "https://dashboard.sarvam.ai/",
@@ -82,7 +96,7 @@ PROVIDERS = {
         "Gujarati, Punjabi, Odia and Indian English with its Bulbul voices. Needs a Sarvam AI API key; "
         "the key of Sarvam AI OCR is used when this one is empty. The text is sent to Sarvam AI. The "
         "key is stored encrypted.",
-        1500, has_model=True, default_model="bulbul:v3"),
+        1500, has_model=True, default_model="bulbul:v3", static_voices=True),
 }
 
 # Indian language tag -> the locale the services use
@@ -96,6 +110,14 @@ SARVAM_SPEAKERS = ["shubh", "aditya", "ritu", "priya", "neha", "rahul", "pooja",
                    "roopa", "kabir", "aayan", "ashutosh", "advait", "anand", "tanya", "tarun", "sunny",
                    "mani", "gokul", "vijay", "shruti", "suhani", "mohit", "kavitha", "rehan", "soham",
                    "rupali"]                               # the voices of bulbul:v3
+
+
+# the key of an online OCR engine of the same company, used when the voice has no key of its own
+OCR_KEYS = {"sarvam_tts": "sarvam_api_key", "gemini_tts": "gemini_api_key"}
+GEMINI_VOICES = ["Kore", "Zephyr", "Puck", "Charon", "Fenrir", "Leda", "Orus", "Aoede", "Callirrhoe",
+                 "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome", "Algenib",
+                 "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima",
+                 "Achird", "Zubenelgenubi", "Vindemiatrix", "Sadachbia", "Sadaltager", "Sulafat"]
 
 
 class OnlineTtsError(AudioError):
@@ -133,8 +155,9 @@ def get_key(config, provider: str) -> str:
     """The plain key of a service ("" when none). Sarvam AI falls back to the OCR key."""
     stored = (config["audio_export"].get("online_keys") or {}).get(provider, "")
     key = unprotect(stored)
-    if not key and provider == "sarvam_tts":
-        key = unprotect(config["ocr"].get("sarvam_api_key", ""))
+    fallback = OCR_KEYS.get(provider)
+    if not key and fallback:
+        key = unprotect(config["ocr"].get(fallback, ""))
     return key
 
 
@@ -148,8 +171,8 @@ def speech_settings(config, provider: str) -> dict:
     """What a synthesizer of this service needs besides the voice (the key stays encrypted)."""
     a = config["audio_export"]
     stored = (a.get("online_keys") or {}).get(provider, "")
-    if not stored and provider == "sarvam_tts":
-        stored = config["ocr"].get("sarvam_api_key", "")
+    if not stored and OCR_KEYS.get(provider):
+        stored = config["ocr"].get(OCR_KEYS[provider], "")
     return {"api_key": stored, "region": (a.get("azure_tts_region") or "").strip(),
             "model": ((a.get("online_models") or {}).get(provider) or "").strip()}
 
@@ -182,8 +205,26 @@ def _message(raw: bytes) -> str:
     return ""
 
 
+def _wait_seconds(exc: urllib.error.HTTPError, detail: str, attempt: int) -> float:
+    """How long to wait before asking again: the service's Retry-After or "retry in 23.5s" when it
+    says so (the free tier of Gemini does), otherwise 5, 10, 20 ... seconds; at most 90."""
+    try:
+        after = float((exc.headers or {}).get("Retry-After") or 0)
+    except (TypeError, ValueError):
+        after = 0.0
+    m = re.search(r"retry in ([\d.]+)\s*s", detail, re.I)
+    if m:
+        after = max(after, float(m.group(1)) + 1)
+    return min(90.0, after or 5.0 * 2 ** attempt)
+
+
+def _daily_limit(detail: str) -> bool:
+    """A quota for the day (asking again today does not help)."""
+    return bool(re.search(r"per[ _]?day|daily", detail, re.I))
+
+
 def _http(req: urllib.request.Request, service: str, timeout: int = 120, cancel=None,
-          tries: int = 4) -> tuple[bytes, dict]:
+          tries: int = 6) -> tuple[bytes, dict]:
     """(body, headers) of one request; a busy service (429, 5xx) is asked again after a pause."""
     for attempt in range(tries):
         try:
@@ -191,11 +232,13 @@ def _http(req: urllib.request.Request, service: str, timeout: int = 120, cancel=
                 return resp.read(), dict(resp.headers or {})
         except urllib.error.HTTPError as exc:
             try:
-                detail = _message(exc.read())
+                raw = exc.read() or b""
+                detail = _message(raw)
             except Exception:  # noqa: BLE001
-                detail = ""
-            if exc.code in RETRY_CODES and attempt < tries - 1:
-                wait = 5.0 * 2 ** attempt
+                raw, detail = b"", ""
+            daily = exc.code == 429 and _daily_limit(raw.decode("utf-8", "replace"))   # Gemini: a quotaId ...PerDay...
+            if exc.code in RETRY_CODES and attempt < tries - 1 and not daily:
+                wait = _wait_seconds(exc, detail, attempt)
                 log.info("%s busy (%s); trying again in %.0f s", service, exc.code, wait)
                 if cancel is not None:
                     if cancel.wait(wait):
@@ -207,6 +250,8 @@ def _http(req: urllib.request.Request, service: str, timeout: int = 120, cancel=
                 detail = detail or "the API key is not valid or has no access"
             elif exc.code == 429:
                 detail = detail or "too many requests, or the account has no characters left"
+                if daily:
+                    detail += " (the limit for today is used up; the finished files are kept)"
             raise OnlineTtsError(f"{service} error {exc.code}: {detail or exc.reason}") from exc
         except urllib.error.URLError as exc:
             raise OnlineTtsError(f"Cannot reach {service}: {exc.reason}. Check the internet "
@@ -540,6 +585,47 @@ class SarvamTtsSynth(_OnlineSynth):
         return fmt, b"".join(f if pf == fmt else _convert(f, *pf, *fmt) for pf, f in pieces)
 
 
+class GeminiTtsSynth(_OnlineSynth):
+    """Gemini's speech models (generateContent with audio out). They find the language of the text
+    themselves; the answer is a WAV file or raw 16-bit PCM at 24 kHz."""
+    provider = "gemini_tts"
+    API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    RATE = 24000
+
+    @property
+    def name(self) -> str:
+        return f"Google Gemini {self.fixed or GEMINI_VOICES[0]}"
+
+    def for_text(self, text: str):
+        pass                                        # the model finds the language itself
+
+    def _speak(self, text):
+        url = self.API.format(model=urllib.parse.quote(self.model, safe=".-_"))
+        body = {"contents": [{"role": "user", "parts": [{"text": text}]}],
+                "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": {
+                    "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": self.fixed or GEMINI_VOICES[0]}}}}}
+        data, _h = _http(_json_request(url, body, {"x-goog-api-key": self.key}), "Google Gemini",
+                         cancel=self.cancel)
+        answer = json.loads(data.decode("utf-8"))
+        for cand in answer.get("candidates") or []:
+            for part in (cand.get("content") or {}).get("parts") or []:
+                inline = part.get("inlineData") or part.get("inline_data") or {}
+                if inline.get("data"):
+                    rate = self.RATE
+                    m = re.search(r"rate=(\d+)", str(inline.get("mimeType") or inline.get("mime_type") or ""))
+                    if m:
+                        rate = int(m.group(1))
+                    return pcm_of(base64.b64decode(inline["data"]), rate)
+        why = ((answer.get("promptFeedback") or {}).get("blockReason")
+               or next((c.get("finishReason") for c in answer.get("candidates") or [] if c.get("finishReason")), ""))
+        raise OnlineTtsError("Google Gemini sent no audio" + (f" ({why})." if why else ".")
+                             + " Check that the model is a speech (TTS) model.")
+
+
+def gemini_voices(key: str = "") -> list[OnlineVoice]:
+    return [OnlineVoice(v, v) for v in GEMINI_VOICES]
+
+
 def sarvam_voices(key: str = "") -> list[OnlineVoice]:
     return [OnlineVoice(s, s.capitalize()) for s in SARVAM_SPEAKERS]
 
@@ -549,7 +635,7 @@ def _indian_first(voices: list[OnlineVoice]) -> list[OnlineVoice]:
 
 
 SYNTH_CLASSES = {"elevenlabs": ElevenLabsSynth, "google_tts": GoogleTtsSynth, "azure_tts": AzureTtsSynth,
-                 "sarvam_tts": SarvamTtsSynth}
+                 "gemini_tts": GeminiTtsSynth, "sarvam_tts": SarvamTtsSynth}
 
 
 def make_synth(speech_cfg: dict, cancel=None):
@@ -560,6 +646,8 @@ def list_voices(provider: str, key: str, region: str = "") -> list[OnlineVoice]:
     """The voices of a service for this key (asks the service; raises OnlineTtsError)."""
     if provider == "sarvam_tts":
         return sarvam_voices(key)
+    if provider == "gemini_tts":
+        return gemini_voices(key)
     if not key:
         raise OnlineTtsError(f"Type the {PROVIDERS[provider].service} API key first.")
     if provider == "elevenlabs":

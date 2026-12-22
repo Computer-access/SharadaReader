@@ -7,7 +7,7 @@ LAME (the lameenc package).
 
 Synthesizers (SYNTHS): Windows voices (SAPI 5), Windows OneCore voices (the voices of Narrator, used
 through onecore_tts.ps1) and eSpeak NG (when espeak-ng.exe is installed); and the online services
-of online_tts.py (ElevenLabs, Google Cloud, Microsoft Azure, Sarvam AI), each with the user's own key.
+of online_tts.py (ElevenLabs, Google Cloud, Microsoft Azure, Google Gemini, Sarvam AI), each with the user's own key.
 
 DAISY 2.02 book layout (one folder):
     ncc.html        navigation: headings (sections) and the print pages
@@ -62,9 +62,10 @@ SYNTHS = {
     "elevenlabs": "ElevenLabs (online)",
     "google_tts": "Google Cloud Text-to-Speech (online)",
     "azure_tts": "Microsoft Azure Speech (online)",
+    "gemini_tts": "Google Gemini voices, AI Studio (online, free tier)",
     "sarvam_tts": "Sarvam AI Bulbul (online, Indian languages)",
 }
-ONLINE_SYNTHS = ("elevenlabs", "google_tts", "azure_tts", "sarvam_tts")
+ONLINE_SYNTHS = ("elevenlabs", "google_tts", "azure_tts", "gemini_tts", "sarvam_tts")
 AUDIO_FORMATS = {"wav": "WAV (best quality, large files)", "mp3": "MP3 (small files)"}
 MP3_BITRATES = [32, 48, 64, 96, 128]            # kbit/s; 64 is clear speech at about 0.5 MB a minute
 # how a DAISY book is cut into sections (each section: an entry in the player's navigation and its
@@ -1074,6 +1075,8 @@ def save_text_audio(pages: list[list[Block]], labels: Optional[list[str]], folde
     finished: list[AudioFile] = []
     work = Path(tempfile.mkdtemp(prefix=".sharada-audio-", dir=dest))
     synth = synth_factory(speech_cfg)
+    if hasattr(synth, "cancel"):              # online voices: Stop also ends a wait for a busy service
+        synth.cancel = cancel
 
     def tick():
         done_units[0] += 1
@@ -1405,6 +1408,8 @@ def export_daisy(pages: list[list[Block]], folder: str, title: str, speech_cfg: 
     labels = page_labels or [str(i + 1) for i in range(len(pages))]
     total_items = sum(len(s.items) for s in secs)
     synth = synth_factory(speech_cfg)
+    if hasattr(synth, "cancel"):              # online voices: Stop also ends a wait for a busy service
+        synth.cancel = cancel
     done = [0]
 
     def tick():

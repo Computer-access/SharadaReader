@@ -168,6 +168,58 @@ class OnlineTtsTests(unittest.TestCase):
         synth.for_text("සිංහල")                                          # Sinhala: not offered by Sarvam
         self.assertIn("Sinhala", synth.missing)
 
+    def test_gemini(self):
+        from sharadareader.ocr import cloud
+        cloud.set_key(self.cfg, "gemini_api_key", "ocr-gemini-key")
+        self.assertEqual(ot.get_key(self.cfg, "gemini_tts"), "ocr-gemini-key", "Gemini TTS takes the OCR key")
+        self.assertEqual([v.id for v in ot.list_voices("gemini_tts", "")][:2], ["Kore", "Zephyr"])
+        pcm = b"\3\0" * 2400
+        self.replies = [{"candidates": [{"content": {"parts": [{"inlineData": {
+                            "mimeType": "audio/L16;codec=pcm;rate=24000",
+                            "data": base64.b64encode(pcm).decode()}}]}}]},
+                        {"candidates": [{"content": {"parts": [{"inlineData": {
+                            "mimeType": "audio/wav", "data": base64.b64encode(wav_bytes(0.1, 24000)).decode()}}]}}]}]
+        sp = {"synth": "gemini_tts", "voice": "Puck", **ot.speech_settings(self.cfg, "gemini_tts")}
+        synth = ab.make_synth(sp)
+        self.assertEqual(synth.name, "Google Gemini Puck")
+        out = TMP / "gm.wav"
+        synth.for_text(KANNADA)
+        synth.to_wav(KANNADA, out)
+        req = self.calls[0]
+        self.assertEqual(req.full_url, "https://generativelanguage.googleapis.com/v1beta/models/"
+                                       "gemini-3.8-flash-tts:generateContent")
+        self.assertEqual(req.get_header("X-goog-api-key"), "ocr-gemini-key")
+        body = self._body(req)
+        self.assertEqual(body["contents"][0]["parts"][0]["text"], KANNADA)
+        self.assertEqual(body["generationConfig"]["responseModalities"], ["AUDIO"])
+        self.assertEqual(body["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]
+                         ["voiceName"], "Puck")
+        with wave.open(str(out)) as w:
+            self.assertEqual(w.getframerate(), 24000)
+            self.assertAlmostEqual(w.getnframes() / 24000, 0.1, places=2)
+        synth.to_wav("Hello.", out)                        # a WAV answer is taken too
+        self.replies = [{"candidates": [{"finishReason": "OTHER"}]}]
+        with self.assertRaises(ab.AudioError) as ctx:
+            synth.to_wav("Hello.", out)
+        self.assertIn("no audio (OTHER)", str(ctx.exception))
+
+    def test_busy_then_daily_limit(self):
+        busy = urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, io.BytesIO(
+            b'{"error": {"message": "Quota exceeded for requests per minute. Please retry in 0.01s."}}'))
+        ok = {"candidates": [{"content": {"parts": [{"inlineData": {
+            "data": base64.b64encode(b"\0\0" * 240).decode()}}]}}]}
+        self.replies = [busy, ok]
+        synth = ab.make_synth(self._speech("gemini_tts"))
+        synth.to_wav("Hello.", TMP / "busy.wav")
+        self.assertEqual(len(self.calls), 2, "asked again after the pause the service named")
+        daily = urllib.error.HTTPError("https://x", 429, "Too Many Requests", {}, io.BytesIO(
+            b'{"error": {"message": "Quota exceeded for metric generate_requests_per_model_per_day"}}'))
+        self.replies = [daily]
+        with self.assertRaises(ab.AudioError) as ctx:
+            synth.to_wav("Hello.", TMP / "busy.wav")
+        self.assertEqual(len(self.calls), 3, "a daily limit is not asked again")
+        self.assertIn("limit for today", str(ctx.exception))
+
     def test_errors_do_not_show_the_key(self):
         err = urllib.error.HTTPError("https://x", 401, "Unauthorized", {},
                                      io.BytesIO(b'{"detail": {"status": "invalid_api_key", '
