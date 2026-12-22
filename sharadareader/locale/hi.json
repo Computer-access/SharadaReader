@@ -58,6 +58,13 @@
   "Status bar": "स्थिति पट्टी",
   "Full screen": "पूर्ण स्क्रीन",
   "Page image": "पृष्ठ की छवि",
+  "Page image beside the text": "पाठ के बगल में पृष्ठ की छवि",
+  "Show the page of the PDF or image next to the text, to check and correct it": "पाठ जाँचने और सुधारने के लिए PDF या छवि का पृष्ठ उसके बगल में दिखाएँ",
+  "Page image beside the text, on or off (Ctrl+Alt+I)": "पाठ के बगल में पृष्ठ की छवि, दिखाएँ या छिपाएँ (Ctrl+Alt+I)",
+  "Page image shown beside the text": "पृष्ठ की छवि पाठ के बगल में दिखाई गई",
+  "Page image hidden": "पृष्ठ की छवि छिपाई गई",
+  "Continue": "जारी रखें",
+  "Continue recognition (Ctrl+Alt+Shift+O)": "पहचान जारी रखें (Ctrl+Alt+Shift+O)",
   "Next page": "अगला पृष्ठ",
   "Previous page": "पिछला पृष्ठ",
   "First page": "पहला पृष्ठ",
@@ -629,6 +636,16 @@
   "Recognise the pages left when recognition was stopped, also after the book was closed and opened again": "पहचान रोकने पर बचे पृष्ठ पहचानें, पुस्तक बंद करके फिर खोलने के बाद भी",
   "Recognition is already running": "पहचान पहले से चल रही है",
   "OCR is still running. Stop it and close the document? The pages left can be recognised when you open it again (OCR, Continue recognition).": "OCR अभी चल रहा है। इसे रोककर दस्तावेज़ बंद करें? दोबारा खोलने पर बचे पृष्ठ पहचाने जा सकते हैं (OCR, पहचान जारी रखें)।",
+  "Correct beside the page (start or stop)": "पृष्ठ के पास सुधारें (शुरू या बंद करें)",
+  "Correct the recognised text with the printed page beside it; stop when you like and go on later from the same page": "पहचाने गए पाठ को पास में छपा पृष्ठ देखकर सुधारें; जब चाहें रोकें और बाद में उसी पृष्ठ से जारी रखें",
+  "Page corrected, next page": "पृष्ठ सुधारा गया, अगला पृष्ठ",
+  "Mark this page as corrected and go to the next page": "इस पृष्ठ को सुधारा हुआ चिह्नित करें और अगले पृष्ठ पर जाएँ",
+  "Corrected": "सुधारा गया",
+  "Not corrected yet": "अभी सुधारा नहीं गया",
+  "Correcting beside the page works on PDF files and images, whose text is recognised with OCR.": "पृष्ठ के पास सुधारना PDF फ़ाइलों और छवियों पर काम करता है, जिनका पाठ OCR से पहचाना जाता है।",
+  "Correcting beside the page works on PDF files and images.": "पृष्ठ के पास सुधारना PDF फ़ाइलों और छवियों पर काम करता है।",
+  "This page has no text yet. Recognise it first (Ctrl+Shift+O).": "इस पृष्ठ पर अभी पाठ नहीं है। पहले इसे पहचानें (Ctrl+Shift+O)।",
+  "Page image hidden; it stays while correcting.": "पृष्ठ की छवि छिपाई गई; सुधारते समय यह दिखती रहेगी।",
   "Check for updates...": "अपडेट जाँचें...",
   "Check for updates": "अपडेट जाँच",
   "Look for a newer version on GitHub": "GitHub पर नया संस्करण खोजें",
@@ -750,6 +767,42 @@
   "ISO 15919 (short and long e, o)": "ISO 15919 (ह्रस्व और दीर्घ ए, ओ)"
  },
  "patterns": [
+  [
+   "Correcting: (\\d+) of (\\d+) pages corrected",
+   "सुधार: \\2 में से \\1 पृष्ठ सुधारे गए"
+  ],
+  [
+   "Correcting beside the page\\. Page (\\d+) of (\\d+)(?: \\(printed [^)]*\\))?, (\\d+) of (\\d+) pages corrected\\. Ctrl\\+Alt\\+Enter marks the page corrected and goes to the next; Ctrl\\+Alt\\+K stops, and you can go on later\\.",
+   "पृष्ठ के पास सुधार। पृष्ठ \\1 / \\2, \\4 में से \\3 पृष्ठ सुधारे गए। Ctrl+Alt+Enter पृष्ठ को सुधारा हुआ चिह्नित करके अगले पर जाता है; Ctrl+Alt+K रोकता है, बाद में जारी रख सकते हैं।"
+  ],
+  [
+   "Correcting stopped at page (\\d+)\\. (\\d+) of (\\d+) pages corrected\\. You can go on from here with Ctrl\\+Alt\\+K, also after closing the book\\.",
+   "पृष्ठ \\1 पर सुधार रोका गया। \\3 में से \\2 पृष्ठ सुधारे गए। Ctrl+Alt+K से यहीं से जारी रखें, पुस्तक बंद करने के बाद भी।"
+  ],
+  [
+   "Correcting stopped at page (\\d+)\\. (\\d+) of (\\d+) pages corrected\\. You can go on from here with Ctrl\\+Alt\\+K while the book is open\\.",
+   "पृष्ठ \\1 पर सुधार रोका गया। \\3 में से \\2 पृष्ठ सुधारे गए। जब तक पुस्तक खुली है, Ctrl+Alt+K से यहीं से जारी रखें।"
+  ],
+  [
+   "Correcting was stopped at page (\\d+), (\\d+) of (\\d+) pages corrected\\. Press Ctrl\\+Alt\\+K to go on\\.",
+   "सुधार पहले पृष्ठ \\1 पर रोका गया था, \\3 में से \\2 पृष्ठ सुधारे गए। जारी रखने के लिए Ctrl+Alt+K दबाएँ।"
+  ],
+  [
+   "Page (\\d+) corrected\\. This is the last page\\. (\\d+) of (\\d+) pages corrected\\.",
+   "पृष्ठ \\1 सुधारा गया। यह अंतिम पृष्ठ है। \\3 में से \\2 पृष्ठ सुधारे गए।"
+  ],
+  [
+   "Page (\\d+) corrected\\. (\\d+) of (\\d+) pages corrected\\. Page (\\d+) of (\\d+)(?: \\(printed [^)]*\\))?\\. Recognising the text, please wait",
+   "पृष्ठ \\1 सुधारा गया। \\3 में से \\2 पृष्ठ सुधारे गए। पृष्ठ \\4 / \\5. पाठ पहचाना जा रहा है, प्रतीक्षा करें"
+  ],
+  [
+   "Page (\\d+) corrected\\. (\\d+) of (\\d+) pages corrected\\. Page (\\d+) of (\\d+)(?: \\(printed [^)]*\\))?, already corrected",
+   "पृष्ठ \\1 सुधारा गया। \\3 में से \\2 पृष्ठ सुधारे गए। पृष्ठ \\4 / \\5, पहले ही सुधारा गया"
+  ],
+  [
+   "Page (\\d+) corrected\\. (\\d+) of (\\d+) pages corrected\\. Page (\\d+) of (\\d+)(?: \\(printed [^)]*\\))?",
+   "पृष्ठ \\1 सुधारा गया। \\3 में से \\2 पृष्ठ सुधारे गए। पृष्ठ \\4 / \\5"
+  ],
   [
    "Column (\\d+): (.*)",
    "स्तंभ \\1: \\2"

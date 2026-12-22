@@ -5,7 +5,7 @@
 #include <string.h>
 #include "sharada_internal.h"
 
-#define SHARADA_VERSION "5.0.0"
+#define SHARADA_VERSION "5.1.0"
 
 SHARADA_API const char *sharada_version(void) { return SHARADA_VERSION; }
 
