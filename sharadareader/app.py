@@ -31,6 +31,7 @@ from .ocr import (ENGINE_TITLES, OcrCancelled, create_engine, job_config, recogn
                   reset_book_memory)
 from .ocr.indic import INDIC, SCRIPT_DEFAULT_LANG, dominant_script
 from .i18n import tr
+from .pageimage import PageImagePane
 from .speech import Speaker
 from .watchdog import FreezeWatch
 
@@ -192,10 +193,16 @@ class MainFrame(wx.Frame):
                                          wx.ST_NO_AUTORESIZE | wx.ST_ELLIPSIZE_END)
         self.view = PageView(self.desk, config)
         self.view.on_created = self._bind_editor
+        # the page of the PDF or image beside the text, to check and correct what OCR read
+        # (View, Page image beside the text); hidden until asked for
+        self.page_image = PageImagePane(self.desk, back_to_text=lambda: self.view.ctrl.SetFocus())
         desk_sizer = wx.BoxSizer(wx.VERTICAL)
         desk_sizer.Add(self.page_header, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, self.FromDIP(6))
-        desk_sizer.Add(self.view.ctrl, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM,
-                       self.FromDIP(12))
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        row.Add(self.page_image, 1, wx.EXPAND | wx.LEFT | wx.BOTTOM, self.FromDIP(12))
+        row.Add(self.view.ctrl, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, self.FromDIP(12))
+        row.Show(self.page_image, False)
+        desk_sizer.Add(row, 1, wx.EXPAND)
         self.desk.SetSizer(desk_sizer)
         self.desk.Bind(wx.EVT_SIZE, self._on_desk_size)
         self.view.apply_theme()
@@ -370,7 +377,12 @@ class MainFrame(wx.Frame):
              "Full screen"),
             None,
             ("Page ima&ge\tCtrl+Shift+I", self.on_page_image, "Show the original page image"),
+            ("Page image &beside the text\tCtrl+Alt+I", self.on_page_image_pane,
+             "Show the page of the PDF or image next to the text, to check and correct it",
+             wx.ITEM_CHECK, "keep"),
         ]), "&View")
+        self._items["Page image beside the text"].Check(
+            bool(self.config["view"].get("page_image_beside_text", False)))
         self._items["Wrap long lines"].Check(bool(self.config["view"].get("word_wrap", True)))
         self._items["Status bar"].Check(bool(self.config["view"].get("show_status_bar", True)))
         self._items["Toolbar"].Check(bool(self.config["view"].get("show_toolbar", True)))
@@ -516,6 +528,11 @@ class MainFrame(wx.Frame):
             ("OCR all", wx.ART_FIND_AND_REPLACE, "Recognise all pages without text",
              self.on_ocr_all),
             ("Stop", wx.ART_CROSS_MARK, "Stop recognition (Escape)", lambda e: self.stop_ocr()),
+            ("Continue", wx.ART_REDO, "Continue recognition (Ctrl+Alt+Shift+O)",
+             lambda e: self.continue_ocr()),
+            ("Page image", wx.ART_REPORT_VIEW, "Page image beside the text, on or off (Ctrl+Alt+I)",
+             lambda e: self.show_page_image_pane(
+                 not self.config["view"].get("page_image_beside_text", False))),
             None,
             ("Braille", wx.ART_PRINT, "Quick braille (Ctrl+Alt+B)", self.on_quick_braille),
             ("Read aloud", wx.ART_TIP, "Read aloud or pause (F5)", lambda e: self.reader.toggle()),
@@ -704,14 +721,19 @@ class MainFrame(wx.Frame):
         """The sheet is as wide as about 90 characters of the text, in the middle of the
         window; in a narrow window it fills the width."""
         evt.Skip()
-        item = self.desk.GetSizer().GetItem(self.view.ctrl)
+        sizer = self.view.ctrl.GetContainingSizer()
+        item = sizer.GetItem(self.view.ctrl) if sizer else None
         if not item:
+            return
+        if self.page_image.IsShown():              # the page image and the text side by side
+            item.SetBorder(self.FromDIP(12))
             return
         width = self.desk.GetClientSize().width
         sheet = int(self.FromDIP(640) * self.view.base_size / 14)
         item.SetBorder(max(self.FromDIP(12), (width - sheet) // 2))
 
     def _update_page_header(self):
+        self._sync_page_image()
         if not self.doc:
             text = APP_NAME
         elif self.doc_mode:
@@ -2298,6 +2320,38 @@ class MainFrame(wx.Frame):
         self.config["view"]["show_status_bar"] = show
         self.status.Show(show)
         self.SendSizeEvent()
+
+    def on_page_image_pane(self, evt):
+        self.show_page_image_pane(self._items["Page image beside the text"].IsChecked())
+
+    def show_page_image_pane(self, on: bool, announce: bool = True):
+        """The page image beside the text, on or off; remembered for the next time."""
+        self.config["view"]["page_image_beside_text"] = bool(on)
+        self.config.save()
+        self._items["Page image beside the text"].Check(bool(on))
+        self._sync_page_image()
+        if announce:
+            self.announce("Page image shown beside the text" if on else "Page image hidden")
+
+    def _sync_page_image(self):
+        """Shows or hides the page image beside the text and keeps it on the page shown."""
+        pane = getattr(self, "page_image", None)
+        if pane is None:
+            return
+        want = (bool(self.config["view"].get("page_image_beside_text", False))
+                and not self.doc_mode)
+        if want != pane.IsShown():
+            sizer = pane.GetContainingSizer()
+            if sizer:
+                sizer.Show(pane, want)
+            else:
+                pane.Show(want)
+            self.desk.SendSizeEvent()              # the sheet's width (see _on_desk_size)
+            self.desk.Layout()
+        if want:
+            pane.show_page(self.doc, self.page_index if self.doc else -1)
+        else:
+            pane.forget()                          # no pictures kept while it is hidden
 
     def on_page_image(self, evt):
         if not self.doc or not self.doc.image_renderer:

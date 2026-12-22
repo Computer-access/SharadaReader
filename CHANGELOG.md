@@ -3,6 +3,19 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
+## 5.1.0 - 2026-12-22
+
+### Added
+- **The page image beside the text** (View, Page image beside the text, Ctrl+Alt+I, or the Page
+  image button on the toolbar): the page of a PDF or image file is shown on the left and its text on
+  the right, so a sighted user who corrects what OCR read can look at the page and fix the text right
+  there. The picture follows the page turns, + and - change its size, 0 fits it to the width, Ctrl
+  and the mouse wheel zoom, and Escape goes back to the text. It can be hidden and shown again at
+  any time with the same command, and Sharada Reader remembers the choice. The picture is made in
+  the background, so a page turn never waits for it; the screen reader stays in the text.
+- **Continue button on the toolbar** for OCR that was stopped (OCR, Continue recognition,
+  Ctrl+Alt+Shift+O), next to the Stop button.
+
 ## 5.0.0 - 2026-12-22
 
 ### Changed

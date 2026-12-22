@@ -2271,6 +2271,120 @@ class GuiSmokeTest(unittest.TestCase):
             app.Destroy()
 
 
+class PageImageMathTests(unittest.TestCase):
+    """The size rules of the page image beside the text (no window needed)."""
+
+    def test_fit_and_zoom(self):
+        from sharadareader import pageimage as pi
+        self.assertAlmostEqual(pi.fit_scale(1000, 500), 0.5)
+        self.assertEqual(pi.fit_scale(0, 500), 1.0)                # no picture
+        self.assertEqual(pi.fit_scale(10, 100000), pi.MAX_SCALE)   # never bigger than the limit
+        self.assertEqual(pi.fit_scale(100000, 1), pi.MIN_SCALE)
+        self.assertAlmostEqual(pi.zoom_step(1.0, True), 1.25)
+        self.assertAlmostEqual(pi.zoom_step(1.0, False), 0.8)
+        self.assertEqual(pi.zoom_step(pi.MAX_SCALE, True), pi.MAX_SCALE)
+        self.assertEqual(pi.zoom_step(pi.MIN_SCALE, False), pi.MIN_SCALE)
+
+    def test_closed_document_makes_no_image(self):
+        from sharadareader.document import Document
+        calls = []
+        doc = Document(path="x.pdf", kind="pdf", title="x", pages=[],
+                       image_renderer=lambda i, dpi: calls.append(i) or "image",
+                       closer=lambda: calls.append("closed"))
+        self.assertEqual(doc.render_image(0, 72), "image")
+        doc.close()
+        self.assertIsNone(doc.render_image(0, 72))                 # asked for too late
+        self.assertEqual(calls, [0, "closed"])
+
+
+@unittest.skipIf(os.environ.get("SHARADA_SKIP_GUI"), "GUI test disabled")
+class PageImagePaneTests(unittest.TestCase):
+    """View, Page image beside the text: the page of a PDF next to its text, following the
+    page turns, hidden and shown again, remembered."""
+
+    def _pdf(self):
+        import pymupdf
+        path = TMP / "pane.pdf"
+        pdf = pymupdf.open()
+        for i in range(3):
+            page = pdf.new_page()
+            page.insert_text((72, 80), f"Page number {i + 1}", fontsize=20)
+        pdf.save(str(path))
+        pdf.close()
+        return path
+
+    def _wait(self, pane, wx):
+        import time
+        end = time.monotonic() + 20
+        while pane.loading and time.monotonic() < end:
+            wx.Yield()
+            time.sleep(0.02)
+        wx.Yield()
+
+    def test_pane(self):
+        import wx
+        from sharadareader.app import MainFrame
+        app = wx.App(False)
+        cfg = Config(TMP / "pane.json")
+        cfg["general"]["auto_ocr_empty_pages"] = False
+        cfg["speech"]["use_screen_reader"] = False
+        frame = MainFrame(cfg)
+        try:
+            pane = frame.page_image
+            self.assertFalse(pane.IsShown())                    # hidden until asked for
+            frame.open_path(str(self._pdf()))
+            self.assertFalse(pane.IsShown())
+            frame.Show()
+            frame.show_page_image_pane(True, announce=False)
+            self.assertTrue(pane.IsShown())
+            self.assertTrue(frame._items["Page image beside the text"].IsChecked())
+            self.assertTrue(cfg["view"]["page_image_beside_text"])
+            self._wait(pane, wx)
+            self.assertEqual(pane.index, 0)
+            self.assertIsNotNone(pane.image)
+            self.assertIsNotNone(pane.bitmap)
+            self.assertGreater(pane.image.width, 500)            # A4 at 150 dpi: about 1240
+            # the text keeps its place and stays editable beside the picture
+            self.assertIn("Page number 1", frame.view.value())
+            self.assertTrue(frame.view.ctrl.IsShown())
+            # page turns move the picture with the text
+            frame.go_to_page(2, announce=False)
+            self._wait(pane, wx)
+            self.assertEqual(pane.index, 2)
+            self.assertIsNotNone(pane.image)
+            first = pane._cache.get(0)
+            frame.go_to_page(0, announce=False)               # kept: no waiting
+            self.assertFalse(pane.loading)
+            self.assertIs(pane.image, first)
+            # size: + makes it bigger, 0 fits the width again
+            fit = pane.scale()
+            pane.set_zoom(2 * fit)
+            self.assertAlmostEqual(pane.scale(), 2 * fit)
+            pane.set_zoom(0)
+            self.assertAlmostEqual(pane.scale(), fit, places=3)
+            # hidden and shown again
+            frame.show_page_image_pane(False, announce=False)
+            self.assertFalse(pane.IsShown())
+            self.assertIsNone(pane.image)                      # nothing kept while hidden
+            self.assertFalse(cfg["view"]["page_image_beside_text"])
+            frame.show_page_image_pane(True, announce=False)
+            self._wait(pane, wx)
+            self.assertIsNotNone(pane.image)
+            # a text file has no page images: the pane says so
+            txt = TMP / "pane.txt"
+            txt.write_text("Only text here.", "utf-8")
+            frame.open_path(str(txt))
+            self.assertIsNone(pane.image)
+            self.assertIn("no page images", pane.message)
+            frame.close_document()
+            self.assertIsNone(pane.doc)
+        finally:
+            frame.Destroy()
+            for _ in range(5):
+                wx.Yield()
+            app.Destroy()
+
+
 class _FakeSynth:
     """Stands for a SAPI voice: 0.01 s of silence per character, so timings are predictable."""
 

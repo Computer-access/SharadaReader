@@ -104,6 +104,7 @@ class Document:
     # Footnotes and endnotes of the whole document (Word, HTML, Markdown): label -> text.
     # In the text a reference is written "[label]", e.g. "[1]", "[*]", "[iv]".
     footnotes: dict = field(default_factory=dict)
+    closed: bool = False                   # close() was called
 
     def notes_for(self, index: int) -> dict:
         """Notes that a reference on page `index` can point to."""
@@ -155,15 +156,19 @@ class Document:
         if not self.image_renderer:
             return None
         with self.lock:
+            if self.closed:                  # a picture asked for in the background, too late
+                return None
             return self.image_renderer(index, dpi)
 
     def close(self):
-        if self.closer:
-            try:
-                self.closer()
-            except Exception:
-                pass
-            self.closer = None
+        with self.lock:                      # waits for a page image being made in the background
+            self.closed = True
+            if self.closer:
+                try:
+                    self.closer()
+                except Exception:
+                    pass
+                self.closer = None
 
 
 # ----------------------------------------------------------------------
