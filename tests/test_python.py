@@ -2940,6 +2940,30 @@ class OcrPauseTests(unittest.TestCase):
         again.forget()
         self.assertEqual(ocrstore.BookStore(str(path), 4, root).pages(), {})
 
+    def test_correcting_kept(self):
+        """Correcting beside the page can stop and go on later: the corrected text, the pages
+        marked as corrected and the page reached are kept with the recognised pages."""
+        from sharadareader import ocrstore
+        path = self._scan("correct.pdf")
+        root = TMP / "correct-root"
+        store = ocrstore.BookStore(str(path), 4, root)
+        store.pause([2, 3])
+        store.save_page(0, [Block(PARAGRAPH, "ತಪ್ಪು")])
+        store.save_page(0, [Block(PARAGRAPH, "ಸರಿ")])      # the correction replaces the OCR text
+        store.set_checked(0)
+        store.set_correcting_at(1)
+        again = ocrstore.BookStore(str(path), 4, root)
+        self.assertEqual(again.pages()[0][0].text, "ಸರಿ")
+        self.assertEqual(again.checked(), {0})
+        self.assertEqual(again.correcting_at(), 1)
+        self.assertEqual(again.paused(), [2, 3], "a stopped recognition is kept too")
+        again.touch()
+        again.clear_pause()
+        self.assertEqual((again.checked(), again.correcting_at()), ({0}, 1))
+        again.set_checked(0, False)
+        again.set_correcting_at(None)
+        self.assertEqual((again.checked(), again.correcting_at()), (set(), None))
+
     @unittest.skipIf(os.environ.get("SHARADA_SKIP_GUI"), "GUI test disabled")
     def test_stop_and_continue_after_reopening(self):
         import time as _t

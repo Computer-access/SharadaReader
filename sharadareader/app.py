@@ -184,6 +184,9 @@ class MainFrame(wx.Frame):
         self._ocr_store = None           # ocrstore.BookStore: recognised pages kept on disk
         self._wheel_edge = None          # (down, time, ticks) at the end of a page
         self._image_frames: list = []
+        self.correcting = False          # correcting the OCR text beside the page image
+        self._checked: set[int] = set()  # pages marked as corrected (kept in the OCR store too)
+        self._correct_at = None          # page where correcting stopped (no OCR store: this run)
         self._apply_performance()
 
         # the page: a sheet of text in the middle of a "desk", with the page and the document's
@@ -461,6 +464,12 @@ class MainFrame(wx.Frame):
             ("Co&ntinue recognition\tCtrl+Alt+Shift+O", lambda e: self.continue_ocr(),
              "Recognise the pages left when recognition was stopped, also after the book was "
              "closed and opened again"),
+            None,
+            ("Co&rrect beside the page (start or stop)\tCtrl+Alt+K", self.on_correct,
+             "Correct the recognised text with the printed page beside it; stop when you like "
+             "and go on later from the same page", wx.ITEM_CHECK, "keep"),
+            ("Page corrected, next page\tCtrl+Alt+Enter", lambda e: self.page_corrected(),
+             "Mark this page as corrected and go to the next page"),
             None,
             ("&Correct lines for training...", self.on_training_lines,
              "Correct what OCR read on this page, line by line, to teach Tesseract"),
@@ -740,6 +749,9 @@ class MainFrame(wx.Frame):
             text = self.doc.title
         else:
             text = f"{self.doc.title}  ·  {self.page_name()}"
+            if self.correcting:
+                text += "  ·  " + tr("Corrected" if self.page_index in self._checked
+                                     else "Not corrected yet")
         if self.page_header.GetLabel() != text:
             self.page_header.SetLabel(text.replace("&", "&&"))
 
@@ -784,6 +796,9 @@ class MainFrame(wx.Frame):
             extra = "OCR running... " + extra
         elif self.doc.pages[self.page_index].source == "ocr":
             extra += " (OCR text)"
+        if self.correcting:
+            extra = (tr(f"Correcting: {len(self._checked)} of {self.doc.page_count} pages "
+                        "corrected") + ". " + extra)
         self.SetStatusText(extra, 3)
         self.update_title()
 
@@ -1178,7 +1193,13 @@ class MainFrame(wx.Frame):
             self.set_message("")
             return
         self.doc = doc
+        self.correcting, self._checked, self._correct_at = False, set(), None
+        self._check_correct_item()
         remembered, left = self._open_ocr_store(doc)
+        correct_at = None
+        if self._ocr_store:
+            self._checked = self._ocr_store.checked()
+            correct_at = self._ocr_store.correcting_at()
         if doc.kind in exporters.SOURCE_FORMATS:      # Ctrl+S saves into the file itself
             doc.save_path, doc.save_format = doc.path, exporters.SOURCE_FORMATS[doc.kind]
         self._auto_ocr_warned = False
@@ -1208,6 +1229,10 @@ class MainFrame(wx.Frame):
                           "Ctrl+Alt+Shift+O to continue it.", interrupt=False)
         elif remembered:
             self.announce(f"{remembered} page(s) recognised earlier are ready.", interrupt=False)
+        if correct_at is not None:
+            self.announce(f"Correcting was stopped at page {correct_at + 1}, {len(self._checked)} "
+                          f"of {doc.page_count} pages corrected. Press Ctrl+Alt+K to go on.",
+                          interrupt=False)
 
     def _open_ocr_store(self, doc) -> tuple[int, int]:
         """A scanned book opened again: the pages OCR read before (kept on disk) are there at
@@ -1230,6 +1255,7 @@ class MainFrame(wx.Frame):
         for i, blocks in saved.items():
             page = doc.pages[i]
             page.blocks, page.source, page.needs_ocr, page.garbled = blocks, "ocr", False, False
+            page.recognised = True
         store.touch()
         left = [i for i in store.paused() if i not in saved]
         return len(saved), len(left)
@@ -1285,6 +1311,10 @@ class MainFrame(wx.Frame):
                 return False
             if ans == wx.YES and not self.save():
                 return False
+        if self.correcting:                    # the corrections are kept: go on later there
+            self._remember_correcting_place()
+            self.correcting = False
+            self._check_correct_item()
         if not self.doc_mode:
             self.config["general"]["positions"][self.doc.path] = [self.page_index,
                                                                   self.view.caret()]
@@ -1295,6 +1325,7 @@ class MainFrame(wx.Frame):
         self.doc.close()
         self.doc = None
         self.page_index = 0
+        self._checked, self._correct_at = set(), None
         if self.doc_mode:
             self.leave_doc_mode(render=False)
         self.docview.close()
@@ -1346,6 +1377,10 @@ class MainFrame(wx.Frame):
             self.view.blocks, self.view.spans = blocks, spans
             self.doc.modified = True
             self.view.mark_clean()
+            if page.recognised and self._ocr_store:
+                # a corrected OCR page is kept with the recognised pages: correcting can stop
+                # here and go on after the book is closed, even when it is not saved as a file
+                self._ocr_store.save_page(self.page_index, blocks)
 
     def render_current(self, caret: int = 0):
         page = self.doc.ensure_page(self.page_index)
@@ -1420,7 +1455,8 @@ class MainFrame(wx.Frame):
             if line:                                   # then the line, as NVDA would read it
                 self.speaker.announce(line, False)
         wheel_ocr = by_wheel and self.config["ocr"].get("ocr_on_scroll", True)
-        if page.needs_ocr and page.has_image and (self._auto_ocr_on() or wheel_ocr):
+        if page.needs_ocr and page.has_image and (self._auto_ocr_on() or wheel_ocr or
+                                                  self.correcting):
             if not (self.ocr_thread and self.ocr_thread.is_alive()):
                 wx.CallAfter(self.ocr_pages, [index], True)
         elif not page.needs_ocr:
@@ -2331,15 +2367,17 @@ class MainFrame(wx.Frame):
         self._items["Page image beside the text"].Check(bool(on))
         self._sync_page_image()
         if announce:
-            self.announce("Page image shown beside the text" if on else "Page image hidden")
+            self.announce("Page image shown beside the text" if on else
+                          "Page image hidden; it stays while correcting." if self.correcting
+                          else "Page image hidden")
 
     def _sync_page_image(self):
         """Shows or hides the page image beside the text and keeps it on the page shown."""
         pane = getattr(self, "page_image", None)
         if pane is None:
             return
-        want = (bool(self.config["view"].get("page_image_beside_text", False))
-                and not self.doc_mode)
+        want = ((bool(self.config["view"].get("page_image_beside_text", False))
+                 or self.correcting) and not self.doc_mode)
         if want != pane.IsShown():
             sizer = pane.GetContainingSizer()
             if sizer:
@@ -2350,6 +2388,11 @@ class MainFrame(wx.Frame):
             self.desk.Layout()
         if want:
             pane.show_page(self.doc, self.page_index if self.doc else -1)
+            if self.doc and not self.view.placeholder:     # the picture follows the caret
+                ctrl = self.view.ctrl
+                res = ctrl.PositionToXY(ctrl.GetInsertionPoint())
+                line = res[-1] if isinstance(res, tuple) else 0
+                pane.follow(max(0, line), ctrl.GetNumberOfLines())
         else:
             pane.forget()                          # no pictures kept while it is hidden
 
@@ -2364,6 +2407,109 @@ class MainFrame(wx.Frame):
         self._image_frames = [x for x in self._image_frames if x]
         self._image_frames.append(f)
         f.Show()
+
+    # ==================================================================
+    # correcting the OCR text beside the page image (pause and go on later)
+    # ==================================================================
+    def _check_correct_item(self):
+        self._items["Correct beside the page (start or stop)"].Check(self.correcting)
+
+    def on_correct(self, evt):
+        if self.correcting:
+            self.stop_correcting()
+        else:
+            self.start_correcting()
+
+    def start_correcting(self):
+        """Correct the recognised text page by page with the printed page beside it. Goes to
+        the page where correcting stopped before (also in an earlier session)."""
+        if not self.doc:
+            self.announce("No document open")
+        elif self.doc_mode or not self.doc.image_renderer:
+            wx.MessageBox("Correcting beside the page works on PDF files and images, whose text "
+                          "is recognised with OCR.", APP_NAME, wx.ICON_INFORMATION, self)
+        else:
+            at = self._correct_at
+            if self._ocr_store:
+                at = self._ocr_store.correcting_at()
+            self.correcting = True
+            self._check_correct_item()
+            if at is not None and at != self.page_index:
+                self.go_to_page(at, announce=False)
+            self.update_status()
+            msg = (f"Correcting beside the page. {self.page_name()}, {len(self._checked)} of "
+                   f"{self.doc.page_count} pages corrected. Ctrl+Alt+Enter marks the page "
+                   "corrected and goes to the next; Ctrl+Alt+K stops, and you can go on later.")
+            self.announce(msg)
+            page = self.doc.ensure_page(self.page_index)
+            if page.needs_ocr and page.has_image:
+                wx.CallAfter(self.ocr_pages, [self.page_index], True)
+            self.focus_text()
+            return
+        self.correcting = False
+        self._check_correct_item()
+
+    def _remember_correcting_place(self):
+        self._correct_at = self.page_index
+        if self._ocr_store:
+            self._ocr_store.set_correcting_at(self.page_index)
+
+    def stop_correcting(self, announce: bool = True):
+        """Stop correcting: the corrections are kept (see sync_page) with the page reached, so
+        Ctrl+Alt+K goes on there, also after the book is closed and opened again."""
+        if not self.correcting:
+            return
+        if self.doc:
+            try:
+                self.sync_page()
+            except RuntimeError:
+                log.warning("stopping correcting: the text was not read", exc_info=True)
+            self._remember_correcting_place()
+        self.correcting = False
+        self._check_correct_item()
+        if self.doc:
+            self.update_status()
+        if announce and self.doc:
+            kept = (" You can go on from here with Ctrl+Alt+K, also after closing the book."
+                    if self._ocr_store else
+                    " You can go on from here with Ctrl+Alt+K while the book is open.")
+            self.announce(f"Correcting stopped at page {self.page_index + 1}. "
+                          f"{len(self._checked)} of {self.doc.page_count} pages corrected.{kept}")
+            self.focus_text()
+
+    def page_corrected(self):
+        """Ctrl+Alt+Enter: this page is corrected; go to the next page (and recognise it)."""
+        if not self.doc:
+            self.announce("No document open")
+            return
+        if self.doc_mode or not self.doc.image_renderer:
+            self.announce("Correcting beside the page works on PDF files and images.")
+            return
+        page = self.doc.ensure_page(self.page_index)
+        if page.needs_ocr:
+            self.announce("This page has no text yet. Recognise it first (Ctrl+Shift+O).")
+            return
+        self.sync_page()
+        index = self.page_index
+        self._checked.add(index)
+        if self._ocr_store:
+            self._ocr_store.set_checked(index, True)
+        done = f"{len(self._checked)} of {self.doc.page_count} pages corrected."
+        if index >= self.doc.page_count - 1:
+            self._remember_correcting_place()
+            self.update_status()
+            self.announce(f"Page {index + 1} corrected. This is the last page. {done}")
+            return
+        self.go_to_page(index + 1, announce=False)
+        self._remember_correcting_place()
+        self.update_status()
+        nxt = self.doc.pages[self.page_index]
+        msg = f"Page {index + 1} corrected. {done} {self.page_name()}"
+        if nxt.needs_ocr:
+            msg += ". Recognising the text, please wait"
+        elif self.page_index in self._checked:
+            msg += ", already corrected"
+        self.announce(msg)
 
     # ==================================================================
     # OCR
@@ -2863,6 +3009,7 @@ class MainFrame(wx.Frame):
             # the reader is reading this page: new text replaces it without moving the cursor
             caret = self.view.caret()
             page.blocks, page.source, page.needs_ocr = blocks, "ocr", False
+            page.recognised = True
             doc.modified = True
             if not self.view.is_modified():
                 self.render_current(caret)
@@ -2871,6 +3018,7 @@ class MainFrame(wx.Frame):
         page.blocks = blocks
         page.source = "ocr"
         page.needs_ocr = False
+        page.recognised = True
         doc.modified = True
         if i == self.page_index:
             self.render_current(0)

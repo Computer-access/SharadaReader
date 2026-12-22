@@ -15,6 +15,18 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   the background, so a page turn never waits for it; the screen reader stays in the text.
 - **Continue button on the toolbar** for OCR that was stopped (OCR, Continue recognition,
   Ctrl+Alt+Shift+O), next to the Stop button.
+- **Correct beside the page** (OCR, Correct beside the page, Ctrl+Alt+K): the page image is shown
+  beside the text and scrolls along with the cursor, so the printed line is near the line being
+  corrected. Ctrl+Alt+Enter marks a page as corrected and opens the next one (recognising it when it
+  has no text yet); the page header says whether the page is corrected.
+- **Stop correcting and go on later:** Ctrl+Alt+K again stops at any moment. The page reached, the
+  pages marked as corrected and the corrections themselves are kept with the book's recognised
+  pages, also when the book is not saved as a file. When the book is opened again Sharada Reader
+  says where correcting stopped, and Ctrl+Alt+K goes on there.
+
+### Changed
+- Corrections to a page read with OCR are kept with its recognised text on the computer (before,
+  closing the book without saving brought back the uncorrected OCR text next time).
 
 ## 5.0.0 - 2026-12-22
 

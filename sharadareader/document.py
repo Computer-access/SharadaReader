@@ -81,6 +81,9 @@ class Page:
     # A part of a long text cut only to keep pages small (paginate): it continues the page before
     # it, so no print page break is between them (braille has no page change line there).
     cont: bool = False
+    # The text was read with OCR (also when corrected since): corrections are kept on disk with
+    # the recognised pages (ocrstore), so correcting can stop and go on later.
+    recognised: bool = False
 
     def text(self) -> str:
         return "\n".join(b.plain() for b in (self.blocks or []))

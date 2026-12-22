@@ -60,6 +60,7 @@ class PageImagePane(wx.ScrolledWindow):
         self._generation = 0
         self._loading = False
         self._resize_call = None
+        self._followed = None              # the caret line the picture last scrolled to
         self.Bind(wx.EVT_PAINT, self._on_paint)
         self.Bind(wx.EVT_SIZE, self._on_size)
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
@@ -84,6 +85,7 @@ class PageImagePane(wx.ScrolledWindow):
         if index == self.index:
             return
         self.index = index
+        self._followed = None
         if not getattr(doc, "image_renderer", None):
             self._set(None, "This document has no page images. Only PDF files and images "
                             "have them.")
@@ -129,6 +131,20 @@ class PageImagePane(wx.ScrolledWindow):
                             + (f": {error}" if error else "."))
         else:
             self._set(image, "", top=True)
+
+    def follow(self, line: int, lines: int):
+        """The caret is on `line` of the `lines` lines of the text (from 0): scroll the picture
+        so the same part of the page is in sight, a third of the way down. Only when the line
+        changes, so the picture can still be scrolled by hand while one line is corrected."""
+        if self.image is None or lines <= 1 or line == self._followed:
+            return
+        self._followed = line
+        vh = self.GetVirtualSize().height
+        ch = self.GetClientSize().height
+        if vh <= ch:
+            return
+        y = line / (lines - 1) * vh - ch / 3
+        self.Scroll(self.GetViewStart()[0], max(0, int(y)) // SCROLL_UNIT)
 
     @property
     def loading(self) -> bool:

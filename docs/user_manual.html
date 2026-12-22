@@ -427,6 +427,24 @@ reads them, now or another day. When you open the book again, its recognised pag
 once (also if the file was renamed or moved), and you are told if a stopped recognition is
 waiting. With nothing left to continue, the same command recognises every page that still has no
 text. Books not opened for a year are forgotten.</p>
+<h3 id="correct">Correcting the text beside the page</h3>
+<p>To correct what OCR read while looking at the printed page, choose <em>OCR, Correct beside
+the page</em> (<kbd>Ctrl+Alt+K</kbd>). The picture of the page appears on the left and the
+recognised text on the right; correct the text as in any editor. The picture follows the page
+you are on and scrolls along with the cursor, so the printed line is near the line you are
+correcting. Click the picture and use <kbd>+</kbd>, <kbd>-</kbd> and <kbd>0</kbd> (fit the
+width), or <kbd>Ctrl</kbd> and the mouse wheel, to change its size; <kbd>Escape</kbd> goes back
+to the text. Above the page you see whether it is already corrected.</p>
+<p>When a page is right, press <kbd>Ctrl+Alt+Enter</kbd> (<em>OCR, Page corrected, next
+page</em>): the page is marked as corrected and the next page opens; a page without text is
+recognised at once. Press <kbd>Ctrl+Alt+K</kbd> again to stop whenever you like. Your
+corrections are kept on your computer with the recognised pages, even if you do not save the
+book as a file, together with the page you reached and the pages already corrected. When you
+open the book again you are told where correcting stopped, and <kbd>Ctrl+Alt+K</kbd> goes on
+from that page.</p>
+<p>The picture is only for the eye: the screen reader stays in the text. To see the page beside
+the text without correcting, use <em>View, Page image beside the text</em>
+(<kbd>Ctrl+Alt+I</kbd>).</p>
 <p>Before OCR the C core improves the image: contrast, light-on-dark inversion,
 straightening tilted pages, noise removal, sharpening and black-and-white conversion. Choose the
 engine in <em>OCR menu, OCR engine</em> (Tesseract is the default) and set it up in <em>OCR
@@ -737,6 +755,8 @@ Microsoft Store version is updated by the Store.</li>
 <tr><td>Ctrl+Shift+C</td><td>Copy page text</td></tr>
 <tr><td>Ctrl+Shift+O / Ctrl+Alt+O</td><td>OCR this page / several pages</td></tr>
 <tr><td>Ctrl+Alt+Shift+O</td><td>Continue a stopped recognition</td></tr>
+<tr><td>Ctrl+Alt+K</td><td>Correct beside the page: start, stop, go on later</td></tr>
+<tr><td>Ctrl+Alt+Enter</td><td>Page corrected, next page</td></tr>
 <tr><td>F5 / Shift+F5</td><td>Read aloud or pause / stop</td></tr>
 <tr><td>Ctrl+= / Ctrl+- / Ctrl+Shift+T / F11</td><td>Zoom in / out / next theme / full screen</td></tr>
 <tr><td>Ctrl+Shift+I</td><td>Original page image</td></tr>
