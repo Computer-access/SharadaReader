@@ -2254,6 +2254,10 @@ class GuiSmokeTest(unittest.TestCase):
             audio.synth.SetSelection(audio._synths.index("sarvam_tts"))
             audio._fill_voices()
             self.assertIn("Kavya", audio.voice.GetStrings(), "Sarvam AI's voices are known without a key")
+            audio.synth.SetSelection(audio._synths.index("gemini_tts"))
+            audio._fill_voices()
+            self.assertIn("Kore", audio.voice.GetStrings(), "Gemini's voices are known without a key")
+            self.assertFalse(audio.load_voices.IsEnabled())
             offline = [i for i, k in enumerate(audio._synths) if not online_tts.is_online(k)]
             if offline:
                 audio.synth.SetSelection(offline[0])

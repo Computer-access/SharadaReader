@@ -1993,7 +1993,7 @@ class SpeechFileDialog(wx.Dialog):
         self.api_key.Enable(bool(p))
         self.region.Enable(bool(p and p.has_region))
         self.model.Enable(bool(p and p.has_model))
-        self.load_voices.Enable(bool(p) and key != "sarvam_tts")
+        self.load_voices.Enable(bool(p) and not p.static_voices)
         self.get_key.Enable(bool(p))
 
     def _load_online_voices(self, evt):
@@ -2111,7 +2111,7 @@ class SpeechFileDialog(wx.Dialog):
         want = self.voices_of.get(key, "")
         if online_tts.is_online(key):
             voices = list(self._online_voices.get(key) or
-                          (online_tts.sarvam_voices() if key == "sarvam_tts" else []))
+                          (online_tts.list_voices(key, "") if online_tts.PROVIDERS[key].static_voices else []))
             if want and not any(v.id == want for v in voices):      # chosen before; not loaded yet
                 voices.insert(0, online_tts.OnlineVoice(want, tr("The chosen voice") + f" ({want})"))
             variants = []
@@ -2337,8 +2337,8 @@ class SpeechFileDialog(wx.Dialog):
         self._keep_online()
         for service, key in self._online_keys.items():
             if key != online_tts.get_key(self.config, service) or not key:
-                if service == "sarvam_tts" and key and key == online_tts.unprotect(
-                        self.config["ocr"].get("sarvam_api_key", "")):
+                ocr_key = online_tts.OCR_KEYS.get(service)
+                if ocr_key and key and key == online_tts.unprotect(self.config["ocr"].get(ocr_key, "")):
                     continue                                  # the OCR key; kept there only
                 online_tts.set_key(self.config, service, key)
         a["online_models"] = {k: v for k, v in self._online_models.items() if v}
