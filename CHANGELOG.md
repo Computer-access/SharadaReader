@@ -3,9 +3,17 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
-## 5.1.0 - 2026-12-22
+## 5.2.0 - 2026-12-22
+
+5.0.0 and 5.1.0 were not released on their own; their changes are part of this release
+(5.0.0 is listed below).
 
 ### Added
+- **Online voices for Save text to audio and Save as DAISY book:** ElevenLabs, Google Cloud
+  Text-to-Speech, Microsoft Azure Speech and Sarvam AI Bulbul, each with your own API key (typed on
+  the Voice tab, stored encrypted; Sarvam AI also takes the key of Sarvam AI OCR). *Load the voices of
+  this key* lists the voices the key may use; with Automatic, each paragraph is read in its own
+  language (Kannada, Hindi, Tamil ...). The offline synthesizers work as before.
 - **The page image beside the text** (View, Page image beside the text, Ctrl+Alt+I, or the Page
   image button on the toolbar): the page of a PDF or image file is shown on the left and its text on
   the right, so a sighted user who corrects what OCR read can look at the page and fix the text right

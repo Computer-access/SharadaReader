@@ -20,7 +20,7 @@ a = Analysis(
                    "sharadareader.app", "sharadareader.dialogs", "sharadareader.docview",
                    "sharadareader.ocrstore", "sharadareader.convert", "sharadareader.convertdlg",
                    "sharadareader.translit", "sharadareader.winfocus",
-                   "sharadareader.watchdog", "wx.html2", "wx.adv", "lameenc"],
+                   "sharadareader.watchdog", "sharadareader.online_tts", "wx.html2", "wx.adv", "lameenc"],
     excludes=["tkinter", "numpy", "fitz", "anthropic", "PyInstaller", "setuptools", "pip", "pydoc_data",
               "test", "lib2to3", "idlelib", "accessible_output2"],
     noarchive=False,
