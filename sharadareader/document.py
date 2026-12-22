@@ -81,6 +81,9 @@ class Page:
     # A part of a long text cut only to keep pages small (paginate): it continues the page before
     # it, so no print page break is between them (braille has no page change line there).
     cont: bool = False
+    # The text was read with OCR (also when corrected since): corrections are kept on disk with
+    # the recognised pages (ocrstore), so correcting can stop and go on later.
+    recognised: bool = False
 
     def text(self) -> str:
         return "\n".join(b.plain() for b in (self.blocks or []))
@@ -104,6 +107,7 @@ class Document:
     # Footnotes and endnotes of the whole document (Word, HTML, Markdown): label -> text.
     # In the text a reference is written "[label]", e.g. "[1]", "[*]", "[iv]".
     footnotes: dict = field(default_factory=dict)
+    closed: bool = False                   # close() was called
 
     def notes_for(self, index: int) -> dict:
         """Notes that a reference on page `index` can point to."""
@@ -155,15 +159,19 @@ class Document:
         if not self.image_renderer:
             return None
         with self.lock:
+            if self.closed:                  # a picture asked for in the background, too late
+                return None
             return self.image_renderer(index, dpi)
 
     def close(self):
-        if self.closer:
-            try:
-                self.closer()
-            except Exception:
-                pass
-            self.closer = None
+        with self.lock:                      # waits for a page image being made in the background
+            self.closed = True
+            if self.closer:
+                try:
+                    self.closer()
+                except Exception:
+                    pass
+                self.closer = None
 
 
 # ----------------------------------------------------------------------

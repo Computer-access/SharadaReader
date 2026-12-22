@@ -58,6 +58,13 @@
   "Status bar": "ಸ್ಥಿತಿ ಪಟ್ಟಿ",
   "Full screen": "ಪೂರ್ಣ ಪರದೆ",
   "Page image": "ಪುಟದ ಚಿತ್ರ",
+  "Page image beside the text": "ಪಠ್ಯದ ಪಕ್ಕ ಪುಟದ ಚಿತ್ರ",
+  "Show the page of the PDF or image next to the text, to check and correct it": "ಪಠ್ಯವನ್ನು ಪರಿಶೀಲಿಸಿ ತಿದ್ದಲು PDF ಅಥವಾ ಚಿತ್ರದ ಪುಟವನ್ನು ಅದರ ಪಕ್ಕದಲ್ಲಿ ತೋರಿಸು",
+  "Page image beside the text, on or off (Ctrl+Alt+I)": "ಪಠ್ಯದ ಪಕ್ಕ ಪುಟದ ಚಿತ್ರ, ತೋರಿಸು ಅಥವಾ ಮರೆಮಾಡು (Ctrl+Alt+I)",
+  "Page image shown beside the text": "ಪುಟದ ಚಿತ್ರ ಪಠ್ಯದ ಪಕ್ಕದಲ್ಲಿ ತೋರಿಸಲಾಗಿದೆ",
+  "Page image hidden": "ಪುಟದ ಚಿತ್ರ ಮರೆಮಾಡಲಾಗಿದೆ",
+  "Continue": "ಮುಂದುವರಿಸು",
+  "Continue recognition (Ctrl+Alt+Shift+O)": "ಗುರುತಿಸುವಿಕೆ ಮುಂದುವರಿಸು (Ctrl+Alt+Shift+O)",
   "Next page": "ಮುಂದಿನ ಪುಟ",
   "Previous page": "ಹಿಂದಿನ ಪುಟ",
   "First page": "ಮೊದಲ ಪುಟ",
@@ -629,6 +636,16 @@
   "Recognise the pages left when recognition was stopped, also after the book was closed and opened again": "ಗುರುತಿಸುವಿಕೆ ನಿಲ್ಲಿಸಿದಾಗ ಉಳಿದ ಪುಟಗಳನ್ನು ಗುರುತಿಸು, ಪುಸ್ತಕವನ್ನು ಮುಚ್ಚಿ ಮತ್ತೆ ತೆರೆದ ನಂತರವೂ",
   "Recognition is already running": "ಗುರುತಿಸುವಿಕೆ ಈಗಾಗಲೇ ನಡೆಯುತ್ತಿದೆ",
   "OCR is still running. Stop it and close the document? The pages left can be recognised when you open it again (OCR, Continue recognition).": "OCR ಇನ್ನೂ ನಡೆಯುತ್ತಿದೆ. ಅದನ್ನು ನಿಲ್ಲಿಸಿ ಕಡತ ಮುಚ್ಚಬೇಕೆ? ಮತ್ತೆ ತೆರೆದಾಗ ಉಳಿದ ಪುಟಗಳನ್ನು ಗುರುತಿಸಬಹುದು (OCR, ಗುರುತಿಸುವಿಕೆ ಮುಂದುವರಿಸು).",
+  "Correct beside the page (start or stop)": "ಪುಟದ ಪಕ್ಕ ತಿದ್ದು (ಆರಂಭಿಸು ಅಥವಾ ನಿಲ್ಲಿಸು)",
+  "Correct the recognised text with the printed page beside it; stop when you like and go on later from the same page": "ಗುರುತಿಸಿದ ಪಠ್ಯವನ್ನು ಪಕ್ಕದ ಮುದ್ರಿತ ಪುಟ ನೋಡುತ್ತಾ ತಿದ್ದು; ಬೇಕಾದಾಗ ನಿಲ್ಲಿಸಿ ನಂತರ ಅದೇ ಪುಟದಿಂದ ಮುಂದುವರಿಸು",
+  "Page corrected, next page": "ಪುಟ ತಿದ್ದಲಾಯಿತು, ಮುಂದಿನ ಪುಟ",
+  "Mark this page as corrected and go to the next page": "ಈ ಪುಟವನ್ನು ತಿದ್ದಲಾಗಿದೆ ಎಂದು ಗುರುತಿಸಿ ಮುಂದಿನ ಪುಟಕ್ಕೆ ಹೋಗು",
+  "Corrected": "ತಿದ್ದಲಾಗಿದೆ",
+  "Not corrected yet": "ಇನ್ನೂ ತಿದ್ದಿಲ್ಲ",
+  "Correcting beside the page works on PDF files and images, whose text is recognised with OCR.": "ಪುಟದ ಪಕ್ಕ ತಿದ್ದುವುದು PDF ಮತ್ತು ಚಿತ್ರ ಕಡತಗಳಲ್ಲಿ ಮಾತ್ರ; ಅವುಗಳ ಪಠ್ಯವನ್ನು OCR ಮೂಲಕ ಗುರುತಿಸಲಾಗುತ್ತದೆ.",
+  "Correcting beside the page works on PDF files and images.": "ಪುಟದ ಪಕ್ಕ ತಿದ್ದುವುದು PDF ಮತ್ತು ಚಿತ್ರ ಕಡತಗಳಲ್ಲಿ ಮಾತ್ರ.",
+  "This page has no text yet. Recognise it first (Ctrl+Shift+O).": "ಈ ಪುಟದಲ್ಲಿ ಇನ್ನೂ ಪಠ್ಯವಿಲ್ಲ. ಮೊದಲು ಅದನ್ನು ಗುರುತಿಸಿ (Ctrl+Shift+O).",
+  "Page image hidden; it stays while correcting.": "ಪುಟದ ಚಿತ್ರ ಮರೆಮಾಡಲಾಗಿದೆ; ತಿದ್ದುವಾಗ ಅದು ಕಾಣಿಸುತ್ತಲೇ ಇರುತ್ತದೆ.",
   "Check for updates...": "ಅಪ್‌ಡೇಟ್ ಪರಿಶೀಲಿಸು...",
   "Check for updates": "ಅಪ್‌ಡೇಟ್ ಪರಿಶೀಲನೆ",
   "Look for a newer version on GitHub": "GitHub ನಲ್ಲಿ ಹೊಸ ಆವೃತ್ತಿಯನ್ನು ಹುಡುಕು",
@@ -772,6 +789,42 @@
   "Sarvam AI (India) reads Hindi, Kannada, Tamil, Telugu, Malayalam, Marathi, Bengali, Gujarati, Punjabi, Odia and Indian English with its Bulbul voices. Needs a Sarvam AI API key; the key of Sarvam AI OCR is used when this one is empty. The text is sent to Sarvam AI. The key is stored encrypted.": "Sarvam AI (ಭಾರತ) ತನ್ನ Bulbul ಧ್ವನಿಗಳಲ್ಲಿ ಹಿಂದಿ, ಕನ್ನಡ, ತಮಿಳು, ತೆಲುಗು, ಮಲಯಾಳಂ, ಮರಾಠಿ, ಬಂಗಾಳಿ, ಗುಜರಾತಿ, ಪಂಜಾಬಿ, ಒಡಿಯಾ ಮತ್ತು ಭಾರತೀಯ ಇಂಗ್ಲಿಷ್ ಓದುತ್ತದೆ. Sarvam AI API ಕೀ ಬೇಕು; ಇದು ಖಾಲಿಯಿದ್ದರೆ Sarvam AI OCR ಕೀಯನ್ನು ಬಳಸಲಾಗುತ್ತದೆ. ಪಠ್ಯವನ್ನು Sarvam AI ಗೆ ಕಳುಹಿಸಲಾಗುತ್ತದೆ. ಕೀಯನ್ನು ಗೂಢಲಿಪಿಯಲ್ಲಿ ಉಳಿಸಲಾಗುತ್ತದೆ."
  },
  "patterns": [
+  [
+   "Correcting: (\\d+) of (\\d+) pages corrected",
+   "ತಿದ್ದುವಿಕೆ: \\2 ರಲ್ಲಿ \\1 ಪುಟಗಳು ತಿದ್ದಲಾಗಿವೆ"
+  ],
+  [
+   "Correcting beside the page\\. Page (\\d+) of (\\d+)(?: \\(printed [^)]*\\))?, (\\d+) of (\\d+) pages corrected\\. Ctrl\\+Alt\\+Enter marks the page corrected and goes to the next; Ctrl\\+Alt\\+K stops, and you can go on later\\.",
+   "ಪುಟದ ಪಕ್ಕ ತಿದ್ದುವಿಕೆ. ಪುಟ \\1 / \\2, \\4 ರಲ್ಲಿ \\3 ಪುಟಗಳು ತಿದ್ದಲಾಗಿವೆ. Ctrl+Alt+Enter ಪುಟವನ್ನು ತಿದ್ದಲಾಗಿದೆ ಎಂದು ಗುರುತಿಸಿ ಮುಂದಿನ ಪುಟಕ್ಕೆ ಹೋಗುತ್ತದೆ; Ctrl+Alt+K ನಿಲ್ಲಿಸುತ್ತದೆ, ನಂತರ ಮುಂದುವರಿಸಬಹುದು."
+  ],
+  [
+   "Correcting stopped at page (\\d+)\\. (\\d+) of (\\d+) pages corrected\\. You can go on from here with Ctrl\\+Alt\\+K, also after closing the book\\.",
+   "ಪುಟ \\1 ರಲ್ಲಿ ತಿದ್ದುವಿಕೆ ನಿಲ್ಲಿಸಲಾಗಿದೆ. \\3 ರಲ್ಲಿ \\2 ಪುಟಗಳು ತಿದ್ದಲಾಗಿವೆ. Ctrl+Alt+K ಒತ್ತಿ ಇಲ್ಲಿಂದ ಮುಂದುವರಿಸಬಹುದು, ಪುಸ್ತಕ ಮುಚ್ಚಿದ ನಂತರವೂ."
+  ],
+  [
+   "Correcting stopped at page (\\d+)\\. (\\d+) of (\\d+) pages corrected\\. You can go on from here with Ctrl\\+Alt\\+K while the book is open\\.",
+   "ಪುಟ \\1 ರಲ್ಲಿ ತಿದ್ದುವಿಕೆ ನಿಲ್ಲಿಸಲಾಗಿದೆ. \\3 ರಲ್ಲಿ \\2 ಪುಟಗಳು ತಿದ್ದಲಾಗಿವೆ. ಪುಸ್ತಕ ತೆರೆದಿರುವವರೆಗೆ Ctrl+Alt+K ಒತ್ತಿ ಇಲ್ಲಿಂದ ಮುಂದುವರಿಸಬಹುದು."
+  ],
+  [
+   "Correcting was stopped at page (\\d+), (\\d+) of (\\d+) pages corrected\\. Press Ctrl\\+Alt\\+K to go on\\.",
+   "ಹಿಂದೆ ಪುಟ \\1 ರಲ್ಲಿ ತಿದ್ದುವಿಕೆ ನಿಲ್ಲಿಸಲಾಗಿತ್ತು, \\3 ರಲ್ಲಿ \\2 ಪುಟಗಳು ತಿದ್ದಲಾಗಿವೆ. ಮುಂದುವರಿಸಲು Ctrl+Alt+K ಒತ್ತಿ."
+  ],
+  [
+   "Page (\\d+) corrected\\. This is the last page\\. (\\d+) of (\\d+) pages corrected\\.",
+   "ಪುಟ \\1 ತಿದ್ದಲಾಗಿದೆ. ಇದು ಕೊನೆಯ ಪುಟ. \\3 ರಲ್ಲಿ \\2 ಪುಟಗಳು ತಿದ್ದಲಾಗಿವೆ."
+  ],
+  [
+   "Page (\\d+) corrected\\. (\\d+) of (\\d+) pages corrected\\. Page (\\d+) of (\\d+)(?: \\(printed [^)]*\\))?\\. Recognising the text, please wait",
+   "ಪುಟ \\1 ತಿದ್ದಲಾಗಿದೆ. \\3 ರಲ್ಲಿ \\2 ಪುಟಗಳು ತಿದ್ದಲಾಗಿವೆ. ಪುಟ \\4 / \\5. ಪಠ್ಯ ಗುರುತಿಸಲಾಗುತ್ತಿದೆ, ದಯವಿಟ್ಟು ಕಾಯಿರಿ"
+  ],
+  [
+   "Page (\\d+) corrected\\. (\\d+) of (\\d+) pages corrected\\. Page (\\d+) of (\\d+)(?: \\(printed [^)]*\\))?, already corrected",
+   "ಪುಟ \\1 ತಿದ್ದಲಾಗಿದೆ. \\3 ರಲ್ಲಿ \\2 ಪುಟಗಳು ತಿದ್ದಲಾಗಿವೆ. ಪುಟ \\4 / \\5, ಈಗಾಗಲೇ ತಿದ್ದಲಾಗಿದೆ"
+  ],
+  [
+   "Page (\\d+) corrected\\. (\\d+) of (\\d+) pages corrected\\. Page (\\d+) of (\\d+)(?: \\(printed [^)]*\\))?",
+   "ಪುಟ \\1 ತಿದ್ದಲಾಗಿದೆ. \\3 ರಲ್ಲಿ \\2 ಪುಟಗಳು ತಿದ್ದಲಾಗಿವೆ. ಪುಟ \\4 / \\5"
+  ],
   [
    "Writing (.+)",
    "\\1 ಬರೆಯಲಾಗುತ್ತಿದೆ"
