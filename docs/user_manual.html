@@ -99,7 +99,7 @@ into "virtual pages" of about 4000 characters (change this in Preferences).</p>
 PDF, text and Markdown files and in OCR text. A line break inside a paragraph (Shift+Enter in
 Word) is a real line, so your screen reader reads the next line and never says "vertical tab". The
 blank lines of a document (empty paragraphs in Word, empty lines in RTF and text files) are shown
-as real empty lines too, in the page view and in the document view (your screen reader says
+as real empty lines too (your screen reader says
 "blank"), and they are kept when you save a text, RTF or Word file back. To have the lines of a paragraph joined into one
 long line instead, turn off <em>Keep the line breaks of the document</em> in <em>Tools,
 Preferences, General</em> and open the document again.</p>
@@ -111,46 +111,32 @@ drop, the command line or Windows) is not opened; a message says where to turn i
 Sharada Reader also removes itself from the Windows <em>Open with</em> menu for those types.
 Which program opens a file on a double-click is chosen in Windows itself: the button
 <em>Windows default apps</em> opens that page of Windows Settings.</p>
-<h3>Document view (like Word)</h3>
-<p>Word, RTF, HTML and Markdown files open in the <strong>document view</strong>: the whole
-document as one page, shown and read like a document in Microsoft Word. Your screen reader gets
-the real structure:</p>
+<h3>The editor</h3>
+<p>Every document opens in one editor, page by page, for every file type: PDF, Word, RTF, HTML,
+Markdown, text and images. It works like WordPad, so every screen reader reads it as an ordinary
+text box: arrow keys, <kbd>Ctrl</kbd>+arrows, <kbd>NVDA+F</kbd> for the formatting.</p>
 <ul>
-<li>headings with their level ("heading level 2"), bulleted and numbered lists with the number of
-items, tables with row and column, and bold, italic and underlined words;</li>
-<li>NVDA's browse mode works as in Word (switch with <kbd>NVDA+Space</kbd>): <kbd>H</kbd> next
-heading, <kbd>1</kbd> to <kbd>6</kbd> heading levels, <kbd>T</kbd> table, <kbd>L</kbd> list,
-<kbd>NVDA+F7</kbd> elements list; in tables <kbd>Ctrl+Alt+arrow keys</kbd> move between cells,
-<kbd>NVDA+F</kbd> reports the formatting, <kbd>NVDA+Down arrow</kbd> reads everything;</li>
-<li>editing works like a word processor: type, then use the <em>Format</em> menu or its keys
-(bold, italic, underline, headings 1 to 6 with <kbd>Ctrl+1</kbd> to <kbd>Ctrl+6</kbd>, normal
-text <kbd>Ctrl+0</kbd>, bullets <kbd>Ctrl+Shift+L</kbd>, numbering <kbd>Ctrl+Alt+N</kbd>,
-alignment). In a table <kbd>Tab</kbd> and <kbd>Shift+Tab</kbd> move to the next and previous
-cell and say its text, row and column; <kbd>Tab</kbd> in the last cell adds a row;</li>
-<li>Sharada Reader's own keys work as everywhere: find (<kbd>Ctrl+F</kbd>, <kbd>F3</kbd>),
-replace, next heading or table (<kbd>Ctrl+Alt+H</kbd>, <kbd>Ctrl+Alt+T</kbd>), where am I
-(<kbd>Ctrl+Shift+W</kbd>), saving, the menus with <kbd>Alt</kbd>.</li>
+<li>Headings are larger and bold, list items are indented with a bullet or a number, and bold,
+italic and underlined words are shown as they are in the document.</li>
+<li>Pages: <kbd>Ctrl+Page Down</kbd> / <kbd>Ctrl+Page Up</kbd>, <kbd>Alt+Home</kbd> /
+<kbd>Alt+End</kbd> and <kbd>Ctrl+Shift+G</kbd>. Word files keep the pages of Word; files without
+pages are cut into pages of about 4000 characters (Preferences). The arrow keys also turn the page
+at the end of a page.</li>
+<li>Structure: next heading, table, list or paragraph, footnotes and the elements list
+(<kbd>F7</kbd>), see <a href="#navigation">Moving by headings, tables and lists</a>.</li>
+<li>Tables: one row per line, cells separated by <kbd>Tab</kbd>. <kbd>Ctrl+Alt+Right</kbd> and
+<kbd>Ctrl+Alt+Left</kbd> go to the next and previous cell of the row and say the column's header
+(the first row) with the text; <kbd>Ctrl+Alt+Down</kbd> and <kbd>Ctrl+Alt+Up</kbd> go to the cell
+below and above.</li>
 </ul>
-<p><kbd>Ctrl+Shift+E</kbd> (<em>View, Document view</em>) switches between the document view and
-the page view, keeping your changes. The document's pages are marked in the document view
-too: <kbd>Ctrl+Shift+G</kbd> (go to page), <kbd>Ctrl+Page Down</kbd> / <kbd>Ctrl+Page Up</kbd>,
-<kbd>Alt+Home</kbd> / <kbd>Alt+End</kbd> and the toolbar move by pages and read the first line;
-the status bar and <kbd>Ctrl+Shift+W</kbd> say which page the cursor is on. Commands that work on
-lines of a page (go to line, bookmarks, read aloud with the built-in voice) say that they work
-in the page view. Text files
-open in the page view; <kbd>Ctrl+Shift+E</kbd> shows them in the document view too. PDF files and
-images are always read page by page. To open Word, RTF, HTML and Markdown files in the page view
-instead, turn off <em>Open Word, RTF, HTML and Markdown files in the document view</em> in
-<em>Tools, Preferences, General</em>.</p>
-<p>Switching views keeps your place: the other view opens at the page the cursor is on. A document
-closed in the document view opens again at the page you were reading. A large Word file is read in
-the background; when that takes more than a second, a window says how far it has got, and its
-<em>Stop</em> button (or <kbd>Escape</kbd>) stops opening. When you come back to Sharada Reader from
-another program, the cursor is back in the document.</p>
-<p>Bold, italic and underlined words and numbered lists are kept when you save as Word, HTML or
-Markdown (Markdown has no underline); RTF and plain text keep the text and the headings, lists
-and tables. Pasted text is inserted as plain text. The document view uses Microsoft Edge
-WebView2, which is part of Windows 10 and 11.</p>
+<p>Above the page, the name of the document and the page number are shown; the page itself is a
+sheet in the middle of the window, with a little more space between the lines. The title bar and
+the status bar say the page too.</p>
+<p>A large Word file is read in the background; when that takes more than a second, a window
+says how far it has got, and its <em>Stop</em> button (or <kbd>Escape</kbd>) stops opening. A
+document opens again at the page you were reading. Bold, italic and underlined words and numbered
+lists are kept when you save as Word, HTML or Markdown (Markdown has no underline); RTF and plain
+text keep the text and the headings, lists and tables. Pasted text is inserted as plain text.</p>
 </section>
 
 <section id="navigation">
@@ -181,9 +167,7 @@ says how many footnotes it has, and a page turn says "2 footnotes" when the page
 <li><kbd>Ctrl+F8</kbd>: list of all footnotes with their page; press <kbd>Enter</kbd> to go to
 the reference and hear the footnote.</li>
 </ul>
-<p>Without a screen reader, the footnote is also shown in a window. In the document view the
-references are shown raised and the footnotes follow the document under the heading
-"Footnotes", so NVDA's <kbd>H</kbd> key also reaches them. When you save, Word files get real
+<p>Without a screen reader, the footnote is also shown in a window. When you save, Word files get real
 Word footnotes, web pages footnote links, Markdown files Markdown footnotes; RTF, text and
 braille files get the footnotes in a "Footnotes" section at the end. In a PDF, a footnote is
 recognised only when its raised reference is on the same page.</p>
@@ -208,15 +192,13 @@ recognised only when its raised reference is on the same page.</p>
 <p>The text is editable, so you can correct OCR mistakes before saving. The <em>Format</em> menu
 sets bold (<kbd>Ctrl+B</kbd>), italic (<kbd>Ctrl+I</kbd>), underline (<kbd>Ctrl+U</kbd>),
 headings 1 to 6 (<kbd>Ctrl+1</kbd> to <kbd>Ctrl+6</kbd>), normal text (<kbd>Ctrl+0</kbd>),
-bullets (<kbd>Ctrl+Shift+L</kbd>) and alignment: left <kbd>Ctrl+L</kbd>, centre
+bullets (<kbd>Ctrl+Shift+L</kbd>), numbering (<kbd>Ctrl+Alt+N</kbd>) and alignment: left <kbd>Ctrl+L</kbd>, centre
 <kbd>Ctrl+E</kbd>, right <kbd>Ctrl+R</kbd>, justify <kbd>Ctrl+J</kbd>.</p>
 <p><kbd>Enter</kbd> works like in a word processor: in a list item it starts the next list item
 (press <kbd>Enter</kbd> on an empty item to end the list), and at the end of a heading the new
 line is normal text.</p>
-<p class="note">In the page view, formatting is saved per paragraph: a paragraph is bold,
-italic or a heading as a whole. To make a table, put cells on one line separated by Tab. For bold
-or italic single words, numbered lists and real tables, use the document view
-(<kbd>Ctrl+Shift+E</kbd>).</p>
+<p>Bold, italic and underline can be given to single words too: select them and press the key.
+To make a table, put the cells of a row on one line, separated by <kbd>Tab</kbd>.</p>
 <h3 id="translit">Transliteration: writing text in another script</h3>
 <p><em>Tools, Transliterate</em> (<kbd>Ctrl+Shift+Y</kbd>) writes text in another script, for
 example Kannada as Devanagari, Devanagari as Kannada or Telugu, or any of them in Roman letters. In the
@@ -387,6 +369,9 @@ the bottom of a page.</li>
 line, each line is a paragraph (cell 3). Short lines together are a verse: each line in cell 1,
 runover in cell 3, with a blank line before and after a verse inside prose. Sanskrit verse
 numbers such as ॥ १२ ॥ are kept.</li>
+<li><em>No space before a danda (। and ॥)</em> (on at first): the space that is often typed before
+a danda or a double danda is left out, so <code>रामः । सीता ॥ १ ॥</code> becomes
+<code>रामः। सीता॥ १॥</code> in braille. Untick it to keep the text as it is.</li>
 <li>Section breaks: more blank lines than usually separate the paragraphs, and Word section
 breaks, become a blank braille line; a line such as <code>* * *</code> is centred.</li>
 <li>Lists: items in cell 1, runover in cell 3, a blank line before and after the list.</li>
@@ -731,17 +716,17 @@ Microsoft Store version is updated by the Store.</li>
 <tr><td>Ctrl+Alt+B / Ctrl+Shift+B</td><td>Quick braille / braille options and save</td></tr>
 <tr><td>Alt+Enter</td><td>Document properties</td></tr>
 <tr><td>Ctrl+Page Down / Ctrl+Page Up</td><td>Next / previous page</td></tr>
-<tr><td>Ctrl+Shift+G / Ctrl+G</td><td>Go to page (also in the document view) / line</td></tr>
+<tr><td>Ctrl+Shift+G / Ctrl+G</td><td>Go to page / line</td></tr>
 <tr><td>Ctrl+Alt+H, T, L, P (Shift = back)</td><td>Next heading, table, list, paragraph</td></tr>
 <tr><td>Ctrl+Alt+1..3</td><td>Next heading of level 1..3</td></tr>
 <tr><td>F7</td><td>Elements list</td></tr>
 <tr><td>Ctrl+F2 / F2 / Shift+F2</td><td>Toggle / next / previous bookmark</td></tr>
 <tr><td>Ctrl+Shift+W</td><td>Where am I</td></tr>
-<tr><td>Ctrl+Shift+E</td><td>Document view (like Word) / page view</td></tr>
+<tr><td>Ctrl+Alt+arrow keys</td><td>In a table: the next cell in that direction</td></tr>
 <tr><td>Ctrl+Alt+F / Ctrl+Alt+Shift+F</td><td>Next / previous footnote</td></tr>
 <tr><td>F8 / Ctrl+F8</td><td>Read footnote at the cursor / list of footnotes</td></tr>
 <tr><td>Ctrl+1..6 / Ctrl+0</td><td>Heading level 1..6 / normal text</td></tr>
-<tr><td>Ctrl+Shift+L / Ctrl+Alt+N</td><td>Bullets / numbering (document view)</td></tr>
+<tr><td>Ctrl+Shift+L / Ctrl+Alt+N</td><td>Bullets / numbering</td></tr>
 <tr><td>Ctrl+F / Ctrl+H / F3 / Shift+F3</td><td>Find / replace / next / previous</td></tr>
 <tr><td>Ctrl+Shift+C</td><td>Copy page text</td></tr>
 <tr><td>Ctrl+Shift+O / Ctrl+Alt+O</td><td>OCR this page / several pages</td></tr>

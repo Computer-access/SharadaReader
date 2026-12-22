@@ -1467,8 +1467,6 @@ class PreferencesDialog(wx.Dialog):
         self.restore = self._check(p, ps, "&Reopen documents at the last read page", g["restore_position"])
         self.keep_lines = self._check(p, ps, "Keep the line &breaks of the document (show its "
                                       "lines one below the other)", g.get("keep_line_breaks", True))
-        self.doc_view = self._check(p, ps, "Open Word, RTF, HTML and Markdown files in the "
-                                    "document &view (like Word)", g.get("document_view", True))
         self.tables = self._check(p, ps, "Detect &tables in PDF pages (slower)", g["detect_pdf_tables"])
         self.announce = self._check(p, ps, "&Announce page changes", v["announce_page_changes"])
         self.arrow_turn = self._check(p, ps, "Arrow &keys turn pages at the end of a page",
@@ -1684,7 +1682,6 @@ class PreferencesDialog(wx.Dialog):
             from . import associations
             associations.sync(types)
         g["keep_line_breaks"] = self.keep_lines.GetValue()
-        g["document_view"] = self.doc_view.GetValue()
         g["detect_pdf_tables"] = self.tables.GetValue()
         g["page_chars"] = self.page_chars.GetValue()
         g["recent_max"] = self.recent.GetValue()
@@ -2313,6 +2310,8 @@ class BrailleDialog(wx.Dialog):
                                  b.get("blank_paragraphs", False))
         self.verse = self._check(p, ps, "Keep line brea&ks of verses and poems",
                                  b.get("line_breaks", True))
+        self.danda = self._check(p, ps, "No space before a &danda (। and ॥)",
+                                 b.get("no_space_before_danda", True))
         self.emphasis = self._check(p, ps, "Show &emphasis (bold, italic, underline)",
                                     b.get("emphasis", False))
         p.SetSizer(ps)
@@ -2393,6 +2392,7 @@ class BrailleDialog(wx.Dialog):
         b["tables_layout"] = self._tables[self.tables_layout.GetSelection()]
         b["blank_paragraphs"] = self.blank.GetValue()
         b["line_breaks"] = self.verse.GetValue()
+        b["no_space_before_danda"] = self.danda.GetValue()
         b["emphasis"] = self.emphasis.GetValue()
         b["page_numbers"] = self._numbers[self.numbers.GetSelection()]
         b["first_page"] = self.first.GetValue()

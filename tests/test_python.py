@@ -1764,6 +1764,20 @@ class BrailleTests(unittest.TestCase):
         out = braille.convert([[Block(PARAGRAPH, "ಎಲ್ಲ ಪದಗಳು\tಬೇರೆ ಬೇರೆ")]], std).decode("ascii")
         self.assertEqual(len(out.split()), 4)
 
+    def test_no_space_before_danda(self):
+        """Braille setting "No space before a danda": the space before । and ॥ is left out
+        (on by default); off, the text is translated as it is."""
+        from sharadareader import braille
+        text = "रामः । सीता ॥ १ ॥"
+        self.assertEqual(braille._prepare(text, True), "रामः। सीता॥ १॥")
+        self.assertEqual(braille._prepare(text, False), text)
+        self.assertEqual(braille._prepare("ಕನ್ನಡ\n।", True), "ಕನ್ನಡ\n।")   # a line break stays
+        self.assertTrue(self.cfg["braille"]["no_space_before_danda"])
+        on = dict(self.cfg["braille"], height=0)
+        off = dict(on, no_space_before_danda=False)
+        self.assertEqual(braille.translate(text, on), braille.translate("रामः। सीता॥ १॥", off))
+        self.assertNotEqual(braille.translate(text, on), braille.translate(text, off))
+
     def test_breaks_shown_in_braille(self):
         """A new line, a new paragraph, a section break and a page break can be told apart."""
         from sharadareader import braille
@@ -1996,15 +2010,12 @@ class FootnoteTests(unittest.TestCase):
         doc.close()
 
 
-class DocumentViewTests(unittest.TestCase):
-    def test_document_view_and_every_command(self):
-        """The document view (Edge WebView2) and every menu command in every state, in a
-        process of its own: tests/docview_check.py."""
-        from sharadareader.docview import DocView
-        if not DocView.available():
-            self.skipTest("Microsoft Edge WebView2 is not installed")
+class EditorTests(unittest.TestCase):
+    def test_editor_and_every_command(self):
+        """The editor (Word files, tables, numbering, pages) and every menu command in every
+        state, in a process of its own: tests/editor_check.py."""
         import subprocess
-        r = subprocess.run([sys.executable, "-u", str(Path(__file__).with_name("docview_check.py"))],
+        r = subprocess.run([sys.executable, "-u", str(Path(__file__).with_name("editor_check.py"))],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=900, stdin=subprocess.DEVNULL)
         self.assertIn("ALL OK", r.stdout, r.stdout[-4000:] + r.stderr[-2000:])
@@ -2827,7 +2838,6 @@ class OcrPauseTests(unittest.TestCase):
         cfg["ocr"]["ocr_next_page"] = False
         cfg["ocr"]["background"] = True
         cfg["speech"]["use_screen_reader"] = False
-        cfg["general"]["document_view"] = False
         state = {"stop_at": 2}
 
         class FakeEngine:

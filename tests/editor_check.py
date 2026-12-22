@@ -1,11 +1,10 @@
-"""Document view and life-cycle check, run by test_python.DocumentViewTests in its own process
-(WebView2 and wx need a clean application).
+"""Editor and life-cycle check, run by test_python.EditorTests in its own process (wx needs a
+clean application).
 
-1. A Word file opens in the document view; its structure and inline formatting read back
-   exactly; formatting, find, navigation and saving work.
-2. Every menu command is run in every state: nothing open, document view, page view of the
-   same file, a text file, a PDF, and after closing. Dialogs are cancelled at once; any
-   exception is a failure.
+1. A Word file opens in the editor; its structure and inline formatting read back exactly;
+   tables, numbering, find, replace, page navigation and saving work.
+2. Every menu command is run in every state: nothing open, a Word file, a text file, a PDF,
+   and after closing. Dialogs are cancelled at once; any exception is a failure.
 
 Prints "ALL OK" at the end when everything passed.
 """
@@ -92,34 +91,56 @@ def run():
     said: list[str] = []
     f.speaker.announce = lambda m, i=True: said.append(m)
 
-    # ---------------------------------------------------------- 1. the document view
+    # ---------------------------------------------------------- 1. the editor
     f.open_path(str(docx))
-    check(f.doc_mode, "Word file opens in the document view")
-    got = f.docview.blocks()
-    want = pages[0]
-    check([(b.kind, b.text, b.level, b.flags & NUMBERED, b.runs, b.rows) for b in got] ==
-          [(b.kind, b.text, b.level, b.flags & NUMBERED, b.runs, b.rows) for b in want],
-          f"structure reads back exactly: {got}")
+    check(not f.doc_mode and f.view.ctrl.IsShown(), "a Word file opens in the editor")
+    want = f.doc.pages[0].blocks
+    got, _spans = f.view.to_blocks()
+    check([(b.kind, b.text, b.level, b.flags & NUMBERED, b.valid_runs(), b.rows) for b in got] ==
+          [(b.kind, b.text, b.level, b.flags & NUMBERED, b.valid_runs(), b.rows) for b in want],
+          f"structure and inline formatting read back exactly: {got}")
     check(got[0].align == "c", "alignment kept")
-    check(f.docview.call("next", "h1,h2,h3,h4,h5,h6", False).startswith("Heading level 2"),
-          "next heading")
-    check("Table with 2 rows" in f.docview.call("next", "table", False), "next table")
-    check(f.docview.call("where")["d"] == "Table, row 1, column 1", "where in table")
-    f.find_state.text = "bold"
-    f.find_next(False)
-    check(f.docview.call("query") == "bold", "find selects the match")
-    check(f.docview.call("fmt", "bold") is False, "bold off on a bold word")
-    check(f.docview.is_modified(), "edit marks the document changed")
+    check(any(b.valid_runs() for b in got), "bold and italic words inside a paragraph are shown")
+    check("1. first" in f.view.value() and "2. second" in f.view.value(), "numbered list shown")
+    check(f.page_header.GetLabel().endswith("Page 1 of 1"), f"page header: {f.page_header.GetLabel()}")
+    f.view.set_caret(0)
+    f.next_element(HEADING)
+    check(said[-1].startswith("Heading level 2"), f"next heading: {said[-1:]}")
+    f.next_element(TABLE)
+    check("table" in said[-1].lower(), f"next table: {said[-1:]}")
+    f.table_move(0, 1)
+    check(said[-1] == "Column 2: Age", f"next cell: {said[-1:]}")
+    f.table_move(1, 0)
+    check(said[-1] == "Row 2: 30", f"cell below: {said[-1:]}")
+    f.table_move(0, -1)
+    check(said[-1] == "Name, column 1: Ravi", f"cell with its column header: {said[-1:]}")
+    f.table_move(1, 0)
+    check(said[-1] == "Edge of the table", f"edge of the table: {said[-1:]}")
+    f.view.set_caret(0)
+    f.table_move(0, 1)
+    check(said[-1] == "Not in a table", f"outside a table: {said[-1:]}")
+    # numbering made in the editor
+    start = f.view.value().index("Normal and")
+    f.view.set_caret(start)
+    f.on_numbered(None)
+    check(said[-1] == "Numbering added", f"numbering added: {said[-1:]}")
+    blocks, _ = f.view.to_blocks()
+    made = next(b for b in blocks if b.text.startswith("Normal and"))
+    check(made.kind == LIST_ITEM and made.flags & NUMBERED and made.valid_runs(),
+          f"a numbered item keeps its bold words: {made}")
+    f.on_numbered(None)
+    check(said[-1] == "Numbering removed", f"numbering removed: {said[-1:]}")
     f.find_state.text, f.find_state.replace = "Ravi", "Asha"
     f.replace_all()
-    check("Asha" in f.docview.call("flat"), "replace all")
+    check("Asha" in f.view.value(), "replace all")
     f.sync_page()
-    check(f.doc.modified and not f.docview.is_modified(), "changes go into the document")
+    check(f.doc.modified, "changes go into the document")
     out = TMP / "saved.docx"
     check(f._export(str(out), "docx", list(range(f.doc.page_count))), "save as Word")
     back = importers.load_document(str(out), cfg).pages[0].blocks
-    check(back[1].runs == [["Normal and bold", 0], [" words", 1], [" and ", 0],
-                           ["italic", 2], [" end.", 0]], f"inline formatting saved: {back[1].runs}")
+    para_back = next(b for b in back if b.text.startswith("Normal and"))
+    check(para_back.valid_runs() and any(fl & ITALIC for _t, fl in para_back.valid_runs()),
+          f"inline formatting saved after editing: {para_back.runs}")
     check(any(b.kind == TABLE and b.rows[1][0] == "Asha" for b in back), "table saved")
     f.doc.modified = False
 
@@ -131,10 +152,11 @@ def run():
     f.close_document()
     said.clear()
     f.open_path(str(fdocx))
-    check(f.doc_mode and "3 footnotes" in said[-1], f"footnotes announced on opening: {said[-1:]}")
-    check([b.text for b in f.docview.blocks()] ==
+    check("3 footnotes" in said[-1], f"footnotes announced on opening: {said[-1:]}")
+    check([b.text for b in f.view.to_blocks()[0]] ==
           ["Notes test", "Rama went to the forest.[1]", "He lived there fourteen years.[2][i]"],
-          "references read back unchanged in the document view")
+          "references read back unchanged in the editor")
+    f.view.set_caret(0)
     f.next_note(False)
     check(said[-1].startswith("Footnote 1: Dandaka forest"), f"next footnote: {said[-1:]}")
     f.on_read_note(None)
@@ -146,14 +168,6 @@ def run():
     check(said[-1] == "No next footnote", f"no more: {said[-1:]}")
     f.next_note(True)
     check(said[-1].startswith("Footnote 2:"), f"previous footnote: {said[-1:]}")
-    check(f.docview.call("goNote", "1") and f.docview.call("noteAt") == "1", "go to footnote 1")
-    f.on_doc_view(None)                                  # page view of the same file
-    check(not f.doc_mode, "page view")
-    f.view.set_caret(0)
-    f.next_note(False)
-    check(said[-1].startswith("Footnote 1:"), f"next footnote in the page view: {said[-1:]}")
-    f.on_read_note(None)
-    check(said[-1].startswith("Footnote 1:"), f"read footnote in the page view: {said[-1:]}")
     notes = f.doc.all_notes()
     check([n[2] for n in notes] == ["1", "2", "i"], f"list of footnotes: {notes}")
     f.doc.modified = False
@@ -171,9 +185,8 @@ def run():
     f.next_note(False)
     check(said[-1] == "This document has no footnotes", f"no footnotes: {said[-1:]}")
     f.open_path(str(docx))
-    check(f.doc_mode, "back to the first Word file")
 
-    # ---------------------------------------------------------- go to page in the document view
+    # ---------------------------------------------------------- pages of a long Word file
     f.close_document()
     long_doc = TMP / "long.docx"
     exporters.export([[Block(HEADING, f"Chapter {i}", 1)] +
@@ -181,73 +194,31 @@ def run():
                       for i in range(1, 6)], str(long_doc), "docx", "Long", cfg)
     cfg["general"]["page_chars"] = 900
     f.open_path(str(long_doc))
-    check(f.doc_mode and f.docview.pages == f.doc.page_count > 3,
-          f"page marks in the document view: {f.docview.pages} / {f.doc.page_count}")
+    n = f.doc.page_count
+    check(n > 3, f"a long Word file has pages: {n}")
     said.clear()
     f.go_to_page(2)
-    check(said and said[-1].startswith(f"Page 3 of {f.docview.pages}"), f"go to page 3: {said[-1:]}")
-    check(f.docview.call("pageAt") == 3, "the caret is on page 3")
+    check(said and said[-1].startswith(f"Page 3 of {n}"), f"go to page 3: {said[-1:]}")
+    check(f"Page 3 of {n}" in f.page_header.GetLabel(), f"page header: {f.page_header.GetLabel()}")
     f.go_to_page(f.page_index + 1)                      # Ctrl+Page Down
     check(said[-1].startswith("Page 4 of"), f"next page: {said[-1:]}")
     f.go_to_page(10 ** 9)                               # Alt+End
-    check(said[-1].startswith(f"Page {f.docview.pages} of"), f"last page: {said[-1:]}")
+    check(said[-1].startswith(f"Page {n} of"), f"last page: {said[-1:]}")
     f.on_where_am_i(None)
-    check(f"Page {f.docview.pages} of" in said[-1], f"where am I tells the page: {said[-1:]}")
-    # switching views keeps the page (it used to go back to page 1)
+    check(f"Page {n} of" in said[-1], f"where am I tells the page: {said[-1:]}")
     f.go_to_page(2)
-    f.on_doc_view(None)
-    check(not f.doc_mode and f.page_index == 2, f"page view at the same page: {f.page_index + 1}")
-    f.on_doc_view(None)
-    check(f.doc_mode and f.docview.call("pageAt") == 3, "document view back at page 3")
-    # closed in the document view, opened again at the same page
     f.close_document()
     f.open_path(str(long_doc))
-    check(f.doc_mode and f.docview.call("pageAt") == 3, "opened again at page 3")
+    check(f.page_index == 2, f"opened again at page 3: {f.page_index + 1}")
     f._restore_focus()                                   # back from another program: no error
     f._back_in_program()
-    # a call to the page made from an event handled while another call waits for its answer
-    # is refused at once: it used to wait forever and freeze the whole window
-    from sharadareader.docview import DocViewBusy
-    inner: list = []
-
-    def nested():
-        try:
-            inner.append(f.docview.call("pageAt"))
-        except DocViewBusy:
-            inner.append("busy")
-
-    wx.CallAfter(nested)
-    outer = f.docview.call("flat")
-    for _ in range(20):
-        wx.Yield()
-    check(bool(outer) and inner == ["busy"], f"a call inside another call is refused: {inner}")
-    # a menu command that arrives during such a wait runs right after it
-    ran: list = []
-    test_id = wx.NewIdRef()
-    f.Bind(wx.EVT_MENU, lambda e: ran.append(f.docview.busy), id=test_id)
-    f._guard_menus()                                    # stays the first to be asked
-    wx.CallAfter(lambda: wx.PostEvent(f.GetEventHandler(), wx.CommandEvent(wx.wxEVT_MENU, int(test_id))))
-    f.docview.call("flat")
-    end = time.time() + 5
-    while not ran and time.time() < end:
-        wx.Yield()
-        time.sleep(0.02)
-    check(ran == [0], f"a menu command during a page call runs after it: {ran}")
-    f.Unbind(wx.EVT_MENU, id=test_id)
     # a message the program shows by itself waits while another program is in front
     if not f.IsActive():
         before = len(_msgs)
         f._when_back(wx.MessageBox, "test message", "t", wx.OK, f)
         check(len(_msgs) == before and f._on_return, "message kept for when the user comes back")
         f._on_return.clear()
-    # page by page: a visible "Page N" line at every page start, never part of the saved text
-    shown = f.docview.call("flat") or ""
-    check("Page 2" in shown and f"Page {f.docview.pages}" in shown, "every page start shows 'Page N'")
-    back = f.docview.blocks()
-    check(back and not any(b.text.strip().startswith("Page ") for b in back),
-          f"the page lines are not read back as text: {[b.text[:12] for b in back[:3]]}")
     f.doc.modified = False
-    f.docview.dirty = False
     f.close_document()
     cfg["general"]["page_chars"] = 4000
 
@@ -375,53 +346,42 @@ def run():
                 n0 = len(errors)
         print(f"state '{state}': {len(items)} commands run")
 
-    def settle(doc_view: bool | None = None):
+    def settle():
         if f.doc:
             f.doc.modified = False
-        if f.doc_mode:
-            f.docview.dirty = False
-        if doc_view is not None and f.doc and f.doc_mode != doc_view:
-            f.on_doc_view(None)
 
     f.close_document()
     all_commands("nothing open")
-    check(f.doc is None and not f.doc_mode, "still nothing open")
+    check(f.doc is None, "still nothing open")
 
     f.open_path(str(docx))
     settle()
-    all_commands("Word file, document view")
-    settle(doc_view=False)
-    check(not f.doc_mode, "page view of the Word file")
-    all_commands("Word file, page view")
-    settle(doc_view=True)
-    check(f.doc_mode, "back to the document view")
+    all_commands("Word file")
     settle()
     f.close_document()
-    check(f.doc is None and not f.doc_mode and not f.docview.shown, "closed from the document view")
+    check(f.doc is None and not f.doc_mode, "closed")
 
     f.open_path(str(txt))
-    check(not f.doc_mode, "text file opens in the page view")
     settle()
     all_commands("text file")
     settle()
     f.open_path(str(pdf))             # switching documents closes the text file
-    check(f.doc is not None and f.doc.kind == "pdf" and not f.doc_mode, "PDF in the page view")
-    f.on_doc_view(None)
-    check(not f.doc_mode, "a PDF does not enter the document view")
+    check(f.doc is not None and f.doc.kind == "pdf", "PDF opened")
     settle()
     all_commands("PDF")
     settle()
-    f.open_path(str(docx))            # PDF -> Word: straight into the document view
-    check(f.doc_mode, "switching from a PDF to a Word file")
+    f.open_path(str(docx))            # PDF -> Word
+    check(f.doc is not None and f.doc.kind == "docx" and f.view.ctrl.IsShown(),
+          "switching from a PDF to a Word file")
     settle()
-    f.open_path(str(txt))             # Word (document view) -> text file
-    check(not f.doc_mode and f.view.ctrl.IsShown(), "switching from the document view")
+    f.open_path(str(txt))
+    check(f.doc.kind == "txt" and f.view.ctrl.IsShown(), "switching from a Word file")
     settle()
     f.close_document()
     all_commands("after closing")
     f.Close()
-    # The window is destroyed when Windows is idle, after the Edge document view has shut down;
-    # with the ~20 tool windows the commands opened that took over 5 s now and then.
+    # The window is destroyed when Windows is idle; with the ~20 tool windows the commands
+    # opened that took over 5 s now and then.
     import time as _t
     closing = {"left": 150, "start": _t.monotonic()}
 

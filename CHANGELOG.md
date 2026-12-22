@@ -3,9 +3,26 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
-## Unreleased
+## 5.0.0 - 2026-12-22
+
+### Changed
+- **One editor for every document.** The document view (Edge WebView2) is gone: Word, RTF, HTML,
+  Markdown, text, PDF and image files all open in the same editor, a Windows rich edit box like
+  WordPad that every screen reader reads as ordinary text, page by page (Ctrl+Page Down /
+  Ctrl+Page Up). Ctrl+Shift+E and the setting "Open Word, RTF, HTML and Markdown files in the
+  document view" are gone with it.
+- **A new look:** the page is a sheet in the middle of the window, with the document's name and
+  "Page N of M" above it, a little more space between the lines, and list items indented.
 
 ### Added
+- **Bold, italic and underlined words** inside a paragraph are shown in the editor and kept when
+  the page is edited and saved (before, a page edited in the page view lost them).
+- **Numbered lists in the editor** (Format, Numbered list, Ctrl+Alt+N); Enter continues the
+  numbering, Enter on an empty item ends the list.
+- **Table navigation in the editor:** Ctrl+Alt+Right / Left go to the next and previous cell of the
+  row and say the column's header with the text; Ctrl+Alt+Down / Up go to the cell below and above.
+- **Braille: "No space before a danda (। and ॥)"** (Braille options, Layout; on at first): the space
+  before a danda or double danda is left out, so "रामः । सीता ॥ १ ॥" becomes "रामः। सीता॥ १॥".
 - **Convert files with pandoc** (File, Convert files, Ctrl+Shift+M): Word, OpenDocument, RTF, plain
   text, Markdown, HTML, LaTeX, EPUB, reStructuredText, Org, Typst, CSV and more into Word, plain text,
   RTF, OpenDocument, HTML, Markdown, LaTeX, EPUB, reStructuredText, Org, AsciiDoc, Typst, DocBook or

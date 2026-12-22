@@ -70,6 +70,16 @@
   "Next heading level 3": "ಮುಂದಿನ ಹಂತ 3 ಶೀರ್ಷಿಕೆ",
   "Next table": "ಮುಂದಿನ ಕೋಷ್ಟಕ",
   "Previous table": "ಹಿಂದಿನ ಕೋಷ್ಟಕ",
+  "Next cell in the row": "ಸಾಲಿನ ಮುಂದಿನ ಕೋಶ",
+  "Previous cell in the row": "ಸಾಲಿನ ಹಿಂದಿನ ಕೋಶ",
+  "Cell below": "ಕೆಳಗಿನ ಕೋಶ",
+  "Cell above": "ಮೇಲಿನ ಕೋಶ",
+  "In a table: the cell to the right": "ಕೋಷ್ಟಕದಲ್ಲಿ: ಬಲಗಡೆಯ ಕೋಶ",
+  "In a table: the cell to the left": "ಕೋಷ್ಟಕದಲ್ಲಿ: ಎಡಗಡೆಯ ಕೋಶ",
+  "In a table: the cell in the next row": "ಕೋಷ್ಟಕದಲ್ಲಿ: ಮುಂದಿನ ಸಾಲಿನ ಕೋಶ",
+  "In a table: the cell in the row before": "ಕೋಷ್ಟಕದಲ್ಲಿ: ಹಿಂದಿನ ಸಾಲಿನ ಕೋಶ",
+  "Not in a table": "ಕೋಷ್ಟಕದಲ್ಲಿ ಇಲ್ಲ",
+  "Edge of the table": "ಕೋಷ್ಟಕದ ಅಂಚು",
   "Next list": "ಮುಂದಿನ ಪಟ್ಟಿ",
   "Previous list": "ಹಿಂದಿನ ಪಟ್ಟಿ",
   "Next paragraph": "ಮುಂದಿನ ಪ್ಯಾರಾ",
@@ -260,6 +270,7 @@
   "Tables:": "ಕೋಷ್ಟಕಗಳು:",
   "Blank line between paragraphs": "ಪ್ಯಾರಾಗಳ ನಡುವೆ ಖಾಲಿ ಸಾಲು",
   "Keep line breaks of verses and poems": "ಶ್ಲೋಕ ಮತ್ತು ಪದ್ಯದ ಸಾಲು ಉಳಿಸು",
+  "No space before a danda (। and ॥)": "ದಂಡದ (। ಮತ್ತು ॥) ಮುಂಚೆ ಸ್ಪೇಸ್ ಬೇಡ",
   "Show emphasis (bold, italic, underline)": "ಒತ್ತು ತೋರಿಸು (ದಪ್ಪ, ಓರೆ, ಅಡಿಗೆರೆ)",
   "Braille page number:": "ಬ್ರೈಲ್ ಪುಟ ಸಂಖ್ಯೆ:",
   "First braille page number:": "ಮೊದಲ ಬ್ರೈಲ್ ಪುಟ ಸಂಖ್ಯೆ:",
@@ -376,7 +387,7 @@
   "Level 5 heading": "ಹಂತ 5 ಶೀರ್ಷಿಕೆ",
   "Level 6 heading": "ಹಂತ 6 ಶೀರ್ಷಿಕೆ",
   "Numbered list": "ಸಂಖ್ಯೆಯ ಪಟ್ಟಿ",
-  "Add or remove numbering (document view)": "ಸಂಖ್ಯೆ ಸೇರಿಸು ಅಥವಾ ತೆಗೆ (ದಾಖಲೆ ನೋಟ)",
+  "Add or remove numbering": "ಸಂಖ್ಯೆ ಸೇರಿಸು ಅಥವಾ ತೆಗೆ",
   "Numbering added": "ಸಂಖ್ಯೆ ಸೇರಿಸಲಾಗಿದೆ",
   "Numbering removed": "ಸಂಖ್ಯೆ ತೆಗೆಯಲಾಗಿದೆ",
   "Numbered lists can be made in the document view (Ctrl+Shift+E).": "ಸಂಖ್ಯೆಯ ಪಟ್ಟಿಯನ್ನು ದಾಖಲೆ ನೋಟದಲ್ಲಿ ಮಾಡಬಹುದು (Ctrl+Shift+E).",
@@ -978,6 +989,18 @@
   [
    "Numbered list with (\\d+) items?\\. (.*)",
    "\\1 ಅಂಶಗಳ ಸಂಖ್ಯೆಯ ಪಟ್ಟಿ. \\2"
+  ],
+  [
+   "Column (\\d+): (.*)",
+   "ಕಾಲಂ \\1: \\2"
+  ],
+  [
+   "Row (\\d+): (.*)",
+   "ಸಾಲು \\1: \\2"
+  ],
+  [
+   "(.+), column (\\d+): (.*)",
+   "\\1, ಕಾಲಂ \\2: \\3"
   ]
  ]
 }

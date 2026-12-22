@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "Sharada Reader"           # shown to the user
 APP_ID = "SharadaReader"              # folders, files, registry
-APP_VERSION = "4.5.0"                 # raise with every change: new feature = minor, fix = patch; a release tag must be v + this
+APP_VERSION = "5.0.0"                 # raise with every change: new feature = minor, fix = patch; a release tag must be v + this
 APP_TAGLINE = "Accessible document reader"
 # settings folders of the earlier names: Pathaka (1.1-1.2) and Odu Reader (1.0)
 OLD_APP_FOLDERS = ("Pathaka", "OduReader")
@@ -196,7 +196,6 @@ DEFAULTS: dict = {
         "clean_ocr_text": True,
         "language": "en",
         "ui_language": "en",        # interface: en | kn (Kannada) | hi (Hindi); needs a restart
-        "document_view": True,      # Word, RTF, HTML, Markdown: the document view (like Word)
         "keep_line_breaks": True,   # show the lines of a document as they are in the file
         "file_types": [],           # file groups Sharada Reader opens; [] = all (see importers.FILE_GROUPS)
         "check_updates": False,     # ask GitHub for a newer release at start, at most once a day
@@ -343,6 +342,7 @@ DEFAULTS: dict = {
         "runover_cell": 1,
         "blank_paragraphs": False,
         "line_breaks": True,        # keep verse lines (cell 1, runover cell 3)
+        "no_space_before_danda": True,  # "रामः ।" -> "रामः।" in braille
         "tables_layout": "columns", # columns | linear
         "emphasis": False,          # bold / italic / underline indicators
         "lower_case": False,        # BRF letters: upper case (usual) or lower case

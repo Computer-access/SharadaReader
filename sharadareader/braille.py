@@ -339,14 +339,25 @@ def print_labels(pages, indices: list[int]) -> list[str | None]:
     return out
 
 
-def _nfc(b: Block) -> Block:
+# spaces (not line breaks) right before a danda । or a double danda ॥
+_SPACE_BEFORE_DANDA = re.compile("[ 	 ]+(?=[।॥])")
+
+
+def _prepare(text: str, no_space_before_danda: bool) -> str:
+    """Unicode NFC (see _nfc) and, when the setting is on, no space before । or ॥:
+    "रामः । सीता ॥ १ ॥" becomes "रामः। सीता॥ १॥"."""
+    text = unicodedata.normalize("NFC", text or "")
+    return _SPACE_BEFORE_DANDA.sub("", text) if no_space_before_danda else text
+
+
+def _nfc(b: Block, no_space_before_danda: bool = False) -> Block:
     """A copy with the text in Unicode NFC. Kannada, Telugu, Malayalam, Tamil, Bengali and
     Odia vowel signs typed in two parts (e + length mark, ...) become the one character the
     braille tables know, so a word like ಕೇಳಿ is not turned into ಕೆ + an unknown sign."""
     c = dataclasses.replace(b)
-    c.text = unicodedata.normalize("NFC", b.text or "")
+    c.text = _prepare(b.text, no_space_before_danda)
     if b.rows:
-        c.rows = [[unicodedata.normalize("NFC", x or "") for x in r] for r in b.rows]
+        c.rows = [[_prepare(x, no_space_before_danda) for x in r] for r in b.rows]
     c.runs = None
     return c
 
@@ -412,13 +423,14 @@ def braille_blocks(pages: list[list[Block]], labels: list | None, cfg: dict) -> 
     blank lines and section breaks of the text as breaks, lines of a paragraph as lines."""
     width = int(cfg.get("width", 40) or 40)
     line_breaks = bool(cfg.get("line_breaks", True))
+    no_danda_space = bool(cfg.get("no_space_before_danda", True))
     labels = labels or []
     flat: list[Block] = []
     for i, page in enumerate(pages):
         label = labels[i] if i < len(labels) else str(i + 1)
         if i and label is not None:
             flat.append(Block(PAGE_BREAK, label))
-        flat.extend(_nfc(b) for b in page if b.kind != PAGE_BREAK)
+        flat.extend(_nfc(b, no_danda_space) for b in page if b.kind != PAGE_BREAK)
     # the blank lines that usually separate paragraphs; more than that is a section break
     gaps = Counter(b.gap for k, b in enumerate(flat)
                    if k and b.kind != PAGE_BREAK and flat[k - 1].kind != PAGE_BREAK)
@@ -478,7 +490,7 @@ def translate(text: str, cfg: dict) -> str:
     lib = native.lib()
     with _lock:
         try:
-            text = unicodedata.normalize("NFC", text or "")
+            text = _prepare(text, bool(cfg.get("no_space_before_danda", True)))
             return lib.braille_translate(text, options(effective_config(cfg), text))
         except native.NativeError:
             raise BrailleError(lib.braille_error() or "Braille translation failed") from None

@@ -70,6 +70,16 @@
   "Next heading level 3": "अगला स्तर 3 शीर्षक",
   "Next table": "अगली तालिका",
   "Previous table": "पिछली तालिका",
+  "Next cell in the row": "पंक्ति का अगला सेल",
+  "Previous cell in the row": "पंक्ति का पिछला सेल",
+  "Cell below": "नीचे का सेल",
+  "Cell above": "ऊपर का सेल",
+  "In a table: the cell to the right": "तालिका में: दाईं ओर का सेल",
+  "In a table: the cell to the left": "तालिका में: बाईं ओर का सेल",
+  "In a table: the cell in the next row": "तालिका में: अगली पंक्ति का सेल",
+  "In a table: the cell in the row before": "तालिका में: पिछली पंक्ति का सेल",
+  "Not in a table": "तालिका में नहीं",
+  "Edge of the table": "तालिका का किनारा",
   "Next list": "अगली सूची",
   "Previous list": "पिछली सूची",
   "Next paragraph": "अगला अनुच्छेद",
@@ -260,6 +270,7 @@
   "Tables:": "तालिकाएँ:",
   "Blank line between paragraphs": "अनुच्छेदों के बीच खाली पंक्ति",
   "Keep line breaks of verses and poems": "श्लोक और कविता की पंक्तियाँ रखें",
+  "No space before a danda (। and ॥)": "दंड (। और ॥) से पहले रिक्ति नहीं",
   "Show emphasis (bold, italic, underline)": "ज़ोर दिखाएँ (बोल्ड, इटैलिक, रेखांकन)",
   "Braille page number:": "ब्रेल पृष्ठ संख्या:",
   "First braille page number:": "पहली ब्रेल पृष्ठ संख्या:",
@@ -376,7 +387,7 @@
   "Level 5 heading": "स्तर 5 शीर्षक",
   "Level 6 heading": "स्तर 6 शीर्षक",
   "Numbered list": "क्रमांकित सूची",
-  "Add or remove numbering (document view)": "क्रमांक जोड़ें या हटाएँ (दस्तावेज़ दृश्य)",
+  "Add or remove numbering": "क्रमांक जोड़ें या हटाएँ",
   "Numbering added": "क्रमांक जोड़े गए",
   "Numbering removed": "क्रमांक हटाए गए",
   "Numbered lists can be made in the document view (Ctrl+Shift+E).": "क्रमांकित सूची दस्तावेज़ दृश्य में बनाई जा सकती है (Ctrl+Shift+E)।",
@@ -739,6 +750,18 @@
   "ISO 15919 (short and long e, o)": "ISO 15919 (ह्रस्व और दीर्घ ए, ओ)"
  },
  "patterns": [
+  [
+   "Column (\\d+): (.*)",
+   "स्तंभ \\1: \\2"
+  ],
+  [
+   "Row (\\d+): (.*)",
+   "पंक्ति \\1: \\2"
+  ],
+  [
+   "(.+), column (\\d+): (.*)",
+   "\\1, स्तंभ \\2: \\3"
+  ],
   [
    "Writing (.+)",
    "\\1 लिखी जा रही है"

@@ -185,10 +185,22 @@ class MainFrame(wx.Frame):
         self._image_frames: list = []
         self._apply_performance()
 
-        self.view = PageView(self, config)
+        # the page: a sheet of text in the middle of a "desk", with the page and the document's
+        # name above it (only for the eye: the screen reader hears these in the title and status)
+        self.desk = wx.Panel(self, name="Page")
+        self.page_header = wx.StaticText(self.desk, style=wx.ALIGN_CENTRE_HORIZONTAL |
+                                         wx.ST_NO_AUTORESIZE | wx.ST_ELLIPSIZE_END)
+        self.view = PageView(self.desk, config)
         self.view.on_created = self._bind_editor
+        desk_sizer = wx.BoxSizer(wx.VERTICAL)
+        desk_sizer.Add(self.page_header, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, self.FromDIP(6))
+        desk_sizer.Add(self.view.ctrl, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM,
+                       self.FromDIP(12))
+        self.desk.SetSizer(desk_sizer)
+        self.desk.Bind(wx.EVT_SIZE, self._on_desk_size)
+        self.view.apply_theme()
         sizer = wx.BoxSizer(wx.VERTICAL)
-        sizer.Add(self.view.ctrl, 1, wx.EXPAND)
+        sizer.Add(self.desk, 1, wx.EXPAND)
         self.SetSizer(sizer)
 
         self.doc_mode = False            # the document view (like Word) is shown
@@ -325,7 +337,7 @@ class MainFrame(wx.Frame):
             ("&Normal text\tCtrl+0", lambda e: self._heading(0), "Remove heading style"),
             ("Bulleted li&st\tCtrl+Shift+L", self.on_bullet, "Add or remove bullets"),
             ("Nu&mbered list\tCtrl+Alt+N", self.on_numbered,
-             "Add or remove numbering (document view)"),
+             "Add or remove numbering"),
             None,
             ("Align &left\tCtrl+L", lambda e: self._align("l"), "Align left"),
             ("Align &centre\tCtrl+E", lambda e: self._align("c"), "Centre"),
@@ -357,9 +369,6 @@ class MainFrame(wx.Frame):
                 not self.IsFullScreen(), wx.FULLSCREEN_NOBORDER | wx.FULLSCREEN_NOCAPTION),
              "Full screen"),
             None,
-            ("&Document view (like Word)\tCtrl+Shift+E", self.on_doc_view,
-             "Headings, lists and tables as in Word, for Word, RTF, HTML and Markdown files",
-             wx.ITEM_CHECK, "keep"),
             ("Page ima&ge\tCtrl+Shift+I", self.on_page_image, "Show the original page image"),
         ]), "&View")
         self._items["Wrap long lines"].Check(bool(self.config["view"].get("word_wrap", True)))
@@ -380,6 +389,14 @@ class MainFrame(wx.Frame):
             ("Next heading level &3\tCtrl+Alt+3", lambda e: self.next_element(HEADING, level=3), ""),
             ("Next &table\tCtrl+Alt+T", lambda e: self.next_element(TABLE), "Next table"),
             ("Previous table\tCtrl+Alt+Shift+T", lambda e: self.next_element(TABLE, True), ""),
+            ("Next cell in the row\tCtrl+Alt+Right", lambda e: self.table_move(0, 1),
+             "In a table: the cell to the right"),
+            ("Previous cell in the row\tCtrl+Alt+Left", lambda e: self.table_move(0, -1),
+             "In a table: the cell to the left"),
+            ("Cell below\tCtrl+Alt+Down", lambda e: self.table_move(1, 0),
+             "In a table: the cell in the next row"),
+            ("Cell above\tCtrl+Alt+Up", lambda e: self.table_move(-1, 0),
+             "In a table: the cell in the row before"),
             ("Next l&ist\tCtrl+Alt+L", lambda e: self.next_element(LIST_ITEM, list_start=True), "Next list"),
             ("Previous list\tCtrl+Alt+Shift+L", lambda e: self.next_element(LIST_ITEM, True, list_start=True), ""),
             ("Next p&aragraph\tCtrl+Alt+P", lambda e: self.next_element(PARAGRAPH), "Next paragraph"),
@@ -683,7 +700,29 @@ class MainFrame(wx.Frame):
         self.set_message(msg)
         self.speaker.announce(msg, interrupt)
 
+    def _on_desk_size(self, evt):
+        """The sheet is as wide as about 90 characters of the text, in the middle of the
+        window; in a narrow window it fills the width."""
+        evt.Skip()
+        item = self.desk.GetSizer().GetItem(self.view.ctrl)
+        if not item:
+            return
+        width = self.desk.GetClientSize().width
+        sheet = int(self.FromDIP(640) * self.view.base_size / 14)
+        item.SetBorder(max(self.FromDIP(12), (width - sheet) // 2))
+
+    def _update_page_header(self):
+        if not self.doc:
+            text = APP_NAME
+        elif self.doc_mode:
+            text = self.doc.title
+        else:
+            text = f"{self.doc.title}  ·  {self.page_name()}"
+        if self.page_header.GetLabel() != text:
+            self.page_header.SetLabel(text.replace("&", "&&"))
+
     def update_title(self):
+        self._update_page_header()
         if not self.doc:
             self.SetTitle(APP_NAME)
             return
@@ -747,10 +786,6 @@ class MainFrame(wx.Frame):
     # document view (like Word)
     # ==================================================================
     DOC_VIEW_KINDS = ("docx", "rtf", "html", "md")
-
-    def _doc_view_wanted(self, doc) -> bool:
-        return (doc.kind in self.DOC_VIEW_KINDS and not doc.image_renderer and
-                bool(self.config["general"].get("document_view", True)) and DocView.available())
 
     def _doc_css(self) -> str:
         v = self.config["view"]
@@ -1137,10 +1172,7 @@ class MainFrame(wx.Frame):
         n = len(doc.footnotes)
         notes = (f" {n} footnote{'s' if n != 1 else ''}: F8 reads the one at the cursor, "
                  "Ctrl+F8 lists them." if n else "")
-        self.page_index = page                  # the document view opens at this page too
-        if self._doc_view_wanted(doc) and self.enter_doc_mode(announce=False):
-            self.announce(f"Opened {doc.title}. Document view." + notes)
-            return
+        self.page_index = page
         self.go_to_page(page, caret, announce=False)
         p = doc.pages[self.page_index]
         msg = f"Opened {doc.title}. {doc.page_count} page{'s' if doc.page_count != 1 else ''}."
@@ -1494,6 +1526,31 @@ class MainFrame(wx.Frame):
         what = names.get(kind, "element") + (f" at level {level}" if level else "")
         self.announce(f"No {'previous' if backward else 'next'} {what}")
         wx.Bell()
+
+    def table_move(self, rows: int, cols: int):
+        """Ctrl+Alt+arrows in a table: go to the next cell and say it, with the column's header
+        (the first row) when moving along a row."""
+        if not self.doc or self.doc_mode:
+            return
+        self.view.refresh_structure()
+        cell = self.view.table_cell()
+        if not cell:
+            self.announce("Not in a table")
+            return
+        block, row, col, _rows, _cols = cell
+        row, col = row + rows, col + cols
+        if not self.view.go_to_cell(block, row, col):
+            self.announce("Edge of the table")
+            wx.Bell()
+            return
+        text = self.view.cell_text(block, row, col) or "blank"
+        if cols:
+            header = self.view.cell_text(block, 0, col) if row else ""
+            self.announce(f"{header}, column {col + 1}: {text}" if header
+                          else f"Column {col + 1}: {text}")
+        else:
+            self.announce(f"Row {row + 1}: {text}")
+        self.update_status()
 
     def _land(self, page: int, offset: int, block: Block, new_page: bool = False):
         self.view.set_caret(offset)
@@ -2153,10 +2210,11 @@ class MainFrame(wx.Frame):
     def on_numbered(self, evt):
         if not self._editable():
             return
-        if not self.doc_mode:
-            self.announce("Numbered lists can be made in the document view (Ctrl+Shift+E).")
-            return
-        added = bool(self.docview.call("fmt", "numbers"))
+        if self.doc_mode:
+            added = bool(self.docview.call("fmt", "numbers"))
+        else:
+            added = self.view.toggle_numbered()
+            self.view.refresh_structure()
         self.announce("Numbering added" if added else "Numbering removed")
         self.update_title()
 

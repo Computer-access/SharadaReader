@@ -7,14 +7,22 @@ user edits is what gets exported.
 """
 from __future__ import annotations
 
+import ctypes
 import re
+from ctypes import wintypes
 
 import wx
 
-from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, MAX_GAP, PARAGRAPH, TABLE, UNDERLINE,
-                       Block)
+from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, MAX_GAP, NUMBERED, PARAGRAPH, TABLE,
+                       UNDERLINE, Block)
 
 BULLET = "• "
+# list items are indented (tenths of a millimetre); a numbered item is told from a paragraph that
+# only starts with "1." by this indent
+LIST_INDENT = 60
+NUMBER_PREFIX = re.compile(r"(\d{1,4})[.)] ")
+# line spacing in tenths of a line: 12 = 1.2 lines, easier to read than single spacing
+LINE_SPACING = 12
 HEADING_PCT = {1: 180, 2: 155, 3: 135, 4: 120, 5: 112, 6: 106}
 
 THEMES = {
@@ -43,24 +51,81 @@ CONTINUATION_INDENT = 5
 SOFT_BREAKS = str.maketrans({"\v": "\n", "\u2028": "\n", "\u2029": "\n", "\r": None})
 
 
+# Reading the formatting of a stretch of text in one step (Windows rich edit): EM_GETCHARFORMAT
+# on a selection says whether bold, italic and underline are the same all through it.
+EM_EXGETSEL, EM_EXSETSEL, EM_GETCHARFORMAT = 0x0434, 0x0437, 0x043A
+SCF_SELECTION = 1
+CFM_BOLD, CFM_ITALIC, CFM_UNDERLINE = 1, 2, 4
+CFE_FLAGS = ((CFM_BOLD, BOLD), (CFM_ITALIC, ITALIC), (CFM_UNDERLINE, UNDERLINE))
+
+
+class _CHARRANGE(ctypes.Structure):
+    _fields_ = [("cpMin", wintypes.LONG), ("cpMax", wintypes.LONG)]
+
+
+class _CHARFORMAT2W(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwMask", wintypes.DWORD),
+                ("dwEffects", wintypes.DWORD), ("yHeight", wintypes.LONG),
+                ("yOffset", wintypes.LONG), ("crTextColor", wintypes.DWORD),
+                ("bCharSet", wintypes.BYTE), ("bPitchAndFamily", wintypes.BYTE),
+                ("szFaceName", wintypes.WCHAR * 32), ("wWeight", wintypes.WORD),
+                ("sSpacing", ctypes.c_short), ("crBackColor", wintypes.DWORD),
+                ("lcid", wintypes.DWORD), ("dwCookie", wintypes.DWORD),
+                ("sStyle", ctypes.c_short), ("wKerning", wintypes.WORD),
+                ("bUnderlineType", wintypes.BYTE), ("bAnimation", wintypes.BYTE),
+                ("bRevAuthor", wintypes.BYTE), ("bUnderlineColor", wintypes.BYTE)]
+
+
+_send = ctypes.windll.user32.SendMessageW
+_send.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+_send.restype = ctypes.c_ssize_t
+
+
+def _merge_runs(runs: list[list]) -> list[list]:
+    out: list[list] = []
+    for text, flags in runs:
+        if not text:
+            continue
+        if out and out[-1][1] == flags:
+            out[-1][0] += text
+        else:
+            out.append([text, flags])
+    return out
+
+
 def soft_breaks(text: str) -> str:
     """Vertical tabs, Unicode line and paragraph separators -> plain line breaks."""
     return text.translate(SOFT_BREAKS)
 
 
-def block_display_text(b: Block, plain_lines: bool = False) -> str:
+def block_display_text(b: Block, plain_lines: bool = False, number: int = 1) -> str:
     """The text of a block as shown: line breaks inside a paragraph are real lines (screen
     readers read them as lines; a \\v would be read as "vertical tab"). plain_lines is kept
-    for callers; the text is the same either way."""
+    for callers; the text is the same either way. number: the number of a numbered list item."""
     if b.kind == TABLE:
         return "\n".join("\t".join(soft_breaks(c).replace("\t", " ").replace("\n", " ")
                                      for c in r) for r in (b.rows or []))
     text = soft_breaks(b.text)
-    return BULLET + text if b.kind == LIST_ITEM else text
+    if b.kind == LIST_ITEM:
+        return (f"{number}. " if b.flags & NUMBERED else BULLET) + text
+    return text
+
+
+def list_numbers(blocks: list[Block]) -> list[int]:
+    """The number of every block in its numbered list (1 for the others): a list goes on
+    while numbered items follow each other without a blank line."""
+    out, n = [], 0
+    for i, b in enumerate(blocks):
+        numbered = b.kind == LIST_ITEM and bool(b.flags & NUMBERED)
+        n = n + 1 if numbered and i and out and blocks[i - 1].kind == LIST_ITEM and \
+            blocks[i - 1].flags & NUMBERED and not b.gap else 1
+        out.append(n)
+    return out
 
 
 def page_display_text(blocks: list[Block]) -> str:
-    return "\n".join(block_display_text(b) for b in blocks)
+    numbers = list_numbers(blocks)
+    return "\n".join(block_display_text(b, number=n) for b, n in zip(blocks, numbers))
 
 
 class PageView:
@@ -130,6 +195,15 @@ class PageView:
         fg, bg = self.colours()
         self.ctrl.SetBackgroundColour(bg)
         self.ctrl.SetForegroundColour(fg)
+        # the desk around the sheet: a little darker (on a light sheet) or lighter (on a dark one)
+        light = bg.GetLuminance() > 0.5
+        desk = bg.ChangeLightness(92 if light else 125)
+        self.parent.SetBackgroundColour(desk)
+        for child in self.parent.GetChildren():
+            if isinstance(child, wx.StaticText):
+                child.SetBackgroundColour(desk)
+                child.SetForegroundColour(fg.ChangeLightness(140 if light else 75))
+        self.parent.Refresh()
         self.ctrl.SetDefaultStyle(self._attr(Block()))
         if self.ctrl.GetLastPosition() > 0:
             self.ctrl.SetStyle(0, self.ctrl.GetLastPosition(), wx.TextAttr(fg, bg))
@@ -157,6 +231,8 @@ class PageView:
                               bool(b.flags & UNDERLINE))
         attr = wx.TextAttr(fg, bg, font)
         attr.SetRightIndent(0)              # not a continuation line (see CONTINUATION_INDENT)
+        attr.SetLeftIndent(LIST_INDENT if b.kind == LIST_ITEM else 0)
+        attr.SetLineSpacing(LINE_SPACING)
         attr.SetAlignment(ALIGN_TO_WX.get(b.align if b.kind != TABLE else "l",
                                           wx.TEXT_ALIGNMENT_LEFT))
         if b.kind == TABLE and b.rows:
@@ -183,8 +259,10 @@ class PageView:
             c.SetValue("")
             pos = 0
             continued: list[tuple[int, int]] = []     # lines that continue a paragraph
+            inline: list[tuple[int, int, int]] = []    # (start, end, flags) of bold... words
+            numbers = list_numbers(self.blocks)
             for i, b in enumerate(self.blocks):
-                text = block_display_text(b, self.plain_lines)
+                text = block_display_text(b, self.plain_lines, numbers[i])
                 if i and b.gap > 0:             # the document's blank lines, as empty lines
                     lead = "\n" * b.gap
                     c.SetDefaultStyle(self._attr(Block()))
@@ -196,6 +274,14 @@ class PageView:
                         if k and line.strip():
                             continued.append((at, at + len(line)))
                         at += len(line) + 1
+                runs = b.valid_runs() if b.kind in (PARAGRAPH, LIST_ITEM) else None
+                if runs:
+                    at = pos + len(text) - len(soft_breaks(b.text))   # after a bullet or number
+                    for run_text, flags in runs:
+                        n = len(soft_breaks(run_text))
+                        if flags != (b.flags & (BOLD | ITALIC | UNDERLINE)):
+                            inline.append((at, at + n, flags))
+                        at += n
                 if i < len(self.blocks) - 1:
                     text += "\n"
                 c.SetDefaultStyle(self._attr(b))
@@ -204,12 +290,18 @@ class PageView:
                 self.spans.append((pos, end, i))
                 pos += len(text)
             c.SetDefaultStyle(self._attr(Block()))
+            value = c.GetValue() if continued or inline else ""
             if continued:
                 mark = wx.TextAttr()
                 mark.SetRightIndent(CONTINUATION_INDENT)
-                value = c.GetValue()
                 for s0, e0 in continued:
                     c.SetStyle(self.to_ctrl(s0, value), self.to_ctrl(e0, value), mark)
+            for s0, e0, flags in inline:
+                style = wx.TextAttr()
+                style.SetFontWeight(wx.FONTWEIGHT_BOLD if flags & BOLD else wx.FONTWEIGHT_NORMAL)
+                style.SetFontStyle(wx.FONTSTYLE_ITALIC if flags & ITALIC else wx.FONTSTYLE_NORMAL)
+                style.SetFontUnderlined(bool(flags & UNDERLINE))
+                c.SetStyle(self.to_ctrl(s0, value), self.to_ctrl(e0, value), style)
         finally:
             c.Thaw()
         c.SetInsertionPoint(0)
@@ -335,8 +427,12 @@ class PageView:
                          attr.HasRightIndent() and attr.GetRightIndent() > 0)
             if joins and not gap and "\t" not in line and not rows:
                 prev = blocks[-1]                 # a line of the same paragraph
-                prev.text += "\n" + line.rstrip()
-                prev.runs = None
+                more = line.rstrip()
+                before = prev.runs or [[prev.text, prev.flags & (BOLD | ITALIC | UNDERLINE)]]
+                runs = _merge_runs([list(r) for r in before] +
+                                   [["\n", before[-1][1]]] + self._runs(start, more, value))
+                prev.text += "\n" + more
+                self._set_runs(prev, runs)
                 s0, _e, bi = spans[-1]
                 spans[-1] = (s0, start + len(line), bi)
                 continue
@@ -353,17 +449,72 @@ class PageView:
             under = font.IsOk() and font.GetUnderlined()
             align = WX_TO_ALIGN.get(attr.GetAlignment(), "l") if attr.HasAlignment() else "l"
             text = soft_breaks(line).rstrip()
+            number = NUMBER_PREFIX.match(text)
             if line.startswith(BULLET) or line.startswith("•"):
-                blocks.append(Block(LIST_ITEM, text.lstrip("•").lstrip(), 0, align))
+                item = text.lstrip("•").lstrip()
+                blocks.append(Block(LIST_ITEM, item, 0, align))
+                self._set_runs(blocks[-1], self._runs(start + len(text) - len(item), item, value))
+            elif number and attr.HasLeftIndent() and attr.GetLeftIndent() > 0:
+                item = text[number.end():]
+                blocks.append(Block(LIST_ITEM, item, 0, align, NUMBERED))
+                self._set_runs(blocks[-1], self._runs(start + number.end(), item, value))
             elif size > self.base_size and bold:
                 blocks.append(Block(HEADING, text.strip(), self._level_for(size), align))
             else:
                 flags = (BOLD if bold else 0) | (ITALIC if italic else 0) | (UNDERLINE if under else 0)
                 blocks.append(Block(PARAGRAPH, text, 0, align, flags))
+                if text:
+                    self._set_runs(blocks[-1], self._runs(start, text, value))
             blocks[-1].gap = gap
             spans.append((start, start + len(line), len(blocks) - 1))
         flush_table(len(value))
         return blocks, spans
+
+    @staticmethod
+    def _set_runs(block: Block, runs: list[list]):
+        """Inline formatting read back: one run is the block's own formatting."""
+        keep = block.flags & NUMBERED
+        runs = _merge_runs(runs)
+        if len(runs) <= 1:
+            block.runs = None
+            block.flags = keep | (runs[0][1] if runs else block.flags & ~NUMBERED)
+        else:
+            block.runs = runs
+            block.flags = keep
+
+    def _runs(self, start: int, text: str, value: str) -> list[list]:
+        """[[text, flags], ...] of text, which starts at the str index start of the control:
+        bold, italic and underline asked for whole stretches at once, halved only where they
+        change, so a line in one style costs one question."""
+        if not text:
+            return []
+        hwnd = self.ctrl.GetHandle()
+        old = _CHARRANGE()
+        _send(hwnd, EM_EXGETSEL, 0, ctypes.addressof(old))
+        fmt = _CHARFORMAT2W()
+        fmt.cbSize = ctypes.sizeof(_CHARFORMAT2W)
+        sel = _CHARRANGE()
+        out: list[list] = []
+
+        def ask(a: int, b: int):                 # str indices into text, a < b
+            sel.cpMin, sel.cpMax = self.to_ctrl(start + a, value), self.to_ctrl(start + b, value)
+            _send(hwnd, EM_EXSETSEL, 0, ctypes.addressof(sel))
+            fmt.dwMask = CFM_BOLD | CFM_ITALIC | CFM_UNDERLINE
+            _send(hwnd, EM_GETCHARFORMAT, SCF_SELECTION, ctypes.addressof(fmt))
+            same = (fmt.dwMask & 7) == 7
+            flags = sum(f for cfm, f in CFE_FLAGS if fmt.dwEffects & cfm)
+            if same or b - a == 1:
+                out.append([text[a:b], flags])
+            else:
+                mid = (a + b) // 2
+                ask(a, mid)
+                ask(mid, b)
+
+        try:
+            ask(0, len(text))
+        finally:
+            _send(hwnd, EM_EXSETSEL, 0, ctypes.addressof(old))
+        return _merge_runs(out)
 
     def _level_for(self, size: int) -> int:
         best, diff = 1, 1e9
@@ -459,6 +610,18 @@ class PageView:
                 self.dirty = True
                 return "bullet"
             return None
+        number = NUMBER_PREFIX.match(line)
+        if number and self._is_list_at(s):
+            if not line[number.end():].strip():           # empty item: end the list
+                self.ctrl.Replace(self.to_ctrl(s, value), self.to_ctrl(e, value), "")
+                self._apply(s, s, self._list_attr(False))
+                self.ctrl.SetDefaultStyle(self._attr(Block()))
+                return "List ended"
+            if a >= s + number.end():
+                self.ctrl.WriteText(f"\n{int(number.group(1)) + 1}. ")
+                self.dirty = True
+                return "bullet"
+            return None
         if a == e and e > s and self._is_heading_at(s):
             self.ctrl.WriteText("\n")
             normal = self._attr(Block())
@@ -469,18 +632,97 @@ class PageView:
             return "Normal text"
         return None
 
+    def _is_list_at(self, index: int) -> bool:
+        attr = wx.TextAttr()
+        self.ctrl.GetStyle(self.to_ctrl(index), attr)
+        return attr.HasLeftIndent() and attr.GetLeftIndent() > 0
+
+    @staticmethod
+    def _list_attr(on: bool) -> wx.TextAttr:
+        attr = wx.TextAttr()
+        attr.SetLeftIndent(LIST_INDENT if on else 0)
+        return attr
+
+    def _strip_list(self, line: str, start: int) -> str:
+        if line.startswith(BULLET):
+            return line[len(BULLET):]
+        number = NUMBER_PREFIX.match(line)
+        return line[number.end():] if number and self._is_list_at(start) else line
+
     def toggle_bullet(self) -> bool:
+        return self._toggle_list(numbered=False)
+
+    def toggle_numbered(self) -> bool:
+        return self._toggle_list(numbered=True)
+
+    def _toggle_list(self, numbered: bool) -> bool:
+        """Bullets or numbers on the selected lines, or off when they all have them already.
+        Returns True when the list was added."""
         s, e = self._selected_line_range()
         value = self.value()
-        lines = value[s:e].split("\n")
-        add = not all(l.startswith(BULLET) for l in lines if l)
-        out = []
+        lines, starts, at = value[s:e].split("\n"), [], s
         for l in lines:
-            if add and l and not l.startswith(BULLET):
-                l = BULLET + l
-            elif not add and l.startswith(BULLET):
-                l = l[len(BULLET):]
-            out.append(l)
-        self.ctrl.Replace(self.to_ctrl(s, value), self.to_ctrl(e, value), "\n".join(out))
-        self.dirty = True
+            starts.append(at)
+            at += len(l) + 1
+        if numbered:
+            has = [bool(NUMBER_PREFIX.match(l)) and self._is_list_at(st)
+                   for l, st in zip(lines, starts)]
+        else:
+            has = [l.startswith(BULLET) for l in lines]
+        add = not all(h for h, l in zip(has, lines) if l)
+        numbers, n = [], 0
+        for l in lines:
+            n += bool(l)
+            numbers.append(n)
+        # only the bullets and numbers are taken away or put in (from the last line up, so the
+        # lines above keep their places): the words keep their bold, italic and underline
+        length = e - s
+        for l, st, num in reversed(list(zip(lines, starts, numbers))):
+            old = len(l) - len(self._strip_list(l, st))
+            if old:
+                self.ctrl.Replace(self.to_ctrl(st), self.to_ctrl(st + old), "")
+                length -= old
+            if add and l:
+                prefix = f"{num}. " if numbered else BULLET
+                self.ctrl.SetInsertionPoint(self.to_ctrl(st))
+                self.ctrl.WriteText(prefix)
+                length += len(prefix)
+        self._apply(s, s + length, self._list_attr(add))
+        self.set_caret(s)
         return add
+
+    # ------------------------------------------------------------------
+    # tables: one line per row, cells split by tabs
+    def table_cell(self, index: int | None = None):
+        """(block index, row, column, row count, column count) of the table cell at the caret,
+        or None outside a table."""
+        index = self.caret() if index is None else index
+        value = self.value()
+        for s, e, i in self.spans:
+            if s <= index <= e and i < len(self.blocks) and self.blocks[i].kind == TABLE:
+                rows = value[s:e].split("\n")
+                row = value.count("\n", s, index)
+                line_start = value.rfind("\n", 0, index) + 1
+                col = value.count("\t", line_start, index)
+                cols = max(len(r.split("\t")) for r in rows)
+                return i, row, col, len(rows), cols
+        return None
+
+    def cell_text(self, block: int, row: int, col: int) -> str:
+        span = next((s, e) for s, e, i in self.spans if i == block)
+        rows = self.value()[span[0]:span[1]].split("\n")
+        cells = rows[row].split("\t") if row < len(rows) else []
+        return cells[col].strip() if col < len(cells) else ""
+
+    def go_to_cell(self, block: int, row: int, col: int) -> bool:
+        """Put the caret at the start of a cell; False when there is no such cell."""
+        s, e = next((s, e) for s, e, i in self.spans if i == block)
+        rows = self.value()[s:e].split("\n")
+        if not 0 <= row < len(rows):
+            return False
+        cells = rows[row].split("\t")
+        if not 0 <= col < len(cells):
+            return False
+        at = s + sum(len(r) + 1 for r in rows[:row]) + sum(len(c) + 1 for c in cells[:col])
+        self.set_caret(at)
+        return True
