@@ -3,7 +3,10 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
-## Unreleased
+## 5.2.0 - 2026-12-22
+
+5.0.0 and 5.1.0 were not released on their own; their changes are part of this release
+(5.0.0 is listed below).
 
 ### Added
 - **Google Gemini voices (Google AI Studio)** for Save text to audio and Save as DAISY book: 30
@@ -12,13 +15,6 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   Gemini API free tier they cost nothing, with limits on requests a minute and a day.
 - Online voices wait as long as a busy service asks (for example "retry in 20 s" on the Gemini free
   tier) and stop asking when the limit for the day is used up; Stop also ends such a wait.
-
-## 5.2.0 - 2026-12-22
-
-5.0.0 and 5.1.0 were not released on their own; their changes are part of this release
-(5.0.0 is listed below).
-
-### Added
 - **Online voices for Save text to audio and Save as DAISY book:** ElevenLabs, Google Cloud
   Text-to-Speech, Microsoft Azure Speech and Sarvam AI Bulbul, each with your own API key (typed on
   the Voice tab, stored encrypted; Sarvam AI also takes the key of Sarvam AI OCR). *Load the voices of
