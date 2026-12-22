@@ -6,7 +6,8 @@ DAISY book needs to show the text that is being read. MP3 files are made from th
 LAME (the lameenc package).
 
 Synthesizers (SYNTHS): Windows voices (SAPI 5), Windows OneCore voices (the voices of Narrator, used
-through onecore_tts.ps1) and eSpeak NG (when espeak-ng.exe is installed).
+through onecore_tts.ps1) and eSpeak NG (when espeak-ng.exe is installed); and the online services
+of online_tts.py (ElevenLabs, Google Cloud, Microsoft Azure, Sarvam AI), each with the user's own key.
 
 DAISY 2.02 book layout (one folder):
     ncc.html        navigation: headings (sections) and the print pages
@@ -57,7 +58,13 @@ SYNTHS = {
     "sapi": "Windows voices (SAPI 5)",
     "onecore": "Windows OneCore voices (Narrator)",
     "espeak": "eSpeak NG",
+    # online services (online_tts.PROVIDERS): the text is sent with the user's own API key
+    "elevenlabs": "ElevenLabs (online)",
+    "google_tts": "Google Cloud Text-to-Speech (online)",
+    "azure_tts": "Microsoft Azure Speech (online)",
+    "sarvam_tts": "Sarvam AI Bulbul (online, Indian languages)",
 }
+ONLINE_SYNTHS = ("elevenlabs", "google_tts", "azure_tts", "sarvam_tts")
 AUDIO_FORMATS = {"wav": "WAV (best quality, large files)", "mp3": "MP3 (small files)"}
 MP3_BITRATES = [32, 48, 64, 96, 128]            # kbit/s; 64 is clear speech at about 0.5 MB a minute
 # how a DAISY book is cut into sections (each section: an entry in the player's navigation and its
@@ -471,7 +478,10 @@ def sapi_voices() -> list[Voice]:
 
 
 def list_voices(synth: str, speech_cfg: Optional[dict] = None) -> list[Voice]:
-    """The voices of a synthesizer (an empty list when it is not there)."""
+    """The voices of a synthesizer (an empty list when it is not there). The voices of an online
+    service are asked with its key (online_tts.list_voices), not here."""
+    if synth in ONLINE_SYNTHS:
+        return []
     if synth == "onecore":
         return onecore_voices()
     if synth == "espeak":
@@ -482,18 +492,22 @@ def list_voices(synth: str, speech_cfg: Optional[dict] = None) -> list[Voice]:
 
 def available_synths(speech_cfg: Optional[dict] = None) -> list[str]:
     """The synthesizers this computer has, in the order of SYNTHS. OneCore is offered on every
-    Windows (its voices are asked for only when it is chosen)."""
+    Windows (its voices are asked for only when it is chosen); the online services always (they
+    need a key, asked for on the Voice tab)."""
     out = []
     if sys.platform == "win32":
         out += ["sapi", "onecore"]
     if espeak_exe((speech_cfg or {}).get("espeak_path", "")):
         out.append("espeak")
-    return out
+    return out + list(ONLINE_SYNTHS)
 
 
 def make_synth(speech_cfg: dict):
     """The synthesizer named by speech_cfg["synth"] (sapi when it is not set)."""
     kind = speech_cfg.get("synth") or "sapi"
+    if kind in ONLINE_SYNTHS:
+        from . import online_tts
+        return online_tts.make_synth(speech_cfg)
     if kind == "onecore":
         return OneCoreSynth(speech_cfg)
     if kind == "espeak":

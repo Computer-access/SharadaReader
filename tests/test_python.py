@@ -2240,6 +2240,25 @@ class GuiSmokeTest(unittest.TestCase):
             self.assertIn("02 - Two.wav", audio.preview.GetValue())
             self.assertFalse(audio.every_pages.IsEnabled(), "only the fields of the split are on")
             self.assertTrue(audio._valid(audio._collect()))
+            # an online voice: its key field is on, the key goes on encrypted, never as typed
+            audio.synth.SetSelection(audio._synths.index("elevenlabs"))
+            audio._fill_voices()
+            self.assertTrue(audio.api_key.IsEnabled())
+            self.assertFalse(audio.region.IsEnabled(), "the region is for Azure only")
+            audio.api_key.SetValue("test-key-1")
+            sp = audio._speech()
+            self.assertEqual(sp["synth"], "elevenlabs")
+            self.assertNotIn("test-key-1", json.dumps(sp))
+            from sharadareader import online_tts
+            self.assertEqual(online_tts.unprotect(sp["api_key"]), "test-key-1")
+            audio.synth.SetSelection(audio._synths.index("sarvam_tts"))
+            audio._fill_voices()
+            self.assertIn("Kavya", audio.voice.GetStrings(), "Sarvam AI's voices are known without a key")
+            offline = [i for i, k in enumerate(audio._synths) if not online_tts.is_online(k)]
+            if offline:
+                audio.synth.SetSelection(offline[0])
+                audio._fill_voices()
+                self.assertFalse(audio.api_key.IsEnabled(), "offline voices need no key")
             audio.Destroy()
             daisy = dialogs.SpeechFileDialog(frame, cfg, True, pages=book, labels=["1", "2"],
                                              book="Book - DAISY", folder=str(TMP), title="Book", lang="kn")

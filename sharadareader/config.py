@@ -290,7 +290,7 @@ DEFAULTS: dict = {
         "camera_folder": "",        # where camera scans are kept; "" = Documents\Sharada Reader\Camera scans
     },
     "audio_export": {               # Save as audio and Save as DAISY book
-        "synth": "sapi",            # sapi (Windows voices) | onecore (voices of Narrator) | espeak (eSpeak NG)
+        "synth": "sapi",            # sapi | onecore | espeak | online: elevenlabs | google_tts | azure_tts | sarvam_tts
         "voices": {},               # synthesizer -> voice; "" = a voice for each paragraph's language
         "rate": None,               # -10..10; None = the speech rate of Preferences, Speech
         "volume": None,             # 0..100; None = the volume of Preferences, Speech
@@ -301,6 +301,9 @@ DEFAULTS: dict = {
         "pause": 0.35,              # seconds of silence after a paragraph
         "heading_pause": 0.8,       # seconds of silence after a heading
         "espeak_path": "",          # espeak-ng.exe when it is not in the usual folder
+        "online_keys": {},          # online voice service -> API key, stored protected (DPAPI)
+        "online_models": {},        # online voice service -> model ("" = online_tts default)
+        "azure_tts_region": "",     # Azure Speech: region (centralindia) or https:// resource endpoint
         # Save text to audio
         "scope": "all",             # all | page | range | selection
         "audio_split": "whole",     # a key of audiobook.AUDIO_SPLITS

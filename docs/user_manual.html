@@ -263,7 +263,15 @@ page when you choose chapters or headings.</li>
 <li><em>Synthesizer</em>: Windows voices (SAPI 5), Windows OneCore voices (the voices of Narrator,
 Windows 10 and later; add them in Windows Settings, Time and language, Speech), or eSpeak NG when it
 is installed (it has Kannada, Hindi, Tamil, Telugu and many more languages; install it from
-github.com/espeak-ng/espeak-ng).</li>
+github.com/espeak-ng/espeak-ng).
+Online voices, each with your own API key (the text is sent to that service, which may charge for
+it): <em>ElevenLabs</em>, <em>Google Cloud Text-to-Speech</em>, <em>Microsoft Azure Speech</em> and
+<em>Sarvam AI Bulbul</em> (Indian languages; it also takes the key of Sarvam AI OCR).</li>
+<li><em>API key</em>, <em>Azure region or endpoint</em> and <em>Model</em> (online voices only): type the
+key of the chosen service (it is stored encrypted). <em>Get a key in the browser</em> opens the
+service's page for keys; <em>Load the voices of this key</em> fills the Voice list with the voices the
+key may use. For Azure, type the region of the Speech resource, for example centralindia. The model
+can stay empty (ElevenLabs: eleven_v4, which reads Indian languages; Sarvam AI: bulbul:v3).</li>
 <li><em>Voice</em>: one voice for the whole book, or Automatic: a voice of each paragraph's language
 when the synthesizer has one. If a language has no voice, Sharada Reader says so at the end.</li>
 <li><em>Voice variant</em> (eSpeak NG only): another speaker for the same language, for example a

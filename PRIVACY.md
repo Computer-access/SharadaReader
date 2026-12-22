@@ -28,6 +28,14 @@ Only when you choose it:
   - Sarvam AI: https://www.sarvam.ai/privacy-policy
   Your API keys are stored in the Sharada Reader settings on your computer and are sent only to the
   service they belong to.
+- **Online voices.** If you choose ElevenLabs, Google Cloud Text-to-Speech, Microsoft Azure Speech
+  or Sarvam AI as the synthesizer in Save text to audio or Save as DAISY book and enter your own API
+  key, the text that is read is sent to that service, together with your key, and the speech comes
+  back. Those services handle the text under their own privacy policies:
+  - ElevenLabs: https://elevenlabs.io/privacy-policy
+  - Google Cloud Text-to-Speech: https://cloud.google.com/terms/cloud-privacy-notice
+  - Microsoft Azure Speech: https://privacy.microsoft.com/en-us/privacystatement
+  - Sarvam AI: https://www.sarvam.ai/privacy-policy
 - **Downloads you ask for.** When you download the Tesseract OCR engine or OCR languages, they are
   downloaded from GitHub (github.com). GitHub sees an ordinary download request.
 - **Update check.** When you choose Help, Check for updates, or turn on "Check for updates when
@@ -51,4 +59,4 @@ Questions: https://github.com/Computer-access/SharadaReader/issues
 
 ## ಖಾಸಗಿತನ ನೀತಿ (ಕನ್ನಡ)
 
-ನೀವು ತೆರೆಯುವ ದಾಖಲೆಗಳು, ಗುರುತಿಸಿದ ಪಠ್ಯ, ಬುಕ್‌ಮಾರ್ಕ್‌ಗಳು, ಸೆಟ್ಟಿಂಗ್‌ಗಳು ಮತ್ತು ಕ್ಯಾಮೆರಾ ಫೋಟೋಗಳು ನಿಮ್ಮ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲಿ ಮಾತ್ರ ಇರುತ್ತವೆ. ಶಾರದಾ ರೀಡರ್ ಯಾವುದೇ ವೈಯಕ್ತಿಕ ಮಾಹಿತಿ ಸಂಗ್ರಹಿಸುವುದಿಲ್ಲ, ಲೇಖಕರಿಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ನೀವೇ ಆನ್‌ಲೈನ್ OCR (Google Gemini, Sarvam AI, Google Cloud Vision) ಆರಿಸಿ ನಿಮ್ಮ ಕೀ ನೀಡಿದಾಗ ಮಾತ್ರ, ನೀವು ಗುರುತಿಸುವ ಪುಟಗಳ ಚಿತ್ರಗಳು ಆ ಸೇವೆಗೆ ಹೋಗುತ್ತವೆ. OCR ಭಾಷೆಗಳನ್ನು ನೀವು ಕೇಳಿದಾಗ GitHub ನಿಂದ ಡೌನ್‌ಲೋಡ್ ಮಾಡಲಾಗುತ್ತದೆ. ಅಪ್‌ಡೇಟ್ ಪರಿಶೀಲನೆಯನ್ನು ನೀವು ಆರಿಸಿದಾಗ ಅಥವಾ ಆನ್ ಮಾಡಿದಾಗ ಮಾತ್ರ, ಹೊಸ ಆವೃತ್ತಿಯ ಬಗ್ಗೆ GitHub ಅನ್ನು ಕೇಳಲಾಗುತ್ತದೆ. ನಿಮ್ಮ ಬಗ್ಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ವೆಬ್ ಹುಡುಕಾಟ, ನಿಘಂಟು ಮತ್ತು ಅನುವಾದ ನಿಮ್ಮ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ತೆರೆಯುತ್ತವೆ.
+ನೀವು ತೆರೆಯುವ ದಾಖಲೆಗಳು, ಗುರುತಿಸಿದ ಪಠ್ಯ, ಬುಕ್‌ಮಾರ್ಕ್‌ಗಳು, ಸೆಟ್ಟಿಂಗ್‌ಗಳು ಮತ್ತು ಕ್ಯಾಮೆರಾ ಫೋಟೋಗಳು ನಿಮ್ಮ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲಿ ಮಾತ್ರ ಇರುತ್ತವೆ. ಶಾರದಾ ರೀಡರ್ ಯಾವುದೇ ವೈಯಕ್ತಿಕ ಮಾಹಿತಿ ಸಂಗ್ರಹಿಸುವುದಿಲ್ಲ, ಲೇಖಕರಿಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ನೀವೇ ಆನ್‌ಲೈನ್ OCR (Google Gemini, Sarvam AI, Google Cloud Vision) ಆರಿಸಿ ನಿಮ್ಮ ಕೀ ನೀಡಿದಾಗ ಮಾತ್ರ, ನೀವು ಗುರುತಿಸುವ ಪುಟಗಳ ಚಿತ್ರಗಳು ಆ ಸೇವೆಗೆ ಹೋಗುತ್ತವೆ. ಹಾಗೆಯೇ ಆಡಿಯೋ ಅಥವಾ DAISY ಪುಸ್ತಕ ಮಾಡುವಾಗ ನೀವೇ ಆನ್‌ಲೈನ್ ಧ್ವನಿ (ElevenLabs, Google Cloud, Microsoft Azure, Sarvam AI) ಆರಿಸಿ ನಿಮ್ಮ ಕೀ ನೀಡಿದಾಗ ಮಾತ್ರ, ಓದುವ ಪಠ್ಯ ಆ ಸೇವೆಗೆ ಹೋಗುತ್ತದೆ. OCR ಭಾಷೆಗಳನ್ನು ನೀವು ಕೇಳಿದಾಗ GitHub ನಿಂದ ಡೌನ್‌ಲೋಡ್ ಮಾಡಲಾಗುತ್ತದೆ. ಅಪ್‌ಡೇಟ್ ಪರಿಶೀಲನೆಯನ್ನು ನೀವು ಆರಿಸಿದಾಗ ಅಥವಾ ಆನ್ ಮಾಡಿದಾಗ ಮಾತ್ರ, ಹೊಸ ಆವೃತ್ತಿಯ ಬಗ್ಗೆ GitHub ಅನ್ನು ಕೇಳಲಾಗುತ್ತದೆ. ನಿಮ್ಮ ಬಗ್ಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ವೆಬ್ ಹುಡುಕಾಟ, ನಿಘಂಟು ಮತ್ತು ಅನುವಾದ ನಿಮ್ಮ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ತೆರೆಯುತ್ತವೆ.
