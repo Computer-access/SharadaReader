@@ -260,20 +260,28 @@ page when you choose chapters or headings.</li>
 </ul>
 <p><strong>Tab Voice</strong> (also in the DAISY book dialog)</p>
 <ul>
-<li><em>Synthesizer</em>: Windows voices (SAPI 5), Windows OneCore voices (the voices of Narrator,
-Windows 10 and later; add them in Windows Settings, Time and language, Speech), or eSpeak NG when it
-is installed (it has Kannada, Hindi, Tamil, Telugu and many more languages; install it from
-github.com/espeak-ng/espeak-ng).
-Online voices, each with your own API key (the text is sent to that service, which may charge for
-it): <em>ElevenLabs</em>, <em>Google Cloud Text-to-Speech</em>, <em>Microsoft Azure Speech</em> and
-<em>Google Gemini voices, AI Studio</em> (free of charge on the Gemini API free tier, with limits on
-requests a minute and a day; it finds the language of each paragraph by itself and takes the key of
-Gemini OCR) and <em>Sarvam AI Bulbul</em> (Indian languages; it also takes the key of Sarvam AI OCR).</li>
-<li><em>API key</em>, <em>Azure region or endpoint</em> and <em>Model</em> (online voices only): type the
-key of the chosen service (it is stored encrypted). <em>Get a key in the browser</em> opens the
-service's page for keys; <em>Load the voices of this key</em> fills the Voice list with the voices the
-key may use. For Azure, type the region of the Speech resource, for example centralindia. The model
-can stay empty (ElevenLabs: eleven_v4, which reads Indian languages; Sarvam AI: bulbul:v3).</li>
+<li><em>Synthesizer</em>. First come the voices that are free and need no API key; they work on this
+computer and send nothing over the internet: Microsoft Windows voices, OneCore (the voices of
+Narrator, Windows 10 and later; add them in Windows Settings, Time and language, Speech), Microsoft
+Windows voices, SAPI 5, and eSpeak NG when it is installed (from github.com/espeak-ng/espeak-ng).
+Windows has voices for Hindi, Tamil and Indian English, but none for Kannada; eSpeak NG has Kannada,
+Hindi, Tamil, Telugu and many more languages.<br>
+Then come the online voices, each with your own API key (the text is sent to that service, which may
+charge for it):
+<em>IBM Watson</em> (free plan of 10,000 characters a month; English and some other languages, but no
+Indian language), <em>Google Gemini voices, AI Studio</em> (free of charge on the Gemini API free tier,
+with limits on requests a minute and a day; it finds the language of each paragraph by itself and takes
+the key of Gemini OCR), <em>Google Cloud Text-to-Speech</em> and <em>Microsoft Azure Speech</em> (both
+with Kannada and Hindi voices and some free characters every month), <em>Sarvam AI Bulbul</em> (Indian
+languages; it also takes the key of Sarvam AI OCR) and <em>ElevenLabs</em>. A service that is not set up
+yet says so in the list: "ElevenLabs (online), API key not configured".</li>
+<li><em>Configure API key</em> (online voices only; one Tab after the list) opens a window for the
+chosen service: its <em>API key</em>, for Azure the region (for example centralindia), for IBM the service
+URL, and the <em>Model</em>, which can stay empty. <em>Get a key in the browser</em> opens the service's
+page for keys. <em>OK</em> (Enter) tests the key, loads its voices into the Voice list and saves the key
+encrypted; <em>Test the key and load its voices</em> does the same without closing the window. To remove
+a key, empty the field and press OK.</li>
+<li><em>About this synthesizer</em>: its languages, what it costs and where the text goes.</li>
 <li><em>Voice</em>: one voice for the whole book, or Automatic: a voice of each paragraph's language
 when the synthesizer has one. If a language has no voice, Sharada Reader says so at the end.</li>
 <li><em>Voice variant</em> (eSpeak NG only): another speaker for the same language, for example a
@@ -282,6 +290,9 @@ female voice.</li>
 <em>Tools, Preferences, Speech</em>).</li>
 <li><em>Listen to a sample</em> reads the first sentence of the text with these settings.</li>
 </ul>
+<p>When an online voice stops before the book is finished (no internet, or the free characters of the
+day are used up), what it has read so far is kept on this computer for 7 days. Save the same text with
+the same voice again, and it goes on from there; nothing is asked or paid for twice.</p>
 <p><strong>Tab Files</strong></p>
 <ul>
 <li><em>Audio format</em>: MP3 (small files; choose the bit rate, 64 kbit/s is clear speech at about

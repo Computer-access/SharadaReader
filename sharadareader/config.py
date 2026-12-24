@@ -291,7 +291,7 @@ DEFAULTS: dict = {
         "camera_folder": "",        # where camera scans are kept; "" = Documents\Sharada Reader\Camera scans
     },
     "audio_export": {               # Save as audio and Save as DAISY book
-        "synth": "sapi",            # sapi | onecore | espeak | online: elevenlabs | google_tts | azure_tts | sarvam_tts
+        "synth": "sapi",            # onecore | sapi | espeak | online: ibm_tts | gemini_tts | google_tts | azure_tts | sarvam_tts | elevenlabs
         "voices": {},               # synthesizer -> voice; "" = a voice for each paragraph's language
         "rate": None,               # -10..10; None = the speech rate of Preferences, Speech
         "volume": None,             # 0..100; None = the volume of Preferences, Speech
@@ -305,6 +305,7 @@ DEFAULTS: dict = {
         "online_keys": {},          # online voice service -> API key, stored protected (DPAPI)
         "online_models": {},        # online voice service -> model ("" = online_tts default)
         "azure_tts_region": "",     # Azure Speech: region (centralindia) or https:// resource endpoint
+        "online_regions": {},       # the same for other services: IBM Watson's service URL or region
         # Save text to audio
         "scope": "all",             # all | page | range | selection
         "audio_split": "whole",     # a key of audiobook.AUDIO_SPLITS

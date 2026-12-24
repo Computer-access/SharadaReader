@@ -1,4 +1,4 @@
-"""Online voices (ElevenLabs, Google Cloud, Microsoft Azure, Sarvam AI) without a network:
+"""Online voices (IBM Watson, Google, Microsoft Azure, Sarvam AI, ElevenLabs) without a network:
 urllib.request.urlopen is replaced by a fake server, so no paid request is ever made."""
 import base64
 import io
@@ -14,6 +14,7 @@ from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="sharada_online_tts_"))
 os.environ.setdefault("SHARADA_HOME", str(TMP / "home"))
+os.environ.setdefault("SHARADA_LOCAL_DATA", str(TMP / "local"))
 
 from sharadareader import audiobook as ab  # noqa: E402
 from sharadareader import online_tts as ot  # noqa: E402
@@ -234,6 +235,106 @@ class OnlineTtsTests(unittest.TestCase):
         with self.assertRaises(ab.AudioError) as ctx:
             synth.to_wav("Hello.", TMP / "e.wav")
         self.assertIn("Cannot reach ElevenLabs", str(ctx.exception))
+
+    def test_ibm(self):
+        self.replies = [b"\1\0" * 2205,
+                        {"voices": [{"name": "de-DE_BirgitV3Voice", "language": "de-DE", "gender": "female"},
+                                    {"name": "en-US_MichaelV3Voice", "language": "en-US", "gender": "male"}]}]
+        url = "https://api.eu-gb.text-to-speech.watson.cloud.ibm.com/instances/abc-1"
+        ot.set_region(self.cfg, "ibm_tts", url + "/")
+        synth = ab.make_synth(self._speech("ibm_tts", rate=5, volume=50))
+        synth.for_text("Hello.")
+        synth.to_wav("Hello.", TMP / "ibm.wav")
+        self.assertEqual(synth.missing, set())
+        req = self.calls[0]
+        self.assertEqual(req.full_url, url + "/v1/synthesize?rate_percentage=100")
+        self.assertEqual(req.get_header("Accept"), "audio/l16;rate=22050;endianness=little-endian")
+        self.assertEqual(base64.b64decode(req.get_header("Authorization").split()[1]), b"apikey:secret-key-123")
+        with wave.open(str(TMP / "ibm.wav")) as w:
+            self.assertEqual((w.getframerate(), w.getnframes()), (22050, 2205))
+        synth.for_text(KANNADA)
+        self.assertEqual(synth.missing, {"Kannada"}, "IBM has no Indian language: the user is told")
+        voices = ot.list_voices("ibm_tts", "k", url)
+        self.assertEqual([v.id for v in voices], ["en-US_MichaelV3Voice", "de-DE_BirgitV3Voice"])
+        self.assertEqual(ot.ibm_base("us-south"), "https://api.us-south.text-to-speech.watson.cloud.ibm.com")
+        for bad in ("", "http://api.us-south.text-to-speech.watson.cloud.ibm.com", "https://example.com/x",
+                    "https://example.com/?.watson.cloud.ibm.com", "https://a@example.com"):
+            with self.assertRaises(ab.AudioError):
+                ot.ibm_base(bad)
+
+    def test_what_is_missing(self):
+        self.assertEqual(ot.missing_setup(self.cfg, "sapi"), "")
+        self.assertEqual(ot.missing_setup(self.cfg, "azure_tts"), "API key not configured")
+        ot.set_key(self.cfg, "azure_tts", "k")
+        self.assertEqual(ot.missing_setup(self.cfg, "azure_tts"), "region or address not configured")
+        self.cfg["audio_export"]["azure_tts_region"] = "centralindia"       # as 5.2.0 stored it
+        self.assertEqual(ot.missing_setup(self.cfg, "azure_tts"), "")
+        self.assertEqual(ot.speech_settings(self.cfg, "azure_tts")["region"], "centralindia")
+        self.assertEqual(self.calls, [])
+
+    def test_check_key(self):
+        self.replies = [{"name": "models/gemini-3.8-flash-tts"}]
+        self.assertEqual(len(ot.check_key("gemini_tts", "k1")), len(ot.GEMINI_VOICES))
+        self.assertEqual(self.calls[0].full_url,
+                         "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-tts")
+        self.assertEqual(self.calls[0].get_method(), "GET")
+        self.replies = [{"audios": [base64.b64encode(wav_bytes()).decode()]}]
+        self.assertTrue(ot.check_key("sarvam_tts", "k2"))
+        self.assertEqual(self._body(self.calls[1])["text"], ot.SAMPLE_WORD)
+        self.replies = [urllib.error.HTTPError("https://x", 401, "Unauthorized", {}, io.BytesIO(b"{}"))]
+        with self.assertRaises(ab.AudioError) as ctx:
+            ot.check_key("elevenlabs", "wrong-key")
+        self.assertNotIn("wrong-key", str(ctx.exception))
+        with self.assertRaises(ab.AudioError):
+            ot.check_key("google_tts", "")
+
+    def test_voice_list_is_kept(self):
+        self.assertEqual(ot.known_voices("elevenlabs"), [])
+        ot.remember_voices("elevenlabs", [ot.OnlineVoice("v1", "ಆಶಾ", "kn")])
+        ot.remember_voices("google_tts", [ot.OnlineVoice("g1", "G", "hi-IN")])
+        self.assertEqual(ot.known_voices("elevenlabs"), [ot.OnlineVoice("v1", "ಆಶಾ", "kn")])
+        self.assertEqual(ot.known_voices("gemini_tts")[0].id, "Kore")
+        ot._voices_file().write_text("broken", "utf-8")
+        self.assertEqual(ot.known_voices("elevenlabs"), [])
+
+    def test_nothing_to_read_is_not_sent(self):
+        synth = ab.make_synth(self._speech("google_tts"))
+        synth.for_text("* * *")
+        synth.to_wav("* * *", TMP / "stars.wav")
+        self.assertEqual(self.calls, [])
+        with wave.open(str(TMP / "stars.wav")) as w:
+            self.assertGreater(w.getnframes(), 0)
+
+    def test_unfinished_book_goes_on(self):
+        """The internet or the free allowance ends half way: the next try asks only for the rest."""
+        pages = [[Block(HEADING, "One", 1), Block(PARAGRAPH, "First."), Block(PARAGRAPH, "Second.")]]
+        ok = {"audioContent": base64.b64encode(wav_bytes()).decode()}
+        self.replies = [ok, ok, urllib.error.URLError("no network")]
+        folder = TMP / "daisy_again"
+        with self.assertRaises(ab.AudioError) as ctx:
+            ab.export_daisy(pages, str(folder), "Book", self._speech("google_tts"), "en")
+        self.assertEqual(ctx.exception.pieces, 2)
+        self.assertFalse(folder.exists(), "no half book is left")
+        self.assertEqual(len(list(ot.pieces_dir().iterdir())), 2)
+        self.replies = [ok]
+        ab.export_daisy(pages, str(folder), "Book", self._speech("google_tts"), "en")
+        self.assertEqual(len(self.calls), 4, "only the missing paragraph was asked for")
+        self.assertEqual(list(ot.pieces_dir().iterdir()), [], "a finished book keeps nothing")
+        # another voice does not take the kept pieces; old ones are deleted
+        old = ot.pieces_dir() / "old.wav"
+        old.write_bytes(b"x")
+        os.utime(old, (1, 1))
+        ot.tidy_pieces()
+        self.assertFalse(old.exists())
+
+    def test_no_folder_left_without_a_key(self):
+        pages = [[Block(PARAGRAPH, "Text.")]]
+        for make in (lambda: ab.export_daisy(pages, str(TMP / "nokey"), "B", {"synth": "google_tts"}, "en"),
+                     lambda: ab.save_text_audio(pages, None, str(TMP / "nokey"), "B", {"synth": "google_tts"},
+                                                {"format": "wav"})):
+            with self.assertRaises(ab.AudioError):
+                make()
+            self.assertFalse((TMP / "nokey").exists())
 
     def test_daisy_with_an_online_voice(self):
         pages = [[Block(HEADING, "One", 1), Block(PARAGRAPH, "First."), Block(PARAGRAPH, KANNADA)]]

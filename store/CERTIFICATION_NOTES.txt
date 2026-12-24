@@ -13,7 +13,7 @@ How to test:
 4. File, Braille, Quick braille saves a .brf braille file.
 5. File, Scan with camera (Ctrl+Shift+K) uses a webcam if one is connected; without a camera it says so.
 
-Online services: only if the user chooses Google Gemini, Sarvam AI or Google Cloud Vision as OCR engine and enters their own API key are page images sent to that service; no key is included with the app. The privacy policy explains this.
+Online services: only if the user chooses Google Gemini, Sarvam AI or Google Cloud Vision as OCR engine, or an online voice for audio books, and enters their own API key are page images or the text sent to that service; no key is included with the app. The privacy policy explains this.
 
-Requirements: Windows 10/11 64-bit; Microsoft Edge WebView2 Runtime (part of Windows 11) for the document view.
+Requirements: Windows 10/11 64-bit.
 The app is fully usable with the keyboard and with screen readers (NVDA, JAWS, Narrator). Free and open source (GPL v3): https://github.com/Computer-access/SharadaReader
