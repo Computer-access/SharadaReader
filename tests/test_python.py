@@ -2323,7 +2323,7 @@ class GuiSmokeTest(unittest.TestCase):
                 audio.synth.SetSelection(audio._synths.index("azure_tts"))
                 audio._fill_voices()
                 self.assertFalse(audio._valid(audio._collect()))
-                self.assertIn("Microsoft Azure Speech needs an API key", shown[-1])
+                self.assertIn("Microsoft Azure Speech: API key not configured. Configure it now?", shown[-1])
                 azure = dialogs.VoiceServiceDialog(audio, cfg, "azure_tts")
                 self.assertIsNotNone(azure.region)
                 self.assertIsNone(azure.model)

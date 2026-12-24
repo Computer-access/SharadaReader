@@ -1981,11 +1981,14 @@ class SpeechFileDialog(wx.Dialog):
         return ready
 
     def _ask_configure(self) -> bool:
-        """The chosen service has no key yet: offers to add it now. True when it is ready."""
+        """The chosen service has no key (or no region) yet: offers to add it now. True when it is
+        ready."""
+        from . import online_tts
         p = self._provider()
+        missing = tr(online_tts.missing_setup(self.config, p.key))
         self._show_page_of(self.configure)
-        if wx.MessageBox(tr("{service} needs an API key, and none is configured. Configure it now?").format(
-                service=p.service), APP_NAME, wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+        if wx.MessageBox(tr("{service}: {missing}. Configure it now?").format(
+                service=p.service, missing=missing), APP_NAME, wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
             self.configure.SetFocus()
             return False
         return self._configure()

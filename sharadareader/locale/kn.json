@@ -799,7 +799,7 @@
   "The key works. {n} voices can be used; choose one in the Voice list after OK.": "ಕೀ ಕೆಲಸ ಮಾಡುತ್ತದೆ. {n} ಧ್ವನಿಗಳನ್ನು ಬಳಸಬಹುದು; OK ಒತ್ತಿದ ಮೇಲೆ ಧ್ವನಿ ಪಟ್ಟಿಯಲ್ಲಿ ಒಂದನ್ನು ಆರಿಸಿ.",
   "The key could not be tested": "ಕೀ ಪರೀಕ್ಷಿಸಲು ಆಗಲಿಲ್ಲ",
   "Save it anyway?": "ಆದರೂ ಉಳಿಸಬೇಕೇ?",
-  "{service} needs an API key, and none is configured. Configure it now?": "{service} ಗೆ API ಕೀ ಬೇಕು, ಇನ್ನೂ ಹೊಂದಿಸಿಲ್ಲ. ಈಗ ಹೊಂದಿಸಬೇಕೇ?",
+  "{service}: {missing}. Configure it now?": "{service}: {missing}. ಈಗ ಕಾನ್ಫಿಗರ್ ಮಾಡಬೇಕೇ?",
   "Asking for the voice": "ಧ್ವನಿಯನ್ನು ಕೇಳಲಾಗುತ್ತಿದೆ",
   "What a pattern can use:": "ಮಾದರಿಯಲ್ಲಿ ಬಳಸಬಹುದಾದವು:",
   "What the online voice has read so far ({n} pieces) is kept for {days} days: save the same text with the same voice again, and it goes on from there.": "ಆನ್‌ಲೈನ್ ಧ್ವನಿ ಇಲ್ಲಿಯವರೆಗೆ ಓದಿದ್ದನ್ನು ({n} ತುಣುಕುಗಳು) {days} ದಿನ ಇಟ್ಟುಕೊಳ್ಳಲಾಗುತ್ತದೆ: ಅದೇ ಪಠ್ಯವನ್ನು ಅದೇ ಧ್ವನಿಯಲ್ಲಿ ಮತ್ತೆ ಉಳಿಸಿದರೆ ಅಲ್ಲಿಂದಲೇ ಮುಂದುವರಿಯುತ್ತದೆ."
