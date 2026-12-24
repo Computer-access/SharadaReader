@@ -3244,6 +3244,17 @@ class MainFrame(wx.Frame):
                              "with another voice.").format(lang=", ".join(sorted(synth_missing))))
         self.announce(msg)
 
+    @staticmethod
+    def _kept_pieces(exc) -> str:
+        """What to say about the pieces an online voice has already read for an unfinished book."""
+        from .online_tts import KEEP_DAYS
+        n = getattr(exc, "pieces", 0)
+        if not n:
+            return ""
+        return "\n" + tr("What the online voice has read so far ({n} pieces) is kept for {days} days: save "
+                         "the same text with the same voice again, and it goes on from there.").format(
+                             n=n, days=KEEP_DAYS)
+
     def _selected_text(self) -> str:
         """The selected text of the document (empty when nothing is selected)."""
         try:
@@ -3284,12 +3295,13 @@ class MainFrame(wx.Frame):
                 self.announce(tr("Stopped. The {n} finished file(s) were kept in {folder}.").format(
                     n=len(kept), folder=report.get("folder", opts["folder"])))
             else:
-                self.announce("Stopped. The audio file is not complete.")
+                self.announce(tr("Stopped. The audio file is not complete.") + self._kept_pieces(exc))
             return
         except Exception as exc:  # noqa: BLE001 - shown to the user
             log.exception("save audio failed")
             kept = getattr(exc, "files", None) or []
             more = ("\n" + tr("The {n} finished file(s) were kept.").format(n=len(kept))) if kept else ""
+            more += self._kept_pieces(exc)
             wx.MessageBox(f"{tr('The audio could not be made')}: {exc}{more}", APP_NAME, wx.ICON_ERROR, self)
             return
         self._speech_done(tr("Saved {n} audio file(s) in {folder}.").format(
@@ -3331,12 +3343,13 @@ class MainFrame(wx.Frame):
                                   identifier=opts["identifier"], page_numbers=opts["page_numbers"],
                                   pause=opts["pause"], heading_pause=opts["heading_pause"],
                                   make_zip=opts["zip"]))
-        except (audiobook.Cancelled, OcrCancelled):
-            self.announce("Stopped. No DAISY book was made.")
+        except (audiobook.Cancelled, OcrCancelled) as exc:
+            self.announce(tr("Stopped. No DAISY book was made.") + self._kept_pieces(exc))
             return
         except Exception as exc:  # noqa: BLE001 - shown to the user
             log.exception("DAISY export failed")
-            wx.MessageBox(f"{tr('The DAISY book could not be made')}: {exc}", APP_NAME, wx.ICON_ERROR, self)
+            wx.MessageBox(f"{tr('The DAISY book could not be made')}: {exc}{self._kept_pieces(exc)}",
+                          APP_NAME, wx.ICON_ERROR, self)
             return
         msg = tr("DAISY book saved in {folder}. Open its ncc.html in a DAISY player.").format(folder=folder.name)
         if report.get("zip"):

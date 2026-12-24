@@ -581,6 +581,30 @@ class TranslationTests(unittest.TestCase):
             i18n.load("en")
         self.assertEqual(i18n.tr("&File"), "&File")
 
+    def test_locale_files_are_made_from_the_table(self):
+        """A text added to the JSON files only would be lost the next time make_locales.py runs."""
+        import importlib.util
+        root = Path(__file__).resolve().parent.parent
+        spec = importlib.util.spec_from_file_location("make_locales", root / "tools" / "make_locales.py")
+        ml = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ml)
+        for i, lang in ((1, "kn"), (2, "hi")):
+            data = json.loads((root / "sharadareader" / "locale" / f"{lang}.json").read_text("utf-8"))
+            self.assertEqual(data["texts"], {row[0]: row[i] for row in ml.T if row[i]}, lang)
+            self.assertEqual(data["patterns"], [list(p) for p in ml.PATTERNS[lang]], lang)
+
+    def test_online_voice_texts_are_translated(self):
+        from sharadareader import audiobook, online_tts
+        root = Path(__file__).resolve().parent.parent
+        for lang in ("kn", "hi"):
+            texts = json.loads((root / "sharadareader" / "locale" / f"{lang}.json").read_text("utf-8"))["texts"]
+            for t in audiobook.SYNTHS.values():
+                self.assertIn(t, texts)
+            for p in online_tts.PROVIDERS.values():
+                for t in (p.info, p.region_label.replace("&", ""), p.region_missing):
+                    if t:
+                        self.assertIn(t, texts)
+
 
 class TranslitTests(unittest.TestCase):
     def test_scripts(self):
@@ -2240,16 +2264,81 @@ class GuiSmokeTest(unittest.TestCase):
             self.assertIn("02 - Two.wav", audio.preview.GetValue())
             self.assertFalse(audio.every_pages.IsEnabled(), "only the fields of the split are on")
             self.assertTrue(audio._valid(audio._collect()))
-            # an online voice: its key field is on, the key goes on encrypted, never as typed
+            # the voices that need no key come first; a service without a key says so in the list
+            from sharadareader import online_tts
+            online = [online_tts.is_online(k) for k in audio._synths]
+            self.assertEqual(online, sorted(online), "voices without a key first")
+            self.assertEqual(audio._synths[0], "onecore")
+            audio.notebook.SetSelection(1)
             audio.synth.SetSelection(audio._synths.index("elevenlabs"))
             audio._fill_voices()
-            self.assertTrue(audio.api_key.IsEnabled())
-            self.assertFalse(audio.region.IsEnabled(), "the region is for Azure only")
-            audio.api_key.SetValue("test-key-1")
+            self.assertEqual(audio.synth.GetStringSelection(), "ElevenLabs (online), API key not configured")
+            self.assertTrue(audio.configure.IsEnabled())
+            # one Tab from the list lands on the Configure button
+            after = audio.synth.GetNextSibling()
+            while not (after.IsEnabled() and after.AcceptsFocusFromKeyboard()):
+                after = after.GetNextSibling()
+            self.assertIs(after, audio.configure)
+            self.assertEqual(after.GetLabelText(), "Configure API key...")
+            # the window: the key field first; Enter (OK) tests, saves encrypted, loads the voices
+            asked = []
+
+            def check_key(provider, key, region="", model="", cancel=None):
+                asked.append((provider, key, region, model))
+                if key == "bad":
+                    raise online_tts.OnlineTtsError("ElevenLabs error 401: Invalid API key")
+                return [online_tts.OnlineVoice("v1", "Asha (female)", "kn")]
+
+            real_check, online_tts.check_key = online_tts.check_key, check_key
+            shown, box = [], wx.MessageBox
+            wx.MessageBox = lambda msg, *a, **k: shown.append(msg) or wx.NO
+            real_modal = dialogs.VoiceServiceDialog.ShowModal
+            try:
+                win = dialogs.VoiceServiceDialog(audio, cfg, "elevenlabs")
+                self.assertEqual(win.GetTitle(), "Configure ElevenLabs")
+                fields = [w for w in win.GetChildren() if w.AcceptsFocusFromKeyboard()]
+                self.assertIs(fields[0], win.api_key)
+                self.assertIsNone(win.region, "the address is for Azure and IBM only")
+                self.assertIsInstance(win.api_key.GetPrevSibling(), wx.StaticText, "the field has a name")
+                win.EndModal = lambda code: win.SetReturnCode(code)
+                win.api_key.SetValue("bad")
+                win.on_ok(None)
+                self.assertIn("Invalid API key", shown[-1])
+                self.assertNotIn("bad", shown[-1])
+                self.assertEqual(online_tts.get_key(cfg, "elevenlabs"), "", "a refused key is not saved")
+                win.Destroy()
+
+                def modal(win):                     # what a user does: paste the key, Enter
+                    win.EndModal = lambda code: win.SetReturnCode(code)
+                    win.api_key.SetValue("test-key-1")
+                    win.on_ok(None)
+                    return win.GetReturnCode()
+                dialogs.VoiceServiceDialog.ShowModal = modal
+                self.assertTrue(audio._configure())
+                self.assertEqual(asked[-1], ("elevenlabs", "test-key-1", "", ""))
+                self.assertEqual(audio.synth.GetStringSelection(), "ElevenLabs (online)")
+                self.assertIn("Asha (female)", audio.voice.GetStrings())
+                self.assertNotIn("test-key-1", (TMP / "gui.json").read_text("utf-8"))
+                # OK without a key: asks, and No goes back to the Configure button
+                audio.synth.SetSelection(audio._synths.index("azure_tts"))
+                audio._fill_voices()
+                self.assertFalse(audio._valid(audio._collect()))
+                self.assertIn("Microsoft Azure Speech: API key not configured. Configure it now?", shown[-1])
+                azure = dialogs.VoiceServiceDialog(audio, cfg, "azure_tts")
+                self.assertIsNotNone(azure.region)
+                self.assertIsNone(azure.model)
+                azure.api_key.SetValue("k")
+                self.assertFalse(azure._complete())
+                self.assertIn("region of the Azure", shown[-1])
+                azure.Destroy()
+            finally:
+                online_tts.check_key, wx.MessageBox = real_check, box
+                dialogs.VoiceServiceDialog.ShowModal = real_modal
+            audio.synth.SetSelection(audio._synths.index("elevenlabs"))
+            audio._fill_voices()
             sp = audio._speech()
             self.assertEqual(sp["synth"], "elevenlabs")
             self.assertNotIn("test-key-1", json.dumps(sp))
-            from sharadareader import online_tts
             self.assertEqual(online_tts.unprotect(sp["api_key"]), "test-key-1")
             audio.synth.SetSelection(audio._synths.index("sarvam_tts"))
             audio._fill_voices()
@@ -2257,12 +2346,12 @@ class GuiSmokeTest(unittest.TestCase):
             audio.synth.SetSelection(audio._synths.index("gemini_tts"))
             audio._fill_voices()
             self.assertIn("Kore", audio.voice.GetStrings(), "Gemini's voices are known without a key")
-            self.assertFalse(audio.load_voices.IsEnabled())
             offline = [i for i, k in enumerate(audio._synths) if not online_tts.is_online(k)]
             if offline:
                 audio.synth.SetSelection(offline[0])
                 audio._fill_voices()
-                self.assertFalse(audio.api_key.IsEnabled(), "offline voices need no key")
+                self.assertFalse(audio.configure.IsEnabled(), "offline voices need no key")
+                self.assertIn("free, no API key", audio.synth.GetStringSelection())
             audio.Destroy()
             daisy = dialogs.SpeechFileDialog(frame, cfg, True, pages=book, labels=["1", "2"],
                                              book="Book - DAISY", folder=str(TMP), title="Book", lang="kn")

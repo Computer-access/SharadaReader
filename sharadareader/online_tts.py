@@ -8,8 +8,15 @@ user's own API key (stored encrypted, like the keys of the online OCR engines):
 - Google Gemini (AI Studio key): Gemini's speech models, free of charge on the Gemini API free tier
   (with limits per minute and per day); they find the language of the text themselves. It takes the
   same key as Gemini OCR.
+- IBM Watson Text to Speech: English and some European and Asian languages; no Indian language. Its
+  Lite plan is free (10,000 characters a month).
 - Sarvam AI Bulbul (made in India): Hindi, Kannada, Tamil, Telugu, Malayalam, Marathi, Bengali,
   Gujarati, Punjabi, Odia and Indian English. It takes the same key as Sarvam AI OCR.
+
+The keys are set up in a window of their own (dialogs.VoiceServiceDialog). There is no service here
+that works without a key: the voices Microsoft Edge reads web pages with refuse every program but
+Edge (since October 2026), and Google does not allow programs to use Google Translate's voice. The
+voices without a key are the offline ones of audiobook.py.
 
 Nothing is sent until the user chooses one of these synthesizers and adds a key. Every paragraph
 is sent as text (long paragraphs in pieces the service accepts) and comes back as 16-bit PCM,
@@ -19,10 +26,12 @@ MP3, DAISY). The key is never written to the log or into an error message.
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import logging
 import math
+import os
 import re
 import time
 import urllib.error
@@ -39,6 +48,7 @@ log = logging.getLogger(__name__)
 
 USER_AGENT = "SharadaReader (accessible document reader)"
 RETRY_CODES = (429, 500, 502, 503, 504)
+KEEP_DAYS = 7           # how long what an online voice read is kept when the book was not finished
 
 
 @dataclass(frozen=True)
@@ -52,10 +62,23 @@ class Provider:
     has_model: bool = False
     default_model: str = ""
     has_region: bool = False
+    region_label: str = ""          # the field for it in the Configure window
+    region_missing: str = ""        # what is said when it is empty
     static_voices: bool = False     # the voices are known without asking the service
 
 
 PROVIDERS = {
+    "ibm_tts": Provider(
+        "ibm_tts", "IBM Watson Text to Speech (online, free plan, no Indian languages)", "IBM Watson",
+        "https://cloud.ibm.com/catalog/services/text-to-speech",
+        "IBM Watson Text to Speech reads English, German, French, Spanish, Italian, Dutch, Portuguese, "
+        "Japanese and Korean. It has no voice for Kannada, Hindi, Sanskrit or any other Indian language. "
+        "Its Lite plan is free: 10,000 characters a month, about ten minutes of speech. Make a Text to "
+        "Speech service in IBM Cloud; its Manage page lists the API key and the URL. The text is sent to "
+        "IBM. The key is stored encrypted.",
+        1500, has_region=True, region_label="IBM service &URL (from the Manage page of the service):",
+        region_missing="Type the URL of the IBM Text to Speech service. Its Manage page in IBM Cloud lists it "
+                       "under the API key."),
     "elevenlabs": Provider(
         "elevenlabs", "ElevenLabs (online)", "ElevenLabs",
         "https://elevenlabs.io/app/api/api-keys",
@@ -68,7 +91,8 @@ PROVIDERS = {
         "https://console.cloud.google.com/apis/library/texttospeech.googleapis.com",
         "Google Cloud Text-to-Speech has voices for Kannada, Hindi, Tamil, Telugu, Malayalam, Marathi, "
         "Bengali, Gujarati and many more languages. Needs a Google Cloud API key with the "
-        "Text-to-Speech API turned on (Google charges for the characters read). The text is sent to "
+        "Text-to-Speech API turned on. Google needs a billing account; some characters are free every "
+        "month (4 million with its Standard voices), and Google charges for more. The text is sent to "
         "Google. The key is stored encrypted.",
         1500),
     "azure_tts": Provider(
@@ -77,8 +101,10 @@ PROVIDERS = {
         "Microsoft Azure Speech has neural voices for Kannada, Hindi, Tamil, Telugu, Malayalam, "
         "Marathi, Bengali, Gujarati and many more languages. Needs a Speech resource in the Azure "
         "portal: Keys and Endpoint lists KEY 1 and the Location/Region (for example centralindia). "
-        "The text is sent to Microsoft. The key is stored encrypted.",
-        3000, has_region=True),
+        "The free plan (F0) reads 0.5 million characters a month. The text is sent to Microsoft. The key "
+        "is stored encrypted.",
+        3000, has_region=True, region_label="Azure re&gion or endpoint (for example centralindia):",
+        region_missing="Type the region of the Azure Speech resource (for example centralindia)."),
     "gemini_tts": Provider(
         "gemini_tts", "Google Gemini voices, AI Studio (online, free tier)", "Google Gemini",
         "https://aistudio.google.com/apikey",
@@ -114,6 +140,7 @@ SARVAM_SPEAKERS = ["shubh", "aditya", "ritu", "priya", "neha", "rahul", "pooja",
 
 # the key of an online OCR engine of the same company, used when the voice has no key of its own
 OCR_KEYS = {"sarvam_tts": "sarvam_api_key", "gemini_tts": "gemini_api_key"}
+SAMPLE_WORD = "ನಮಸ್ಕಾರ"           # what Sarvam AI reads when its key is tested
 GEMINI_VOICES = ["Kore", "Zephyr", "Puck", "Charon", "Fenrir", "Leda", "Orus", "Aoede", "Callirrhoe",
                  "Autonoe", "Enceladus", "Iapetus", "Umbriel", "Algieba", "Despina", "Erinome", "Algenib",
                  "Rasalgethi", "Laomedeia", "Achernar", "Alnilam", "Schedar", "Gacrux", "Pulcherrima",
@@ -167,13 +194,40 @@ def set_key(config, provider: str, key: str):
     config["audio_export"]["online_keys"] = keys
 
 
+def missing_setup(config, provider: str) -> str:
+    """What a service still needs before it can read ("" when it is ready)."""
+    if provider not in PROVIDERS:
+        return ""
+    if not get_key(config, provider):
+        return "API key not configured"
+    if PROVIDERS[provider].has_region and not get_region(config, provider):
+        return "region or address not configured"
+    return ""
+
+
+def get_region(config, provider: str) -> str:
+    """Azure: the region or endpoint; IBM: the service URL or region; "" for the other services."""
+    a = config["audio_export"]
+    if provider == "azure_tts":                     # its own setting since 5.2.0
+        return (a.get("azure_tts_region") or "").strip()
+    return ((a.get("online_regions") or {}).get(provider) or "").strip()
+
+
+def set_region(config, provider: str, region: str):
+    a = config["audio_export"]
+    if provider == "azure_tts":
+        a["azure_tts_region"] = region.strip()
+    else:
+        a["online_regions"] = {**(a.get("online_regions") or {}), provider: region.strip()}
+
+
 def speech_settings(config, provider: str) -> dict:
     """What a synthesizer of this service needs besides the voice (the key stays encrypted)."""
     a = config["audio_export"]
     stored = (a.get("online_keys") or {}).get(provider, "")
     if not stored and OCR_KEYS.get(provider):
         stored = config["ocr"].get(OCR_KEYS[provider], "")
-    return {"api_key": stored, "region": (a.get("azure_tts_region") or "").strip(),
+    return {"api_key": stored, "region": get_region(config, provider),
             "model": ((a.get("online_models") or {}).get(provider) or "").strip()}
 
 
@@ -181,15 +235,69 @@ def _plain_key(speech_cfg: dict, p: Provider) -> str:
     key = unprotect(speech_cfg.get("api_key", ""))
     if not key:
         raise OnlineTtsError(f"No API key for {p.service}. Add it on the Voice tab: choose "
-                             f"{p.service} as the synthesizer and type the key in API key.")
+                             f"{p.service} as the synthesizer and press Configure API key.")
     return key
+
+
+# ----------------------------------------------------------------------
+# kept on this computer: what was read for an unfinished book, and the voice lists
+# ----------------------------------------------------------------------
+def pieces_dir() -> Path:
+    from .config import local_data_dir
+    return local_data_dir() / "online_voice_pieces"
+
+
+def tidy_pieces(days: float = KEEP_DAYS):
+    """Deletes the kept pieces of books that were not finished within some days."""
+    limit = time.time() - days * 86400
+    try:
+        for p in pieces_dir().iterdir():
+            if p.stat().st_mtime < limit:
+                p.unlink(missing_ok=True)
+    except OSError:                                 # no folder yet, or a file in use
+        pass
+
+
+def _voices_file() -> Path:
+    from .config import local_data_dir
+    return local_data_dir() / "online_voices.json"
+
+
+def remember_voices(provider: str, voices: list[OnlineVoice]):
+    """Keeps the voice list of a service, so the Voice list is filled the next time too."""
+    try:
+        data = json.loads(_voices_file().read_text("utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    data[provider] = [[v.id, v.name, v.lang] for v in voices]
+    try:
+        _voices_file().parent.mkdir(parents=True, exist_ok=True)
+        tmp = _voices_file().with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), "utf-8")
+        os.replace(tmp, _voices_file())
+    except OSError as exc:
+        log.info("the voice list could not be kept: %s", exc)
+
+
+def known_voices(provider: str) -> list[OnlineVoice]:
+    """The voices that are known without asking the service: fixed lists, or the list kept when the
+    key was configured."""
+    if provider in PROVIDERS and PROVIDERS[provider].static_voices:
+        return list_voices(provider, "")
+    try:
+        return [OnlineVoice(str(i), str(n), str(lang))
+                for i, n, lang in json.loads(_voices_file().read_text("utf-8")).get(provider, [])]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return []
 
 
 # ----------------------------------------------------------------------
 # HTTP
 # ----------------------------------------------------------------------
 def _message(raw: bytes) -> str:
-    """The service's own error text (all four answer with JSON in their own shape)."""
+    """The service's own error text (they all answer with JSON, each in its own shape)."""
     try:
         body = json.loads(raw.decode("utf-8", "replace"))
     except Exception:  # noqa: BLE001
@@ -349,7 +457,11 @@ class OnlineVoice:
 
 
 class _OnlineSynth:
+    """While a book is made (keep), every piece the service reads is also kept on this computer
+    until the book is finished: when the internet, the service or the free allowance of the day stops
+    it half way, the next try goes on from there, and nothing is asked (or paid) twice."""
     provider = ""
+    RATE = 22050
 
     def __init__(self, speech_cfg: dict, cancel=None):
         self.p = PROVIDERS[self.provider]
@@ -361,6 +473,8 @@ class _OnlineSynth:
         self.cancel = cancel
         self.missing: set[str] = set()
         self.locale, self.current = "en-IN", self.fixed
+        self.keep = False                           # True while a book is made (audiobook._start)
+        self.used: set[Path] = set()                # the kept pieces of this book
 
     @property
     def name(self) -> str:
@@ -375,8 +489,52 @@ class _OnlineSynth:
         return ""
 
     def to_wav(self, text: str, path: Path):
-        pieces = [self._speak(chunk) for chunk in split_text(text, self.p.max_chars) if chunk.strip()]
+        pieces = []
+        for chunk in split_text(text, self.p.max_chars):
+            if self.cancel is not None and self.cancel.is_set():
+                raise Cancelled("stopped")
+            if any(c.isalnum() for c in chunk):     # "* * *" has nothing to read; services refuse it
+                pieces.append(self._piece(chunk))
+        if not pieces:
+            pieces = [((self.RATE, 2, 1), b"\0\0" * (self.RATE // 5))]
         write_pieces(pieces, Path(path))
+
+    def _piece(self, text: str) -> tuple[tuple[int, int, int], bytes]:
+        if not self.keep:
+            return self._speak(text)
+        name = hashlib.sha256(json.dumps(
+            [self.provider, self.model, self.current, self.locale, self.rate, self.pitch, self.volume, text],
+            ensure_ascii=False).encode("utf-8")).hexdigest()
+        path = pieces_dir() / f"{name}.wav"
+        if path.is_file():
+            try:
+                piece = read_wav(path)
+                self.used.add(path)
+                return piece
+            except (AudioError, OSError):
+                log.info("a kept piece could not be read; asking the service again")
+        elif not self.used:
+            tidy_pieces()
+        piece = self._speak(text)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".part")
+            write_pieces([piece], tmp)
+            os.replace(tmp, path)
+            self.used.add(path)
+        except OSError as exc:                      # a full disk: the book goes on without keeping
+            log.info("what the online voice read could not be kept: %s", exc)
+            self.keep = False
+        return piece
+
+    def forget(self):
+        """The book is finished: the kept pieces go."""
+        for path in self.used:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                log.debug("could not delete a kept piece", exc_info=True)
+        self.used.clear()
 
     def _speak(self, text: str) -> tuple[tuple[int, int, int], bytes]:
         raise NotImplementedError
@@ -553,6 +711,78 @@ def azure_voices(key: str, region: str) -> list[OnlineVoice]:
     return _indian_first(out)
 
 
+class IbmTtsSynth(_OnlineSynth):
+    """IBM Watson Text to Speech. Without a voice it reads with the service's own US English voice."""
+    provider = "ibm_tts"
+    RATE = 22050
+
+    def __init__(self, speech_cfg: dict, cancel=None):
+        super().__init__(speech_cfg, cancel)
+        self.base = ibm_base(speech_cfg.get("region", ""))
+
+    def for_text(self, text: str):
+        super().for_text(text)
+        if not self.locale.startswith("en"):
+            self.missing.add(_lang_of(text)[1])      # no Indian language
+
+    def _speak(self, text):
+        query = {}
+        if self.current:
+            query["voice"] = self.current
+        pct = round((rate_factor(self.rate) - 1) * 100)
+        if pct:
+            query["rate_percentage"] = pct
+        if self.pitch:
+            query["pitch_percentage"] = self.pitch * 5
+        url = self.base + "/v1/synthesize" + ("?" + urllib.parse.urlencode(query) if query else "")
+        req = _json_request(url, {"text": text}, {
+            "Authorization": _basic(self.key), "Accept": f"audio/l16;rate={self.RATE};endianness=little-endian"})
+        data, _h = _http(req, "IBM Watson", cancel=self.cancel)
+        if not data:
+            raise OnlineTtsError("IBM Watson sent no audio.")
+        fmt, frames = pcm_of(data, self.RATE)
+        return fmt, _louder(frames, self.volume) if fmt[1] == 2 else frames
+
+
+def _basic(key: str) -> str:
+    return "Basic " + base64.b64encode(f"apikey:{key}".encode("utf-8")).decode("ascii")
+
+
+def _louder(frames: bytes, volume: int) -> bytes:
+    """16-bit samples at volume (0..100), for a service without a volume of its own."""
+    if volume >= 100:
+        return frames
+    import array
+    samples = array.array("h", frames)
+    return array.array("h", [v * volume // 100 for v in samples]).tobytes()
+
+
+def ibm_base(region: str) -> str:
+    """The address of the service: the URL of its Manage page, or a region name (us-south)."""
+    region = (region or "").strip().rstrip("/")
+    if not region:
+        raise OnlineTtsError(PROVIDERS["ibm_tts"].region_missing)
+    if re.fullmatch(r"[a-z]{2}-[a-z]+", region):
+        return f"https://api.{region}.text-to-speech.watson.cloud.ibm.com"
+    host = (urllib.parse.urlsplit(region).hostname or "") if region.lower().startswith("https://") else ""
+    if not host.endswith(".watson.cloud.ibm.com"):          # the key goes to IBM only
+        raise OnlineTtsError("The IBM service URL starts with https://api. and its server name ends with "
+                             "watson.cloud.ibm.com.")
+    return region
+
+
+def ibm_voices(key: str, region: str) -> list[OnlineVoice]:
+    data, _h = _http(_json_request(ibm_base(region) + "/v1/voices", None, {"Authorization": _basic(key)}, "GET"),
+                     "IBM Watson", 60)
+    out = []
+    for v in json.loads(data.decode("utf-8")).get("voices") or []:
+        name = str(v.get("name") or "")
+        if name:
+            lang = str(v.get("language") or "")
+            out.append(OnlineVoice(name, f"{name} ({lang}, {v.get('gender') or ''})".replace(", )", ")"), lang))
+    return sorted(out, key=lambda v: (not v.lang.startswith("en"), v.lang, v.name.lower()))
+
+
 class SarvamTtsSynth(_OnlineSynth):
     provider = "sarvam_tts"
     API = "https://api.sarvam.ai/text-to-speech"
@@ -589,7 +819,8 @@ class GeminiTtsSynth(_OnlineSynth):
     """Gemini's speech models (generateContent with audio out). They find the language of the text
     themselves; the answer is a WAV file or raw 16-bit PCM at 24 kHz."""
     provider = "gemini_tts"
-    API = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    API_ROOT = "https://generativelanguage.googleapis.com/v1beta"
+    API = API_ROOT + "/models/{model}:generateContent"
     RATE = 24000
 
     @property
@@ -634,7 +865,7 @@ def _indian_first(voices: list[OnlineVoice]) -> list[OnlineVoice]:
     return sorted(voices, key=lambda v: (not v.lang.endswith("-IN"), v.lang, v.name.lower()))
 
 
-SYNTH_CLASSES = {"elevenlabs": ElevenLabsSynth, "google_tts": GoogleTtsSynth, "azure_tts": AzureTtsSynth,
+SYNTH_CLASSES = {"ibm_tts": IbmTtsSynth, "elevenlabs": ElevenLabsSynth, "google_tts": GoogleTtsSynth, "azure_tts": AzureTtsSynth,
                  "gemini_tts": GeminiTtsSynth, "sarvam_tts": SarvamTtsSynth}
 
 
@@ -656,4 +887,23 @@ def list_voices(provider: str, key: str, region: str = "") -> list[OnlineVoice]:
         return google_voices(key)
     if provider == "azure_tts":
         return azure_voices(key, region)
+    if provider == "ibm_tts":
+        return ibm_voices(key, region)
     return []
+
+
+def check_key(provider: str, key: str, region: str = "", model: str = "", cancel=None) -> list[OnlineVoice]:
+    """Asks the service whether this key works; returns the voices it may use. Raises OnlineTtsError
+    with the service's own words when it does not. Free of charge, but for Sarvam AI, which has
+    nothing free to ask: it reads one short word."""
+    if not key:
+        raise OnlineTtsError(f"Type the {PROVIDERS[provider].service} API key first.")
+    if provider == "gemini_tts":
+        name = (model or PROVIDERS[provider].default_model).removeprefix("models/")
+        url = f"{GeminiTtsSynth.API_ROOT}/models/{urllib.parse.quote(name, safe='.-_')}"
+        _http(_json_request(url, None, {"x-goog-api-key": key}, "GET"), "Google Gemini", 30, cancel, tries=2)
+    elif provider == "sarvam_tts":
+        synth = SarvamTtsSynth({"synth": provider, "api_key": protect(key), "model": model}, cancel)
+        synth.for_text(SAMPLE_WORD)
+        synth._speak(SAMPLE_WORD)
+    return list_voices(provider, key, region)

@@ -11,9 +11,9 @@ and other Indian scripts. Documents can be saved as Word, RTF, HTML, text, Markd
 
 ## Highlights
 
-- **Document view (like Word)** for Word, RTF, HTML and Markdown files: real headings, lists,
-  tables and bold or italic words that NVDA reads and navigates as in Word; editing with
-  formatting.
+- **One editor for every document**: Word, RTF, HTML, Markdown, text, PDF and image files open in a
+  Windows rich edit box that NVDA reads as ordinary text, with headings, lists, tables and bold or
+  italic words; editing with formatting.
 - **Footnotes** of Word, HTML, Markdown and PDF files: announced, read with F8, next with
   Ctrl+Alt+F, all in a list with Ctrl+F8, kept when saving (real Word footnotes).
 - **Reading**: page by page, headings, lists and tables recovered; move by heading, table, list,
@@ -29,6 +29,9 @@ and other Indian scripts. Documents can be saved as Word, RTF, HTML, text, Markd
   buttons everywhere, OCR training from your own corrections.
 - **Braille**: liblouis translation (Bharati braille, UEB and about 250 tables), braille page
   layout, BRF files and Quick braille.
+- **Audio and DAISY talking books** (MP3 or WAV) with the free Windows voices or eSpeak NG, or with
+  online voices (IBM Watson, Google Gemini, Google Cloud, Microsoft Azure, Sarvam AI, ElevenLabs;
+  your own API key).
 - **Convert files** with pandoc (Word, text, RTF, LaTeX, HTML, Markdown, EPUB and more), also from
   the File Explorer right-click menu, and **transliterate** text between Indian scripts and Roman
   schemes (IAST, Harvard-Kyoto, ITRANS and others).

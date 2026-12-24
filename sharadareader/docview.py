@@ -24,8 +24,8 @@ from pathlib import Path
 
 import wx
 
-from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, MAX_GAP, NUMBERED, PAGE_BREAK, PARAGRAPH,
-                       RUN_FLAGS, TABLE, UNDERLINE, Block)
+from .document import (BOLD, HEADING, LIST_ITEM, MAX_GAP, NUMBERED, PAGE_BREAK, PARAGRAPH,
+                       RUN_FLAGS, TABLE, Block)
 from .richhtml import blocks_to_html, notes_html
 
 log = logging.getLogger(__name__)

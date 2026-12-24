@@ -1760,11 +1760,6 @@ class SpeechFileDialog(wx.Dialog):
         self.voices_of.setdefault("sapi", sp.get("voice", ""))
         self._voice_ids: list[str] = []
         self._variant_ids: list[str] = [""]
-        self._online_keys: dict[str, str] = {}      # online service -> key as typed (saved on OK)
-        self._online_models = dict(a.get("online_models") or {})
-        self._online_voices: dict[str, list] = {}   # online service -> voices loaded with the key
-        self._protected: dict[str, tuple[str, str]] = {}
-        self._synth_shown = ""
         self._ready = False
         s = wx.BoxSizer(wx.VERTICAL)
         nb = self.notebook = wx.Notebook(self)
@@ -1916,9 +1911,14 @@ class SpeechFileDialog(wx.Dialog):
         ps = wx.BoxSizer(wx.VERTICAL)
         self._synths = ab.available_synths(a) or ["sapi"]
         self.synth = add_field(p, ps, "S&ynthesizer:", lambda: wx.Choice(
-            p, choices=[ab.SYNTHS[k] for k in self._synths]))
-        self._select(self.synth, self._synths, a.get("synth", "sapi"))
-        self._online_tab_fields(p, ps, a)
+            p, choices=[self._synth_title(k) for k in self._synths]))
+        self._select(self.synth, self._synths, a.get("synth", "sapi"), "sapi")
+        # the button comes right after the list: one Tab from a service without a key
+        self.configure = wx.Button(p, label="Configure API &key...")
+        ps.Add(self.configure, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        self.configure.Bind(wx.EVT_BUTTON, self._configure)
+        self.about = add_field(p, ps, "A&bout this synthesizer:", lambda: wx.TextCtrl(
+            p, style=wx.TE_MULTILINE | wx.TE_READONLY, size=(-1, 70)))
         self.voice = add_field(p, ps, "&Voice:", lambda: wx.Choice(p, choices=[]))
         self.variant = add_field(p, ps, "Voice varia&nt (eSpeak NG):", lambda: wx.Choice(p, choices=[]))
         rate = a.get("rate")
@@ -1941,85 +1941,57 @@ class SpeechFileDialog(wx.Dialog):
         self.rate.Bind(wx.EVT_SLIDER, lambda e: self._update())
         self.sample.Bind(wx.EVT_BUTTON, self._listen)
 
-    def _online_tab_fields(self, p, ps, a):
-        """For the online services: what the service is, its API key, the Azure region, the model,
-        and buttons to load the voices of the key and to get a key."""
-        self.online_info = wx.TextCtrl(p, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.BORDER_NONE,
-                                       size=(-1, 70))
-        self.online_info.SetName(tr("About the online service"))
-        ps.Add(self.online_info, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
-        self.api_key = add_field(p, ps, "API &key (online service, stored encrypted):",
-                                 lambda: wx.TextCtrl(p, style=wx.TE_PASSWORD))
-        self.region = add_field(p, ps, "Azure re&gion or endpoint (for example centralindia):",
-                                lambda: wx.TextCtrl(p, value=a.get("azure_tts_region", "")))
-        self.model = add_field(p, ps, "Mo&del (empty = the recommended model):", lambda: wx.TextCtrl(p))
-        row = wx.BoxSizer(wx.HORIZONTAL)
-        self.load_voices = wx.Button(p, label="L&oad the voices of this key")
-        self.get_key = wx.Button(p, label="Get a key in the &browser")
-        row.Add(self.load_voices, 0, wx.ALL, 3)
-        row.Add(self.get_key, 0, wx.ALL, 3)
-        ps.Add(row, 0, wx.ALL, 3)
-        self.load_voices.Bind(wx.EVT_BUTTON, self._load_online_voices)
-        self.get_key.Bind(wx.EVT_BUTTON, lambda e: open_url(self._provider().key_url))
+    def _synth_title(self, key: str) -> str:
+        """The name in the Synthesizer list. A service that is not ready says so in its own name, so
+        every screen reader reads it as soon as the focus or an arrow key comes to it."""
+        from . import online_tts
+        missing = online_tts.missing_setup(self.config, key)
+        return tr(self.ab.SYNTHS[key]) + (f", {tr(missing)}" if missing else "")
 
     def _provider(self):
         from . import online_tts
         return online_tts.PROVIDERS.get(self._synth_key())
 
-    def _keep_online(self):
-        """What is typed for the online service shown until now (kept until OK or Cancel)."""
-        from . import online_tts
-        shown = self._synth_shown
-        if shown in online_tts.PROVIDERS:
-            self._online_keys[shown] = self.api_key.GetValue().strip()
-            if online_tts.PROVIDERS[shown].has_model:
-                self._online_models[shown] = self.model.GetValue().strip()
-
-    def _show_online(self):
-        """Fills and turns on the online fields for the chosen synthesizer."""
-        from . import online_tts
-        self._keep_online()
-        key = self._synth_key()
-        self._synth_shown = key
-        p = online_tts.PROVIDERS.get(key)
-        if key in online_tts.PROVIDERS and key not in self._online_keys:
-            self._online_keys[key] = online_tts.get_key(self.config, key)
-        self.online_info.ChangeValue(tr(p.info) if p else tr(
+    def _show_synth(self):
+        """What the chosen synthesizer is; the Configure button for the online services."""
+        p = self._provider()
+        self.about.ChangeValue(tr(p.info) if p else tr(
             "This synthesizer works on this computer; no text is sent anywhere."))
-        self.api_key.ChangeValue(self._online_keys.get(key, "") if p else "")
-        self.model.ChangeValue(self._online_models.get(key, "") if p and p.has_model else "")
-        if p and p.has_model:
-            self.model.SetHint(p.default_model)
-        self.api_key.Enable(bool(p))
-        self.region.Enable(bool(p and p.has_region))
-        self.model.Enable(bool(p and p.has_model))
-        self.load_voices.Enable(bool(p) and not p.static_voices)
-        self.get_key.Enable(bool(p))
+        self.configure.Enable(bool(p))
 
-    def _load_online_voices(self, evt):
+    def _configure(self, evt=None) -> bool:
+        """The window with the API key (and region, model) of the chosen service. What is set up there
+        is saved at once, also when this dialog is cancelled later. True when the service is ready."""
         from . import online_tts
-        key = self._synth_key()
-        p = online_tts.PROVIDERS.get(key)
+        p = self._provider()
         if not p:
-            return
-        api_key = self.api_key.GetValue().strip()
-        if not api_key:
-            self._refuse(tr("Type the {service} API key first.").format(service=p.service), self.api_key)
-            return
-        region = self.region.GetValue().strip()
-        try:
-            voices = run_with_progress(self, tr(p.service), tr("Asking for the voices"),
-                                       lambda prog, cancel: online_tts.list_voices(key, api_key, region))
-        except Exception as exc:  # noqa: BLE001 - shown to the user
-            log.info("online voices could not be loaded: %s", exc)
-            wx.MessageBox(f"{tr('The voices could not be loaded')}: {exc}", APP_NAME, wx.ICON_WARNING, self)
-            self.load_voices.SetFocus()
-            return
-        self._online_voices[key] = voices
-        self._fill_voices()
-        wx.MessageBox(tr("{n} voices were loaded. Choose one in the Voice list.").format(n=len(voices)),
-                      APP_NAME, wx.ICON_INFORMATION, self)
-        self.voice.SetFocus()
+            return False
+        with VoiceServiceDialog(self, self.config, p.key) as d:
+            done = d.ShowModal() == wx.ID_OK
+        for i, k in enumerate(self._synths):            # one key can serve two (Gemini OCR and voices)
+            title = self._synth_title(k)
+            if self.synth.GetString(i) != title:
+                chosen = self.synth.GetSelection()
+                self.synth.SetString(i, title)
+                self.synth.SetSelection(chosen)
+        ready = not online_tts.missing_setup(self.config, p.key)
+        if done:
+            self._fill_voices()
+        (self.voice if done and ready else self.configure).SetFocus()
+        return ready
+
+    def _ask_configure(self) -> bool:
+        """The chosen service has no key (or no region) yet: offers to add it now. True when it is
+        ready."""
+        from . import online_tts
+        p = self._provider()
+        missing = tr(online_tts.missing_setup(self.config, p.key))
+        self._show_page_of(self.configure)
+        if wx.MessageBox(tr("{service}: {missing}. Configure it now?").format(
+                service=p.service, missing=missing), APP_NAME, wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            self.configure.SetFocus()
+            return False
+        return self._configure()
 
     def _format_fields(self, p, ps, a):
         ab = self.ab
@@ -2059,10 +2031,9 @@ class SpeechFileDialog(wx.Dialog):
         self.pattern = add_field(p, ps, "File &names (choose or type a pattern):", lambda: wx.ComboBox(
             p, value=a.get("pattern") or patterns[0], choices=patterns, style=wx.CB_DROPDOWN))
         help_text = tr("A pattern can use:") + " " + "; ".join(f"{k} {tr(v)}" for k, v in ab.NAME_TOKENS) + "."
-        tokens = wx.TextCtrl(p, value=help_text, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.BORDER_NONE,
-                             size=(-1, 40))
-        tokens.SetName(tr("What a pattern can use"))
-        ps.Add(tokens, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
+        # a label before it: screen readers take the name of a field from there
+        add_field(p, ps, "What a pattern can use:", lambda: wx.TextCtrl(
+            p, value=help_text, style=wx.TE_MULTILINE | wx.TE_READONLY, size=(-1, 40)))
         row = wx.BoxSizer(wx.HORIZONTAL)
         col1, col2 = wx.BoxSizer(wx.VERTICAL), wx.BoxSizer(wx.VERTICAL)
         self._digits = [0, 1, 2, 3, 4]
@@ -2096,7 +2067,8 @@ class SpeechFileDialog(wx.Dialog):
 
     # ---------------------------------------------------------------- behaviour
     @staticmethod
-    def _select(choice, keys, value):
+    def _select(choice, keys, value, other=None):
+        value = value if value in keys else other
         choice.SetSelection(keys.index(value) if value in keys else 0)
 
     def _synth_key(self) -> str:
@@ -2105,13 +2077,12 @@ class SpeechFileDialog(wx.Dialog):
     def _fill_voices(self):
         """The voices of the chosen synthesizer (OneCore voices are asked from Windows: a second)."""
         from . import online_tts
-        self._show_online()
+        self._show_synth()
         key = self._synth_key()
         cfg = self.config["audio_export"]
         want = self.voices_of.get(key, "")
         if online_tts.is_online(key):
-            voices = list(self._online_voices.get(key) or
-                          (online_tts.list_voices(key, "") if online_tts.PROVIDERS[key].static_voices else []))
+            voices = online_tts.known_voices(key)
             if want and not any(v.id == want for v in voices):      # chosen before; not loaded yet
                 voices.insert(0, online_tts.OnlineVoice(want, tr("The chosen voice") + f" ({want})"))
             variants = []
@@ -2190,15 +2161,9 @@ class SpeechFileDialog(wx.Dialog):
                "volume": self.volume.GetValue(), "pitch": self.pitch.GetValue(),
                "variant": self._variant_ids[vi] if key == "espeak" and 0 <= vi < len(self._variant_ids) else "",
                "espeak_path": self.config["audio_export"].get("espeak_path", "")}
-        p = self._provider()
-        if p:
-            self._keep_online()
-            plain = self._online_keys.get(key, "")
-            if self._protected.get(key, ("", ""))[0] != plain:       # the key goes on encrypted
-                from . import online_tts
-                self._protected[key] = (plain, online_tts.protect(plain))
-            out.update({"api_key": self._protected[key][1], "region": self.region.GetValue().strip(),
-                        "model": self._online_models.get(key, "") if p.has_model else ""})
+        if self._provider():
+            from . import online_tts
+            out.update(online_tts.speech_settings(self.config, key))         # the key stays encrypted
         return out
 
     def _collect(self) -> dict:
@@ -2243,6 +2208,10 @@ class SpeechFileDialog(wx.Dialog):
             wx.MessageBox(tr("A sample can be played only on Windows."), APP_NAME, wx.ICON_INFORMATION, self)
             return
         import tempfile
+        from . import online_tts
+        from .ocr.base import OcrCancelled
+        if online_tts.missing_setup(self.config, self._synth_key()) and not self._ask_configure():
+            return
         speech = self._speech()
         if self.daisy:
             pages = self.pages
@@ -2250,38 +2219,49 @@ class SpeechFileDialog(wx.Dialog):
             pages = self._chosen(self._collect())[0]
         text = self.ab.sample_text(pages)
         path = Path(tempfile.gettempdir()) / "sharada_voice_sample.wav"
-        synth = None
-        try:
-            winsound.PlaySound(None, 0)
-            with wx.BusyCursor():
-                synth = self.ab.make_synth(speech)
+
+        def work(progress, cancel):
+            synth = self.ab.make_synth(speech)
+            try:
+                if hasattr(synth, "cancel"):
+                    synth.cancel = cancel
                 synth.for_text(text)
                 synth.to_wav(text, path)
+                if cancel.is_set():
+                    raise self.ab.Cancelled("stopped")
+            finally:
+                self.ab._close(synth)
+
+        try:
+            winsound.PlaySound(None, 0)
+            # in the background: an online voice can take a minute, and the window stays usable
+            run_with_progress(self, tr("Listen to a sample"), tr("Asking for the voice"), work, delay=1.0)
             winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+        except (self.ab.Cancelled, OcrCancelled):
+            pass
         except Exception as exc:  # noqa: BLE001 - shown to the user
             log.warning("voice sample failed", exc_info=True)
             wx.MessageBox(f"{tr('The voice could not be tried')}: {exc}", APP_NAME, wx.ICON_WARNING, self)
-        finally:
-            if synth is not None:
-                self.ab._close(synth)
         self.sample.SetFocus()
 
     def _refuse(self, message: str, ctrl) -> bool:
         wx.MessageBox(tr(message), APP_NAME, wx.ICON_WARNING, self)
-        page = ctrl.GetParent()
-        for i in range(self.notebook.GetPageCount()):
-            if self.notebook.GetPage(i) is page:
-                self.notebook.SetSelection(i)
+        self._show_page_of(ctrl)
         ctrl.SetFocus()
         return False
 
+    def _show_page_of(self, ctrl):
+        page = ctrl.GetParent()
+        for i in range(self.notebook.GetPageCount()):
+            if self.notebook.GetPage(i) is page and self.notebook.GetSelection() != i:
+                self.notebook.SetSelection(i)
+
     def _valid(self, o: dict) -> bool:
-        p = self._provider()
-        if p and not self.api_key.GetValue().strip():
-            return self._refuse(tr("Type the {service} API key first.").format(service=p.service), self.api_key)
-        if p and p.has_region and not self.region.GetValue().strip():
-            return self._refuse("Type the region of the Azure Speech resource (for example centralindia).",
-                                self.region)
+        from . import online_tts
+        if online_tts.missing_setup(self.config, self._synth_key()):
+            if not self._ask_configure():
+                return False
+            o["speech"] = self._speech()                    # with the key just added
         if o["format"] == "mp3" and not self.ab.mp3_available():
             return self._refuse("MP3 files cannot be made: the lameenc package is missing. Run build.cmd "
                                 "again, or choose WAV.", self.format)
@@ -2313,7 +2293,6 @@ class SpeechFileDialog(wx.Dialog):
         a["rate"], a["volume"], a["pitch"] = sp["rate"], sp["volume"], sp["pitch"]
         if sp["synth"] == "espeak":
             a["variant"] = sp["variant"]
-        self._save_online(a)
         a["format"], a["bitrate"] = o["format"], o["bitrate"]
         a["pause"], a["heading_pause"] = o["pause"], o["heading_pause"]
         if self.daisy:
@@ -2331,19 +2310,6 @@ class SpeechFileDialog(wx.Dialog):
         self._options = o
         self.EndModal(wx.ID_OK)
 
-    def _save_online(self, a: dict):
-        """The keys typed for online services (encrypted), their models and the Azure region."""
-        from . import online_tts
-        self._keep_online()
-        for service, key in self._online_keys.items():
-            if key != online_tts.get_key(self.config, service) or not key:
-                ocr_key = online_tts.OCR_KEYS.get(service)
-                if ocr_key and key and key == online_tts.unprotect(self.config["ocr"].get(ocr_key, "")):
-                    continue                                  # the OCR key; kept there only
-                online_tts.set_key(self.config, service, key)
-        a["online_models"] = {k: v for k, v in self._online_models.items() if v}
-        a["azure_tts_region"] = self.region.GetValue().strip()
-
     def options(self) -> dict:
         """speech: what the synthesizer is made from; the rest: what is read, the splitting, the
         file options (save_text_audio's opts), or the DAISY book's details."""
@@ -2352,6 +2318,134 @@ class SpeechFileDialog(wx.Dialog):
     def chosen_pages(self):
         """(pages, labels) that are read (Save text to audio)."""
         return self._chosen(self.options())
+
+
+class VoiceServiceDialog(wx.Dialog):
+    """Configure API key: the key, region and model of one online voice service, in a window of its
+    own. The fields come first, so typing or pasting can start at once; Enter (OK) tests the key,
+    loads the voices it may use and saves it encrypted."""
+
+    def __init__(self, parent, config, provider: str):
+        from . import online_tts
+        self.config = config
+        self.p = p = online_tts.PROVIDERS[provider]
+        super().__init__(parent, title=tr("Configure {service}").format(service=p.service),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        a = config["audio_export"]
+        self._tested = None                     # (key, region, model) the service said yes to
+        s = wx.BoxSizer(wx.VERTICAL)
+        self._stored = online_tts.get_key(config, provider)
+        self.api_key = add_field(self, s, "API &key (empty: no key):", lambda: wx.TextCtrl(
+            self, value=self._stored, style=wx.TE_PASSWORD))
+        self.region = self.model = None
+        if p.has_region:
+            self.region = add_field(self, s, p.region_label, lambda: wx.TextCtrl(
+                self, value=online_tts.get_region(config, provider)))
+        if p.has_model:
+            self.model = add_field(self, s, "&Model (empty = the recommended model):", lambda: wx.TextCtrl(
+                self, value=(a.get("online_models") or {}).get(provider, "")))
+            self.model.SetHint(p.default_model)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        self.test = wx.Button(self, label="&Test the key and load its voices")
+        self.get_key = wx.Button(self, label="Get a key in the &browser")
+        row.Add(self.test, 0, wx.ALL, 3)
+        row.Add(self.get_key, 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALL, 3)
+        self.about = add_field(self, s, "&About this service:", lambda: wx.TextCtrl(
+            self, value=tr(p.info), style=wx.TE_MULTILINE | wx.TE_READONLY, size=(-1, 110)))
+        std_buttons(self, s)
+        self.SetSizer(s)
+        self.SetMinSize((560, -1))
+        self.Fit()
+        self.test.Bind(wx.EVT_BUTTON, self.on_test)
+        self.get_key.Bind(wx.EVT_BUTTON, lambda e: open_url(p.key_url))
+        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+        self.CentreOnParent()
+        self.api_key.SetFocus()
+
+    def _typed(self) -> tuple[str, str, str]:
+        return (self.api_key.GetValue().strip(), self.region.GetValue().strip() if self.region else "",
+                self.model.GetValue().strip() if self.model else "")
+
+    def _refuse(self, message: str, ctrl) -> bool:
+        wx.MessageBox(message, self.GetTitle(), wx.ICON_WARNING, self)
+        ctrl.SetFocus()
+        return False
+
+    def _complete(self) -> bool:
+        key, region, _model = self._typed()
+        if not key:
+            return self._refuse(tr("Type the {service} API key first.").format(service=self.p.service),
+                                self.api_key)
+        if self.region and not region:
+            return self._refuse(tr(self.p.region_missing), self.region)
+        return True
+
+    def _check(self) -> int:
+        """Asks the service; returns the number of voices. Raises what went wrong."""
+        from . import online_tts
+        key, region, model = typed = self._typed()
+        voices = run_with_progress(self, self.p.service, tr("Testing the API key"),
+                                   lambda prog, cancel: online_tts.check_key(self.p.key, key, region, model,
+                                                                             cancel), delay=0.5)
+        if not self.p.static_voices:
+            online_tts.remember_voices(self.p.key, voices)
+        self._tested = typed
+        return len(voices)
+
+    def on_test(self, evt):
+        from .audiobook import Cancelled
+        if not self._complete():
+            return
+        try:
+            n = self._check()
+        except Cancelled:
+            self.test.SetFocus()
+            return
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            log.info("the key of %s did not pass: %s", self.p.key, exc)
+            self._refuse(f"{tr('The key could not be tested')}: {exc}", self.api_key)
+            return
+        wx.MessageBox(tr("The key works. {n} voices can be used; choose one in the Voice list after OK.").format(
+            n=n), self.GetTitle(), wx.ICON_INFORMATION, self)
+        self.test.SetFocus()
+
+    def on_ok(self, evt):
+        from .audiobook import Cancelled
+        key, _region, _model = self._typed()
+        if key:
+            if not self._complete():
+                return
+            if self._tested != self._typed():
+                try:
+                    self._check()
+                except Cancelled:
+                    self.api_key.SetFocus()
+                    return
+                except Exception as exc:  # noqa: BLE001 - shown to the user
+                    log.info("the key of %s did not pass: %s", self.p.key, exc)
+                    if wx.MessageBox(f"{tr('The key could not be tested')}: {exc}\n\n{tr('Save it anyway?')}",
+                                     self.GetTitle(), wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+                                     self) != wx.YES:
+                        self.api_key.SetFocus()
+                        return
+        self._save()
+        self.EndModal(wx.ID_OK)
+
+    def _save(self):
+        from . import online_tts
+        key, region, model = self._typed()
+        a = self.config["audio_export"]
+        ocr_key = online_tts.OCR_KEYS.get(self.p.key)
+        if key and ocr_key and key == online_tts.unprotect(self.config["ocr"].get(ocr_key, "")):
+            key = ""                                        # the OCR key; kept in the OCR settings only
+        online_tts.set_key(self.config, self.p.key, key)
+        if self.region:
+            online_tts.set_region(self.config, self.p.key, region)
+        if self.model:
+            models = {k: v for k, v in (a.get("online_models") or {}).items() if v and k != self.p.key}
+            a["online_models"] = {**models, **({self.p.key: model} if model else {})}
+        self.config.save()
 
 
 # ----------------------------------------------------------------------
@@ -2378,7 +2472,6 @@ class BrailleDialog(wx.Dialog):
             self.tables = []
             status = str(exc)
         files = [f for f, _ in self.tables]
-        labels = [f"{name} ({f})" for f, name in self.tables]
 
         s = wx.BoxSizer(wx.VERTICAL)
         nb = wx.Notebook(self)

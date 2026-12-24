@@ -1,6 +1,6 @@
 # Privacy policy: Sharada Reader
 
-Last updated: 11 December 2026
+Last updated: 24 December 2026
 
 Sharada Reader is a document reader published by the Computer Access group. It is free and
 open-source software (GNU GPL v3).
@@ -28,10 +28,15 @@ Only when you choose it:
   - Sarvam AI: https://www.sarvam.ai/privacy-policy
   Your API keys are stored in the Sharada Reader settings on your computer and are sent only to the
   service they belong to.
-- **Online voices.** If you choose ElevenLabs, Google Cloud Text-to-Speech, Microsoft Azure Speech,
-  Google Gemini or Sarvam AI as the synthesizer in Save text to audio or Save as DAISY book and enter your own API
-  key, the text that is read is sent to that service, together with your key, and the speech comes
-  back. Those services handle the text under their own privacy policies:
+- **Online voices.** The free voices at the top of the synthesizer list (Windows voices and eSpeak NG)
+  work on your computer and send nothing. If you choose IBM Watson, Google Gemini, Google Cloud
+  Text-to-Speech, Microsoft Azure Speech, Sarvam AI or ElevenLabs as the synthesizer in Save text to
+  audio or Save as DAISY book and enter your own API key, the text that is read is sent to that
+  service, together with your key, and the speech comes back. When you configure a key, it is tested
+  with that service (Sarvam AI is sent one short word). When a book is not finished, the speech that
+  has already come back is kept on your computer for up to 7 days, so the next try goes on from there;
+  a finished book deletes it. Those services handle the text under their own privacy policies:
+  - IBM Watson: https://www.ibm.com/privacy
   - ElevenLabs: https://elevenlabs.io/privacy-policy
   - Google Cloud Text-to-Speech: https://cloud.google.com/terms/cloud-privacy-notice
   - Microsoft Azure Speech: https://privacy.microsoft.com/en-us/privacystatement
@@ -61,4 +66,4 @@ Questions: https://github.com/Computer-access/SharadaReader/issues
 
 ## ಖಾಸಗಿತನ ನೀತಿ (ಕನ್ನಡ)
 
-ನೀವು ತೆರೆಯುವ ದಾಖಲೆಗಳು, ಗುರುತಿಸಿದ ಪಠ್ಯ, ಬುಕ್‌ಮಾರ್ಕ್‌ಗಳು, ಸೆಟ್ಟಿಂಗ್‌ಗಳು ಮತ್ತು ಕ್ಯಾಮೆರಾ ಫೋಟೋಗಳು ನಿಮ್ಮ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲಿ ಮಾತ್ರ ಇರುತ್ತವೆ. ಶಾರದಾ ರೀಡರ್ ಯಾವುದೇ ವೈಯಕ್ತಿಕ ಮಾಹಿತಿ ಸಂಗ್ರಹಿಸುವುದಿಲ್ಲ, ಲೇಖಕರಿಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ನೀವೇ ಆನ್‌ಲೈನ್ OCR (Google Gemini, Sarvam AI, Google Cloud Vision) ಆರಿಸಿ ನಿಮ್ಮ ಕೀ ನೀಡಿದಾಗ ಮಾತ್ರ, ನೀವು ಗುರುತಿಸುವ ಪುಟಗಳ ಚಿತ್ರಗಳು ಆ ಸೇವೆಗೆ ಹೋಗುತ್ತವೆ. ಹಾಗೆಯೇ ಆಡಿಯೋ ಅಥವಾ DAISY ಪುಸ್ತಕ ಮಾಡುವಾಗ ನೀವೇ ಆನ್‌ಲೈನ್ ಧ್ವನಿ (ElevenLabs, Google Cloud, Microsoft Azure, Google Gemini, Sarvam AI) ಆರಿಸಿ ನಿಮ್ಮ ಕೀ ನೀಡಿದಾಗ ಮಾತ್ರ, ಓದುವ ಪಠ್ಯ ಆ ಸೇವೆಗೆ ಹೋಗುತ್ತದೆ. OCR ಭಾಷೆಗಳನ್ನು ನೀವು ಕೇಳಿದಾಗ GitHub ನಿಂದ ಡೌನ್‌ಲೋಡ್ ಮಾಡಲಾಗುತ್ತದೆ. ಅಪ್‌ಡೇಟ್ ಪರಿಶೀಲನೆಯನ್ನು ನೀವು ಆರಿಸಿದಾಗ ಅಥವಾ ಆನ್ ಮಾಡಿದಾಗ ಮಾತ್ರ, ಹೊಸ ಆವೃತ್ತಿಯ ಬಗ್ಗೆ GitHub ಅನ್ನು ಕೇಳಲಾಗುತ್ತದೆ. ನಿಮ್ಮ ಬಗ್ಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ವೆಬ್ ಹುಡುಕಾಟ, ನಿಘಂಟು ಮತ್ತು ಅನುವಾದ ನಿಮ್ಮ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ತೆರೆಯುತ್ತವೆ.
+ನೀವು ತೆರೆಯುವ ದಾಖಲೆಗಳು, ಗುರುತಿಸಿದ ಪಠ್ಯ, ಬುಕ್‌ಮಾರ್ಕ್‌ಗಳು, ಸೆಟ್ಟಿಂಗ್‌ಗಳು ಮತ್ತು ಕ್ಯಾಮೆರಾ ಫೋಟೋಗಳು ನಿಮ್ಮ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲಿ ಮಾತ್ರ ಇರುತ್ತವೆ. ಶಾರದಾ ರೀಡರ್ ಯಾವುದೇ ವೈಯಕ್ತಿಕ ಮಾಹಿತಿ ಸಂಗ್ರಹಿಸುವುದಿಲ್ಲ, ಲೇಖಕರಿಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ನೀವೇ ಆನ್‌ಲೈನ್ OCR (Google Gemini, Sarvam AI, Google Cloud Vision) ಆರಿಸಿ ನಿಮ್ಮ ಕೀ ನೀಡಿದಾಗ ಮಾತ್ರ, ನೀವು ಗುರುತಿಸುವ ಪುಟಗಳ ಚಿತ್ರಗಳು ಆ ಸೇವೆಗೆ ಹೋಗುತ್ತವೆ. ಹಾಗೆಯೇ ಆಡಿಯೋ ಅಥವಾ DAISY ಪುಸ್ತಕ ಮಾಡುವಾಗ ನೀವೇ ಆನ್‌ಲೈನ್ ಧ್ವನಿ (IBM Watson, Google Gemini, Google Cloud, Microsoft Azure, Sarvam AI, ElevenLabs) ಆರಿಸಿ ನಿಮ್ಮ ಕೀ ನೀಡಿದಾಗ ಮಾತ್ರ, ಓದುವ ಪಠ್ಯ ಆ ಸೇವೆಗೆ ಹೋಗುತ್ತದೆ. ಪಟ್ಟಿಯ ಮೊದಲಿನ ಉಚಿತ ಧ್ವನಿಗಳು (Windows ಧ್ವನಿಗಳು, eSpeak NG) ನಿಮ್ಮ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲೇ ಓದುತ್ತವೆ. ಪುಸ್ತಕ ಪೂರ್ಣವಾಗದಿದ್ದರೆ ಆಗಲೇ ಬಂದ ಆಡಿಯೋ 7 ದಿನ ನಿಮ್ಮ ಕಂಪ್ಯೂಟರ್‌ನಲ್ಲಿ ಉಳಿಯುತ್ತದೆ. OCR ಭಾಷೆಗಳನ್ನು ನೀವು ಕೇಳಿದಾಗ GitHub ನಿಂದ ಡೌನ್‌ಲೋಡ್ ಮಾಡಲಾಗುತ್ತದೆ. ಅಪ್‌ಡೇಟ್ ಪರಿಶೀಲನೆಯನ್ನು ನೀವು ಆರಿಸಿದಾಗ ಅಥವಾ ಆನ್ ಮಾಡಿದಾಗ ಮಾತ್ರ, ಹೊಸ ಆವೃತ್ತಿಯ ಬಗ್ಗೆ GitHub ಅನ್ನು ಕೇಳಲಾಗುತ್ತದೆ. ನಿಮ್ಮ ಬಗ್ಗೆ ಏನನ್ನೂ ಕಳುಹಿಸುವುದಿಲ್ಲ. ವೆಬ್ ಹುಡುಕಾಟ, ನಿಘಂಟು ಮತ್ತು ಅನುವಾದ ನಿಮ್ಮ ಬ್ರೌಸರ್‌ನಲ್ಲಿ ತೆರೆಯುತ್ತವೆ.

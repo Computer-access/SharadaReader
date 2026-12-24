@@ -3,6 +3,39 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
+## 5.3.0 - unreleased
+
+### Added
+- **Configure API key** (Voice tab of Save text to audio and Save as DAISY book, one Tab after the
+  Synthesizer list): the key, region or address and model of an online voice in a window of its own.
+  OK tests the key with the service, loads its voices and saves the key encrypted, also when the audio
+  dialog is cancelled afterwards.
+- A service without a key says so in the Synthesizer list itself ("ElevenLabs (online), API key not
+  configured"), so every screen reader reads it as soon as the focus comes to it. OK and Listen to a
+  sample offer to configure the key.
+- **IBM Watson Text to Speech** voices (free Lite plan, 10,000 characters a month, with an API key;
+  English and other languages, no Indian language).
+
+### Changed
+- **The free voices that need no API key come first** in the Synthesizer list: Microsoft Windows
+  voices (OneCore and SAPI 5) and eSpeak NG; then the online services, those with a free allowance
+  first. Keys and choices made in 5.2.0 stay as they are.
+- The voices of an online service are remembered; they need not be loaded again every time.
+
+### Fixed
+- **An online voice that stopped half way lost everything it had read** (no internet, or the free
+  requests of the day used up), so a long DAISY book could never be finished on a free tier. What was
+  read is now kept for 7 days, and the next try goes on from there.
+- Listen to a sample froze the window while an online voice answered; it now runs in the background
+  and can be stopped.
+- A paragraph with only signs ("* * *") stopped the whole book with online voices; it is now a short
+  silence.
+- An empty folder, or a hidden temporary one, stayed behind when the voice could not be started.
+- Fields without a spoken name on the Voice and Files tabs now have one.
+- The Kannada and Hindi texts of the online voices were missing from `tools/make_locales.py`, so the
+  next run would have deleted them; a test now checks this.
+- README, privacy policy and Store texts describe the program as it is now.
+
 ## 5.2.0 - 2026-12-22
 
 5.0.0 and 5.1.0 were not released on their own; their changes are part of this release
