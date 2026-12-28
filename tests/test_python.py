@@ -2045,6 +2045,8 @@ class EditorTests(unittest.TestCase):
         self.assertIn("ALL OK", r.stdout, r.stdout[-4000:] + r.stderr[-2000:])
 
 
+@unittest.skipUnless(os.environ.get("GITHUB_ACTIONS") or os.environ.get("MENU_TESTS"),
+                     "presses real keys: set MENU_TESTS=1 to run it, and touch nothing meanwhile")
 class ContextMenuTests(unittest.TestCase):
     def test_menus_of_the_applications_key(self):
         """Every menu opened with real keys and clicks: tests/context_menu_check.py."""

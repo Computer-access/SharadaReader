@@ -2,14 +2,20 @@
 
 For the tests, on Windows only. A menu keeps the program busy until it is closed, so a thread looks for the
 menu window, reads its lines and its place on the screen, and closes it with Escape.
+
+These are real keys and mouse clicks, and they go to the window in front. So these tests run in the GitHub build;
+on a computer in use they are left out, unless MENU_TESTS=1 is set.
 """
 import ctypes
 import os
+import sys
 import threading
 import time
 from ctypes import wintypes
 
 import wx
+
+WANTED = bool(os.environ.get("GITHUB_ACTIONS") or os.environ.get("MENU_TESTS"))
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 MN_GETHMENU = 0x01E1
@@ -149,6 +155,14 @@ def threeWays(check, name, ctrl, wanted, line=None, own=True):
             check(box.Intersects(menu.rect), f"{name}, {how}: the menu is at the control ({menu.rect}, {box})")
             letters = [t[t.index("&") + 1].lower() for t, _on, _sub in menu.lines if "&" in t]
             check(not own or len(letters) == len(set(letters)), f"{name}, {how}: every access letter is used once")
+
+
+def orLeaveOut():
+    """Ends the test program without an error when real keys are not wanted on this computer."""
+    if not WANTED:
+        print("Left out: this test presses real keys. Set MENU_TESTS=1 to run it, and touch nothing meanwhile.")
+        sys.stdout.flush()
+        os._exit(0)
 
 
 def run(generator, done):
