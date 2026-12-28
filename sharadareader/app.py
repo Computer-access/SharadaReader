@@ -12,7 +12,7 @@ from pathlib import Path
 
 import wx
 
-from . import exporters, native, updates, winfocus
+from . import ctxmenu, exporters, native, updates, winfocus
 from .config import (APP_NAME, APP_TAGLINE, APP_VERSION, LOG_FILE_NAME, PROGRAM_DIR, explorer_path,
                      is_packaged, log_dir, open_file, open_url)
 from .dialogs import (FIND_ALL, FIND_NEXT, REPLACE, REPLACE_ALL, BrailleDialog, ChoiceListDialog,
@@ -20,7 +20,8 @@ from .dialogs import (FIND_ALL, FIND_NEXT, REPLACE, REPLACE_ALL, BrailleDialog, 
                       ElementsDialog, FeedbackDialog, FindDialog, FindState, OcrConfigDialog,
                       OcrPagesDialog, PageImageFrame, PreferencesDialog, SpeechFileDialog, TextInfoDialog,
                       UpdateDialog,
-                      WebSearchDialog, run_with_progress, search_url, show_engine_status)
+                      WebSearchDialog, run_with_progress, search_url, show_engine_status,
+                      to_clipboard)
 from .document import (HEADING, LIST_ITEM, PARAGRAPH, TABLE, Block, make_pages,
                        note_refs)
 from .docview import NATIVE_KEYS, DocView, canonical_key, theme_css
@@ -648,7 +649,7 @@ class MainFrame(wx.Frame):
         ctrl.Bind(wx.EVT_KEY_DOWN, self._on_editor_key)
         ctrl.Bind(wx.EVT_MOUSEWHEEL, self._on_wheel)
         ctrl.Bind(wx.EVT_LEFT_UP, lambda e: (wx.CallAfter(self.update_status), e.Skip()))
-        ctrl.Bind(wx.EVT_CONTEXT_MENU, self.on_context_menu)
+        ctxmenu.bind(ctrl, self.context_menu, run=self._when_view_free)
         ctrl.SetEditable(self.doc is not None and not self.view.placeholder)
         ctrl.SetFocus()
 
@@ -1087,7 +1088,7 @@ class MainFrame(wx.Frame):
         elif t == "menu":
             wx.CallAfter(self._open_menu, msg.get("k", ""))
         elif t == "ctx":
-            wx.CallAfter(self._when_view_free, self.on_context_menu, None)
+            wx.CallAfter(self._when_view_free, self._open_doc_menu)
         elif t == "say":
             self.announce(msg.get("text", ""))
         elif t == "caret":
@@ -2276,27 +2277,67 @@ class MainFrame(wx.Frame):
         self.announce("Numbering added" if added else "Numbering removed")
         self.update_title()
 
-    def on_context_menu(self, evt):
-        menu = wx.Menu()
-        for label, fn in (("Cu&t", lambda e: self._edit("cut")),
-                          ("&Copy", lambda e: self._edit("copy")),
-                          ("&Paste", self.on_paste),
-                          ("Select &all", lambda e: self._edit("selectall")),
-                          (None, None),
-                          ("&Search the web", lambda e: self.web_search("search")),
-                          ("&Define word", lambda e: self.web_search("define")),
-                          ("&Translate", lambda e: self.web_search("translate")),
-                          (None, None),
-                          ("&Read aloud from here", lambda e: self.reader.start()),
-                          ("Toggle &bookmark", self.on_toggle_bookmark)):
-            if label is None:
-                menu.AppendSeparator()
-                continue
-            it = menu.Append(wx.ID_ANY, label)
-            self.Bind(wx.EVT_MENU, fn, it)
-        self._guard_menus()
-        self.PopupMenu(menu)
-        menu.Destroy()
+    def _open_doc_menu(self):
+        """The same menu in the document view, which asks for it with a message."""
+        if self.doc_mode and self.docview.wv:
+            ctxmenu.popup(self.docview.wv, wx.DefaultPosition, self.context_menu,
+                          self._when_view_free)
+
+    def context_menu(self) -> list:
+        """The menu of the Applications key in the document text: what is done most with the
+        text at the cursor. The commands are those of the menu bar."""
+        if not self.doc:
+            return [("&Open...\tCtrl+O", lambda: self.on_open(None)),
+                    ("Scan with ca&mera...\tCtrl+Shift+K", lambda: self.on_camera_scan()),
+                    ("Con&vert files (pandoc)...\tCtrl+Shift+M", lambda: self.on_convert(None))]
+        page = not self.doc_mode                 # the page view; the document view is asked nothing
+        image = [("&Recognise page\tCtrl+Shift+O", lambda: self.ocr_pages([self.page_index])),
+                 ("Recognise &pages...\tCtrl+Alt+O", lambda: self.on_ocr_pages(None)),
+                 ("Page ima&ge\tCtrl+Shift+I", lambda: self.on_page_image(None)),
+                 ("Correct beside the page (start or stop)\tCtrl+Alt+K",
+                  lambda: self.on_correct(None))] if page and self.doc.image_renderer else []
+        where = ("&Where am I\tCtrl+Shift+W", lambda: self.on_where_am_i(None))
+        goto = ("&Go to page...\tCtrl+Shift+G", lambda: self.on_goto_page(None))
+        if page and self.view.placeholder:       # a page without text: the message says why
+            return image + [None, goto, where]
+        ctrl = self.view.ctrl
+        edit = not page or ctrl.IsEditable()
+        chosen = not page or bool(ctrl.GetStringSelection())
+        menu = [("&Undo\tCtrl+Z", lambda: self._edit("undo"), not page or ctrl.CanUndo()),
+                ("&Redo\tCtrl+Y", lambda: self._edit("redo"), not page or ctrl.CanRedo()),
+                None,
+                ("Cu&t\tCtrl+X", lambda: self._edit("cut"), chosen and edit),
+                ("&Copy\tCtrl+C", lambda: self._edit("copy"), chosen),
+                ("&Paste\tCtrl+V", lambda: self.on_paste(None), edit),
+                ("Select &all\tCtrl+A", lambda: self._edit("selectall")),
+                None,
+                ("&Search the web\tCtrl+Shift+F", lambda: self.web_search("search")),
+                ("&Define word\tCtrl+Shift+D", lambda: self.web_search("define")),
+                ("Trans&late\tCtrl+Shift+R", lambda: self.web_search("translate")),
+                ("Trans&literate...\tCtrl+Shift+Y", lambda: self.on_transliterate(None)),
+                None,
+                ("Read alo&ud from here\tF5", lambda: self.reader.start())]
+        if self.doc.has_notes():
+            menu.append(("Read &footnote\tF8", lambda: self.on_read_note(None)))
+        if page:
+            menu.append(("Toggle &bookmark\tCtrl+F2", lambda: self.on_toggle_bookmark(None)))
+        menu += [where, None, *image]
+        style = [("&Bold\tCtrl+B", lambda: self._char_style("bold")),
+                 ("&Italic\tCtrl+I", lambda: self._char_style("italic")),
+                 ("&Underline\tCtrl+U", lambda: self._char_style("underline")),
+                 None,
+                 *[(f"Heading &{n}\tCtrl+{n}", lambda n=n: self._heading(n)) for n in range(1, 7)],
+                 ("&Normal text\tCtrl+0", lambda: self._heading(0)),
+                 None,
+                 ("Bulleted li&st\tCtrl+Shift+L", lambda: self.on_bullet(None)),
+                 ("Nu&mbered list\tCtrl+Alt+N", lambda: self.on_numbered(None))]
+        places = [("&Find...\tCtrl+F", lambda: self.on_find(False)), goto]
+        if page:                                 # the document view leaves these to NVDA
+            places += [("&Elements list...\tF7", lambda: self.on_elements(None)),
+                       ("Bookmarks li&st...", lambda: self.on_bookmarks(None))]
+        if self.doc.has_notes():
+            places.append(("List &of footnotes...\tCtrl+F8", lambda: self.on_notes_list(None)))
+        return menu + [None, ("F&ormat", style if edit else []), ("&Navigate", places)]
 
     # ==================================================================
     # view
@@ -2851,6 +2892,7 @@ class MainFrame(wx.Frame):
         last = self.config["ocr"].get("training_language")
         with wx.SingleChoiceDialog(self, "Language:", title, names) as d:
             d.SetSelection(codes.index(last) if last in codes else 0)
+            ctxmenu.forChoices(d, to_clipboard)
             if d.ShowModal() != wx.ID_OK:
                 return None
             lang = codes[d.GetSelection()]
@@ -2942,6 +2984,7 @@ class MainFrame(wx.Frame):
                 "Quick (a few minutes)", "Normal (recommended)",
                 "Thorough (slow, for many lines)"]) as d:
             d.SetSelection(1)
+            ctxmenu.forChoices(d, to_clipboard)
             if d.ShowModal() != wx.ID_OK:
                 return
             level = levels[d.GetSelection()]
@@ -3195,6 +3238,7 @@ class MainFrame(wx.Frame):
         with wx.SingleChoiceDialog(self, "Braille table:", "Quick braille",
                                    [t for _, t in choices]) as d:
             d.SetSelection(keys.index(last))
+            ctxmenu.forChoices(d, to_clipboard)
             if d.ShowModal() != wx.ID_OK:
                 return
             b["main"] = keys[d.GetSelection()]
@@ -3728,7 +3772,8 @@ class MainFrame(wx.Frame):
             lines.append(f"  {accel:<22} {name}")
         lines += ["", "In the editor", "  Ctrl+Up / Ctrl+Down    previous / next paragraph",
                   "  Escape                 stop reading aloud, or stop recognition",
-                  "  Applications key       context menu (search, define, translate)"]
+                  "  Applications key       menu for the text at the cursor (copy, search, read, format)",
+                  "", "In lists", "  Applications key       menu for the selected line"]
         TextInfoDialog(self, "Keyboard shortcuts", "\n".join(lines), size=(640, 600)).ShowModal()
 
     def on_feedback(self, evt):

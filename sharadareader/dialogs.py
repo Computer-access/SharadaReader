@@ -11,6 +11,7 @@ from typing import Callable
 
 import wx
 
+from . import ctxmenu
 from . import ocr as ocr_pkg
 from pathlib import Path
 
@@ -227,8 +228,10 @@ class TextInfoDialog(wx.Dialog):
         row.Add(close, 0, wx.ALL, 4)
         s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 6)
         self.SetSizer(s)
-        copy.Bind(wx.EVT_BUTTON, lambda e: _to_clipboard(text))
+        copy.Bind(wx.EVT_BUTTON, lambda e: to_clipboard(text))
         close.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CLOSE))
+        ctxmenu.forText(self.text, to_clipboard,
+                        [("Close\tEsc", lambda: self.EndModal(wx.ID_CLOSE))])
         self.SetEscapeId(wx.ID_CLOSE)
         self.text.SetFocus()
         self.CentreOnParent()
@@ -264,6 +267,8 @@ class UpdateDialog(wx.Dialog):
         row.Add(close, 0, wx.ALL, 4)
         s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 6)
         self.SetSizer(s)
+        ctxmenu.forText(self.text, to_clipboard, [(label, lambda c=choice: self._end(c))
+                                                  for choice, label in buttons])
         self.SetEscapeId(wx.ID_CLOSE)
         self.text.SetFocus()
         self.CentreOnParent()
@@ -273,7 +278,7 @@ class UpdateDialog(wx.Dialog):
         self.EndModal(wx.ID_OK)
 
 
-def _to_clipboard(text: str) -> bool:
+def to_clipboard(text: str) -> bool:
     if wx.TheClipboard.Open():
         try:
             wx.TheClipboard.SetData(wx.TextDataObject(text))
@@ -367,6 +372,18 @@ class FindDialog(wx.Dialog):
         self.EndModal(evt.GetId())
 
 
+def _line_menu(dlg, box, on_delete=None) -> list:
+    """The menu of a list whose Enter goes to the place of the line."""
+    chosen = box.GetSelection() != wx.NOT_FOUND
+    menu = [("&Go to\tEnter", lambda: dlg.EndModal(wx.ID_OK), chosen)]
+    if on_delete:
+        menu.append(("&Delete", on_delete, chosen))
+    return menu + [None,
+                   ("Copy this &line", lambda: to_clipboard(box.GetStringSelection()), chosen),
+                   ("Copy &all the lines", lambda: to_clipboard("\n".join(box.GetStrings())),
+                    box.GetCount() > 0)]
+
+
 class ChoiceListDialog(wx.Dialog):
     """A list of items (find results, bookmarks...) - Enter opens the item."""
 
@@ -380,11 +397,12 @@ class ChoiceListDialog(wx.Dialog):
         row = wx.BoxSizer(wx.HORIZONTAL)
         go = wx.Button(self, wx.ID_OK, "&Go to")
         row.Add(go, 0, wx.ALL, 3)
+        on_delete = None
         if delete_cb:
             dl = wx.Button(self, label="&Delete")
             row.Add(dl, 0, wx.ALL, 3)
 
-            def on_delete(e):
+            def on_delete(e=None):
                 i = self.list.GetSelection()
                 if i != wx.NOT_FOUND:
                     delete_cb(i)
@@ -399,6 +417,7 @@ class ChoiceListDialog(wx.Dialog):
         if items:
             self.list.SetSelection(0)
         self.list.Bind(wx.EVT_LISTBOX_DCLICK, lambda e: self.EndModal(wx.ID_OK))
+        ctxmenu.bind(self.list, lambda: _line_menu(self, self.list, on_delete))
         self.list.SetFocus()
         self.CentreOnParent()
 
@@ -445,6 +464,7 @@ class ElementsDialog(wx.Dialog):
         self.whole.Bind(wx.EVT_CHECKBOX, lambda e: self.reload())
         self.filter.Bind(wx.EVT_TEXT, lambda e: self.apply_filter())
         self.list.Bind(wx.EVT_LISTBOX_DCLICK, lambda e: self.EndModal(wx.ID_OK))
+        ctxmenu.bind(self.list, lambda: _line_menu(self, self.list) if self.shown else [])
         self.reload()
         self.list.SetFocus()
         self.CentreOnParent()
@@ -676,6 +696,7 @@ class OcrConfigDialog(wx.Dialog):
                                          choices=[tesseract.LANGUAGES[c] for c in self._lang_codes])
         s.Add(self.l_several_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 6)
         s.Add(self.l_several, 0, wx.EXPAND | wx.ALL, 6)
+        ctxmenu.forTicks(self.l_several)
         self.l_status = wx.TextCtrl(p, style=wx.TE_READONLY | wx.TE_MULTILINE | wx.BORDER_NONE,
                                     size=(-1, 46))
         self.l_status.SetName("Language data")
@@ -931,6 +952,7 @@ class OcrConfigDialog(wx.Dialog):
                                    "Choose a model", choices) as d:
             cur = self.gm_model.GetValue().strip()
             d.SetSelection(choices.index(cur) if cur in choices else 0)
+            ctxmenu.forChoices(d, to_clipboard)
             if d.ShowModal() == wx.ID_OK:
                 i = d.GetSelection()
                 self.gm_model.SetValue("" if i == 0 else choices[i])
@@ -1211,6 +1233,7 @@ class LanguagesDialog(wx.Dialog):
                                        "to remove):",
                               lambda: wx.CheckListBox(self, choices=labels, size=(-1, 380)))
         self.list.SetCheckedItems([i for i, c in enumerate(self.codes) if self._have(c)])
+        ctxmenu.forTicks(self.list)
         std_buttons(self, s)
         self.SetSizer(s)
         self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
@@ -1613,8 +1636,12 @@ class PreferencesDialog(wx.Dialog):
             "menu only for the chosen types.")), 0, wx.ALL | wx.EXPAND, 6)
         row = wx.BoxSizer(wx.HORIZONTAL)
         b = wx.Button(p, label="&All types")
-        b.Bind(wx.EVT_BUTTON, lambda e: [self.types.Check(i, True)
-                                          for i in range(len(self._groups))])
+
+        def all_types(e=None):
+            for i in range(len(self._groups)):
+                self.types.Check(i, True)
+        b.Bind(wx.EVT_BUTTON, all_types)
+        ctxmenu.forTicks(self.types, [("&All types", all_types)])
         row.Add(b, 0, wx.RIGHT, 6)
         b = wx.Button(p, label="Windows &default apps...")
         b.SetToolTip("Choose the program that opens a file type when it is double-clicked")
@@ -2704,11 +2731,20 @@ class PageImageFrame(wx.Frame):
         self.CreateStatusBar()
         self.SetStatusText("+ / - zoom, 0 fit width, arrows scroll, Escape closes")
         self.Bind(wx.EVT_CHAR_HOOK, self.on_key)
+        ctxmenu.bind(self, lambda: [
+            ("Zoom &in\t+", lambda: self.zoom_by(1.25)),
+            ("Zoom &out\t-", lambda: self.zoom_by(1 / 1.25)),
+            ("&Fit width\t0", self.fit_width), None,
+            ("&Close\tEsc", self.Close)])
         wx.CallAfter(self.fit_width)
 
     def fit_width(self):
         w = max(200, self.win.GetClientSize().width - 20)
         self.zoom = w / self.image.width
+        self.update()
+
+    def zoom_by(self, factor: float):
+        self.zoom = max(0.1, min(6.0, self.zoom * factor))
         self.update()
 
     def update(self):
@@ -2724,11 +2760,9 @@ class PageImageFrame(wx.Frame):
     def on_key(self, evt):
         k = evt.GetKeyCode()
         if k in (ord("+"), ord("="), wx.WXK_NUMPAD_ADD):
-            self.zoom = min(6.0, self.zoom * 1.25)
-            self.update()
+            self.zoom_by(1.25)
         elif k in (ord("-"), wx.WXK_NUMPAD_SUBTRACT):
-            self.zoom = max(0.1, self.zoom / 1.25)
-            self.update()
+            self.zoom_by(1 / 1.25)
         elif k == ord("0"):
             self.fit_width()
         elif k == wx.WXK_ESCAPE:
