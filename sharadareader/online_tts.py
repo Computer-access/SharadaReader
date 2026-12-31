@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import http.client
 import io
 import json
 import logging
@@ -42,6 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from .document import xml_text
 from .audiobook import AudioError, Cancelled, _auto_lang, _convert, _sentences, read_wav
 
 log = logging.getLogger(__name__)
@@ -366,6 +368,16 @@ def _http(req: urllib.request.Request, service: str, timeout: int = 120, cancel=
                                  f"connection.") from exc
         except TimeoutError as exc:
             raise OnlineTtsError(f"{service} did not answer in time.") from exc
+        except (http.client.HTTPException, OSError) as exc:     # cut off in the middle: ask again
+            if attempt >= min(tries, 4) - 1:
+                raise OnlineTtsError(f"Cannot reach {service}: the connection was cut off. Check the "
+                                     f"internet connection.") from exc
+            log.info("%s: connection cut off (%s); trying again", service, exc)
+            if cancel is not None:
+                if cancel.wait(2.0 * 2 ** attempt):
+                    raise Cancelled("stopped") from exc
+            else:
+                time.sleep(2.0 * 2 ** attempt)
     raise OnlineTtsError(f"{service} did not answer")
 
 
@@ -669,7 +681,7 @@ class AzureTtsSynth(_OnlineSynth):
             prosody += f' pitch="{self.pitch * 5:+d}%"'
         if self.volume < 100:
             prosody += f' volume="{self.volume}"'
-        body = escape(text)
+        body = escape(xml_text(text))
         if prosody:
             body = f"<prosody{prosody}>{body}</prosody>"
         ssml = (f"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang={quoteattr(lang)}>"

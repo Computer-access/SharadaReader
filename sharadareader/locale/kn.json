@@ -517,6 +517,8 @@
   "The whole document, one file per chapter or section (by headings)": "ಇಡೀ ಕಡತ, ಪ್ರತಿ ಅಧ್ಯಾಯ ಅಥವಾ ವಿಭಾಗಕ್ಕೆ ಒಂದು ಕಡತ (ಶೀರ್ಷಿಕೆಗಳ ಪ್ರಕಾರ)",
   "Synthesizer:": "ಸಿಂಥಸೈಸರ್:",
   "Automatic (a voice for the language of each paragraph)": "ಸ್ವಯಂಚಾಲಿತ (ಪ್ರತಿ ಪ್ಯಾರಾದ ಭಾಷೆಗೆ ತಕ್ಕ ಧ್ವನಿ)",
+  "Automatic (a voice for the language of the page)": "ಸ್ವಯಂಚಾಲಿತ (ಪುಟದ ಭಾಷೆಗೆ ತಕ್ಕ ಧ್ವನಿ)",
+  "Reading waits until the text of this page is recognised": "ಈ ಪುಟದ ಪಠ್ಯ ಗುರುತಿಸುವವರೆಗೆ ಓದುವಿಕೆ ಕಾಯುತ್ತಿದೆ",
   "Audio format:": "ಧ್ವನಿ ಸ್ವರೂಪ:",
   "WAV (best quality, large files)": "WAV (ಉತ್ತಮ ಗುಣಮಟ್ಟ, ದೊಡ್ಡ ಕಡತಗಳು)",
   "MP3 (small files)": "MP3 (ಚಿಕ್ಕ ಕಡತಗಳು)",

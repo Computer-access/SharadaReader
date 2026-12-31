@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TMP = Path(tempfile.mkdtemp(prefix="sharada_test_"))
 # isolated settings and logs; OCR data comes from the program's data folder
@@ -630,6 +631,15 @@ class TranslitTests(unittest.TestCase):
             there = t(text, key)
             back = t(there, "devanagari", "auto" if key in SCRIPTS else key)
             self.assertEqual(back, text, key)
+
+    def test_retroflex_l_and_vocalic_l(self):
+        from sharadareader.translit import transliterate
+        for scheme, text, want in (("iast", "kaḷḷa haḷḷi tāḷme bāḷ", "ಕಳ್ಳ ಹಳ್ಳಿ ತಾಳ್ಮೇ ಬಾಳ್"),
+                                   ("iast", "kḷpta ḷkāra", "ಕೢಪ್ತ ಌಕಾರ"),
+                                   ("itrans", "haLLi kaLLa kLLipta LLikAra", "ಹಳ್ಳಿ ಕಳ್ಳ ಕೢಪ್ತ ಌಕಾರ")):
+            self.assertEqual(transliterate(text, "kannada", scheme), want)
+        for letter in "\u0904\u093a\u093b":           # no other script has them: kept, not lost
+            self.assertIn(letter, transliterate("क" + letter, "kannada", "devanagari"))
 
     def test_letters_away_from_their_place(self):
         """Letters Unicode puts elsewhere than Devanagari's, and two vowels side by side."""
@@ -1512,6 +1522,16 @@ class CameraTests(unittest.TestCase):
         app = wx.App(False)
         cfg = Config(TMP / "camprefs.json")
         cfg["images"]["camera_id"], cfg["images"]["camera_name"] = "old-id", "Old Cam"
+        # the voice stays on Automatic, and a chosen voice that is not there now stays chosen
+        for chosen in ("", "Voice B", "Not installed"):
+            cfg["speech"]["voice"] = chosen
+            dlg = PreferencesDialog(None, cfg, ["Voice A", "Voice B"])
+            self.assertTrue(dlg.voice.GetString(0).startswith("Automatic"))
+            with mock.patch.object(dlg, "EndModal"):
+                dlg.on_ok(None)
+            dlg.Destroy()
+            self.assertEqual(cfg["speech"]["voice"], chosen)
+        cfg["speech"]["voice"] = ""
         dlg = PreferencesDialog(None, cfg, [])
         dlg.EndModal = lambda code: None
         try:
@@ -2068,6 +2088,196 @@ class EditorTests(unittest.TestCase):
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=900, stdin=subprocess.DEVNULL)
         self.assertIn("ALL OK", r.stdout, r.stdout[-4000:] + r.stderr[-2000:])
+
+
+class OpenedTextTests(unittest.TestCase):
+    """Nothing of an opened file may be lost, and nothing may be shown as what it is not."""
+
+    def setUp(self):
+        self.cfg = Config(TMP / "opened.json")
+
+    def _open(self, name, data):
+        path = TMP / name
+        path.write_bytes(data if isinstance(data, bytes) else data.encode("utf-8"))
+        doc = importers.load_document(str(path), self.cfg)
+        return [b for i in range(doc.page_count) for b in doc.ensure_page(i).blocks]
+
+    def test_word_controls_changes_and_boxes(self):
+        import docx
+        from docx.oxml import parse_xml
+        from docx.oxml.ns import nsdecls
+        w = nsdecls("w")
+
+        def run(text):
+            return f'<w:r><w:t xml:space="preserve">{text}</w:t></w:r>'
+        d = docx.Document()
+        d.add_paragraph("before")
+        d.element.body.insert(1, parse_xml(
+            f"<w:sdt {w}><w:sdtPr/><w:sdtContent><w:p>{run('contents list')}</w:p></w:sdtContent></w:sdt>"))
+        p = d.add_paragraph("one")._p
+        for xml in (f'<w:ins {w} w:id="1" w:author="a">{run(" added")}</w:ins>',
+                    f'<w:del {w} w:id="2" w:author="a"><w:r><w:delText>gone</w:delText></w:r></w:del>',
+                    f"<w:sdt {w}><w:sdtContent>{run(' field')}</w:sdtContent></w:sdt>",
+                    f'<w:fldSimple {w} w:instr="SEQ Figure">{run(" 7")}</w:fldSimple>'):
+            p.append(parse_xml(xml))
+        box = (f'<w:r {w} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+               "<mc:AlternateContent>"
+               f"<mc:Choice><w:txbxContent><w:p>{run('in the box')}</w:p></w:txbxContent></mc:Choice>"
+               f"<mc:Fallback><w:txbxContent><w:p>{run('in the box')}</w:p></w:txbxContent></mc:Fallback>"
+               "</mc:AlternateContent></w:r>")
+        d.add_paragraph("beside a box")._p.append(parse_xml(box))
+        for text, xml in (("body level", f'<w:outlineLvl {w} w:val="9"/>'),
+                          ("out of the list", f'<w:numPr {w}><w:ilvl w:val="0"/><w:numId w:val="0"/></w:numPr>')):
+            d.add_paragraph(text)._p.get_or_add_pPr().append(parse_xml(xml))
+        d.add_paragraph("indented only", style="List Paragraph")
+        d.add_paragraph("a real item", style="List Bullet")
+        path = TMP / "controls.docx"
+        d.save(str(path))
+        blocks = self._open("controls2.docx", path.read_bytes())
+        self.assertEqual([(b.kind, b.text) for b in blocks], [
+            (PARAGRAPH, "before"), (PARAGRAPH, "contents list"), (PARAGRAPH, "one added field 7"),
+            (PARAGRAPH, "beside a box"), (PARAGRAPH, "in the box"), (PARAGRAPH, "body level"),
+            (PARAGRAPH, "out of the list"), (PARAGRAPH, "indented only"), (LIST_ITEM, "a real item")])
+
+    def test_control_characters_are_saved_nowhere(self):
+        pages = [[Block(HEADING, "head\x01", 1), Block(PARAGRAPH, "soft\x02 line\vtwo \ud800\uffff ಕನ್ನಡ"),
+                  Block(TABLE, rows=[["a\x07", "b"], ["c", "d"]])]]
+        path = str(TMP / "control.docx")
+        exporters.export(pages, path, "docx", "title\x03 " + "long " * 80, self.cfg, notes={"1": "note\x04"})
+        blocks = importers.load_document(path, self.cfg).ensure_page(0).blocks
+        self.assertEqual(blocks[0].text, "head")
+        self.assertEqual(blocks[1].text, "soft line\ntwo  ಕನ್ನಡ")
+        self.assertEqual(blocks[2].rows, [["a", "b"], ["c", "d"]])
+        path = str(TMP / "control.txt")
+        exporters.export([[Block(PARAGRAPH, "a\x02b")]], path, "txt", "", self.cfg)
+        self.assertEqual(Path(path).read_text("utf-8").strip(), "ab")
+
+    def test_text_encoding_without_the_letters(self):
+        """Windows-1252 has no Kannada: the file is UTF-8 then, not a row of question marks."""
+        old = self.cfg["export"].get("text_encoding")
+        self.cfg["export"]["text_encoding"] = "cp1252"
+        try:
+            path = str(TMP / "enc.txt")
+            exporters.export([[Block(PARAGRAPH, "ಕನ್ನಡ")]], path, "txt", "", self.cfg)
+            self.assertEqual(Path(path).read_text("utf-8-sig").strip(), "ಕನ್ನಡ")
+            exporters.export([[Block(PARAGRAPH, "café")]], path, "txt", "", self.cfg)
+            self.assertEqual(Path(path).read_text("cp1252").strip(), "café")
+        finally:
+            self.cfg["export"]["text_encoding"] = old
+
+    def test_html(self):
+        blocks = self._open("wrap.html", "<p>One\n  line<br>\nnext</p><pre>a\n  b</pre>")
+        self.assertEqual([b.text for b in blocks][0], "One line\nnext")
+        self.assertTrue(blocks[1].text.startswith("a\n"))
+        blocks = self._open("link.html", '<p>Go <a href="#top">up</p><p>Second</p>')
+        self.assertEqual([b.text for b in blocks], ["Go up", "Second"])
+        blocks = self._open("table.html", "<table><caption>Prices</caption><tr><th>A<th>B"
+                            "<tr><td>x<table><tr><td>in</td><td>ner</td></tr></table>y</td><td>z</table><p>End")
+        self.assertEqual(blocks[0].text, "Prices")
+        self.assertEqual(blocks[1].rows, [["A", "B"], ["x in ner y", "z"]])
+        self.assertEqual(blocks[2].text, "End")
+        blocks = self._open("stray.html", '<a href="#a">one <a href="#b">two</a><table>loose<tr><td>cell</table>')
+        self.assertEqual([b.plain() for b in blocks], ["one two", "loose", "cell"])
+        blocks = self._open("open.html", "<table><tr><td>never closed")
+        self.assertEqual(blocks[0].rows, [["never closed"]])
+        # the captions Sharada Reader writes itself are not text: they would come back at every save
+        path = str(TMP / "own.html")
+        exporters.export([[Block(TABLE, rows=[["a", "b"], ["c", "d"]])]], path, "html", "", self.cfg)
+        self.assertEqual([b.kind for b in importers.load_document(path, self.cfg).ensure_page(0).blocks], [TABLE])
+
+    def test_markdown(self):
+        text = "| a \\| b | c |\n| --- | --- |\n| 1 | 2 |\n\n```\n# no heading\n\n- x\n```\n\nafter\n"
+        blocks = self._open("fence.md", text)
+        self.assertEqual(blocks[0].rows, [["a | b", "c"], ["1", "2"]])
+        self.assertEqual((blocks[1].kind, blocks[1].text), (PARAGRAPH, "```\n# no heading\n\n- x\n```"))
+        self.assertEqual(blocks[2].text, "after")
+        path = str(TMP / "fence2.md")
+        exporters.export([blocks], path, "src-md", "", self.cfg, source={"newline": "\n"})
+        self.assertEqual(Path(path).read_text("utf-8"), text)
+
+
+class ReadAloudTests(unittest.TestCase):
+    """The page turns of Read aloud (F5), without a window or a sound."""
+
+    def _reader(self, texts, voice=""):
+        from types import SimpleNamespace as N
+        from sharadareader.app import ReadAloud
+        spoken, chosen = [], []
+        f = N(doc_mode=False, page_index=0, config={"speech": {"voice": voice, "highlight_reading": False}},
+              ocr_thread=None, _ocr_working_on=None, _ocr_queue=[], said=[])
+        f.doc = N(page_count=len(texts), pages=[N(needs_ocr=t is None, has_image=t is None) for t in texts])
+        f.texts = texts
+        f.view = N(value=lambda: f.texts[f.page_index] or "", caret=lambda: 0, set_caret=lambda i: None)
+        f.view.placeholder = not texts[0]
+
+        def go(index, announce=True):
+            f.page_index = index
+            f.view.placeholder = not f.texts[index]
+        f.go_to_page, f.set_message, f._auto_ocr_on = go, f.said.append, lambda: True
+        sapi = N(ok=True, speak=lambda t, interrupt=True: spoken.append(t), is_speaking=lambda: False,
+                 stop=lambda: None, use_language=lambda lcid: chosen.append(lcid) or True)
+        f.speaker = N(sapi=sapi, screen_reader=lambda: "NVDA", apply_settings=lambda: chosen.append(0))
+        r = ReadAloud.__new__(ReadAloud)
+        r.f, r.active, r.paused, r.turning, r.waiting = f, False, False, False, False
+        r.queue, r.started = [], 0.0
+        r.timer = N(Start=lambda ms: None, Stop=lambda: None)
+        return r, f, spoken, chosen
+
+    def test_voice_of_every_page(self):
+        r, f, spoken, chosen = self._reader(["English text here.", "ಇದು ಕನ್ನಡ.", "More English."])
+        r.start()
+        for _ in range(4):
+            r.started = -9
+            r._tick(None)
+        self.assertEqual([t.strip() for t in spoken], ["English text here.", "ಇದು ಕನ್ನಡ.", "More English."])
+        self.assertEqual(chosen, [0, 0x44B, 0], "the voice follows the script of the page")
+        self.assertFalse(r.active)
+
+    def test_many_empty_pages(self):
+        r, f, spoken, _ = self._reader(["Start."] + [""] * 3000 + ["End."])
+        r.start()
+        r.started = -9
+        r._tick(None)
+        self.assertEqual([t.strip() for t in spoken], ["Start.", "End."])
+
+    def test_waits_for_recognition(self):
+        """A scanned page that is still being recognised is waited for, not run past."""
+        r, f, spoken, _ = self._reader(["First.", None, "Last."])
+        f.ocr_thread = type("T", (), {"is_alive": lambda self: True})()
+        r.start()
+        r.started = -9
+        r._tick(None)
+        for _ in range(3):
+            r._tick(None)
+        self.assertEqual((f.page_index, len(spoken), r.active), (1, 1, True))
+        f.texts[1], f.doc.pages[1].needs_ocr, f.view.placeholder = "Second.", False, False
+        r._tick(None)
+        self.assertEqual([t.strip() for t in spoken], ["First.", "Second."])
+        # recognition that never comes: the page is passed over
+        r, f, spoken, _ = self._reader(["First.", None, "Last."])
+        r.start()
+        for _ in range(2):
+            r.started = -9
+            r._tick(None)
+        self.assertEqual([t.strip() for t in spoken], ["First.", "Last."])
+
+    def test_automatic_goes_back_to_the_windows_voice(self):
+        from types import SimpleNamespace as N
+        from sharadareader.speech import Sapi
+        s = Sapi.__new__(Sapi)
+        s.voice, s.default = N(Voice="Kannada", Rate=0, Volume=0), "Windows"
+        s.configure("", 0, 100)
+        self.assertEqual(s.voice.Voice, "Windows")
+
+    def test_replacement_groups(self):
+        from sharadareader.app import MainFrame
+        from sharadareader.dialogs import FindState
+        f = MainFrame.__new__(MainFrame)
+        f.find_state = FindState(text=r"(\w+)-(\w+)", replace=r"\2 \1", regex=True)
+        self.assertEqual(f._replace_in_text("one-two, three-four"), ("two one, four three", 2))
+        f.find_state.replace = r"\3"
+        with self.assertRaises(ValueError):
+            f._replace_in_text("one-two")
 
 
 @unittest.skipUnless(os.environ.get("GITHUB_ACTIONS") or os.environ.get("MENU_TESTS"),

@@ -36,6 +36,31 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
 - **Transliterate**: the old Kannada letter ೞ, the Kannada jihvamuliya and upadhmaniya signs and the
   Malayalam dot reph were left in their own script. In ISO 15919 two vowels side by side are written
   with a colon as the standard says (प्रउग, pra:uga) and read back as they were.
+- **Transliterate from Roman**: ಳ before a consonant or at the end of a word (IAST haḷḷi, tāḷme, bāḷ,
+  ITRANS haLLi) was read as the vowel ಌ. Three rare Devanagari letters disappeared; they are kept.
+- **Read aloud (F5)** keeps to the language of every page: a voice was chosen for the first page only,
+  and an English page after a Kannada one stayed with the Kannada voice. A scanned page whose text is
+  still being recognised is waited for; reading ran past it, often to the end of the book.
+- **Preferences** fixed the first voice of the computer when OK was pressed, whatever was changed, so
+  Read aloud no longer chose a voice for the language. The Voice list now has *Automatic*, and that is
+  what stays chosen. If you had pressed OK there before, choose *Automatic* once.
+- **Word files**: text in content controls (a table of contents, form fields), in fields (the number
+  of a figure), in tracked insertions and in text boxes was missing. Tracked deletions no longer count
+  as text, "body text" with an outline level is no heading, and a paragraph taken out of its list is
+  no list item.
+- **Web pages**: the ends of the lines in the file were shown as line breaks; a link without its end
+  swallowed the rest of the page; a table in a table lost text; cells and rows without an end tag, and
+  the caption of a table, are read too.
+- **Markdown**: a table cell with \| was cut in two, and a # comment in a ``` block became a heading.
+- **Save as Word** failed when the text held control characters, as some PDF files do, or when the
+  title was longer than 255 characters.
+- **Save as plain text** in Windows-1252 wrote a question mark for every Kannada letter; a text that
+  does not fit in the chosen encoding is saved as UTF-8.
+- **Online voices and online OCR** ask again when the connection is cut off in the middle, and say it
+  in plain words if it stays so; one short break stopped the whole book before.
+- Replace with a regular expression: a wrong group in the replacement (\\3) showed a program error, and
+  Replace all could use the text it had already replaced.
+- OCR settings, Chrome, Test named Windows OCR when Chrome's own OCR had read the test image.
 - The Applications key and Shift+F10 in the document text opened only the small menu of the text box
   (copy, paste); the menu of Sharada Reader came with the mouse alone.
 - **An online voice that stopped half way lost everything it had read** (no internet, or the free

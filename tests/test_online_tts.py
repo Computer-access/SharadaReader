@@ -10,6 +10,7 @@ import unittest
 import urllib.error
 import urllib.request
 import wave
+from unittest import mock
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="sharada_online_tts_"))
@@ -94,6 +95,22 @@ class OnlineTtsTests(unittest.TestCase):
             ab.make_synth(sp)
         self.assertIn("API key", str(ctx.exception))
         self.assertEqual(self.calls, [], "nothing is sent without a key")
+
+    def test_connection_cut_off(self):
+        """A connection that ends in the middle is asked again; if it stays so, plain words say it."""
+        import http.client
+        import urllib.request
+        from sharadareader.ocr import cloud
+        req = urllib.request.Request("https://example.invalid/")
+        with mock.patch("time.sleep"):
+            self.replies = [http.client.RemoteDisconnected("closed"), ConnectionResetError("reset"), b"ok"]
+            self.assertEqual(ot._http(req, "Voices")[0], b"ok")
+            self.replies = [http.client.IncompleteRead(b"") for _ in range(9)]
+            with self.assertRaises(ot.OnlineTtsError) as ctx:
+                ot._http(req, "Voices")
+            self.assertIn("cut off", str(ctx.exception))
+            self.replies = [http.client.RemoteDisconnected("closed"), b"ok"]
+            self.assertEqual(cloud._http(req, "Reader"), b"ok")
 
     def test_elevenlabs(self):
         self.replies = [{"voices": [{"voice_id": "v1", "name": "Asha", "labels": {"gender": "female"}}],

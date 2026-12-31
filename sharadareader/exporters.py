@@ -9,7 +9,7 @@ from pathlib import Path
 from . import native
 from .ocr.indic import language_tag
 from .document import (BOLD, EMPTY_LINE, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK,
-                       PARAGRAPH, TABLE, UNDERLINE, Block, serialize_pages)
+                       PARAGRAPH, TABLE, UNDERLINE, Block, serialize_pages, xml_text)
 
 log = logging.getLogger(__name__)
 
@@ -196,8 +196,8 @@ def export(pages: list[list[Block]], path: str, fmt: str, title: str, config,
                 data = lib.export_markdown(stream).encode("utf-8")
             else:
                 text = lib.export_text(stream, int(ex.get("text_line_width", 0)))
-                text = text.replace("\r\n", "\n").replace("\n", "\r\n")
-                data = text.encode(ex.get("text_encoding", "utf-8") or "utf-8", "replace")
+                # an encoding without the letters of the text would write "?" for each of them
+                data = encode_text(text, ex.get("text_encoding", "utf-8"), "\r\n")
             with open(tmp, "wb") as fh:
                 fh.write(data)
         os.replace(tmp, path)
@@ -269,7 +269,7 @@ class _DocxNotes:
                     f'</w:{kind}><w:{kind} w:type="continuationSeparator" w:id="0"><w:p><w:r>'
                     f'<w:continuationSeparator/></w:r></w:p></w:{kind}>')
             for n, label in sorted(items):
-                paras = self.notes.get(label, "").split("\n") or [""]
+                paras = xml_text(self.notes.get(label, "")).split("\n") or [""]
                 ps = []
                 for i, text in enumerate(paras):
                     mark = (f'<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:{kind}Ref/>'
@@ -313,7 +313,7 @@ def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gap
     align_map = {"l": WD_ALIGN_PARAGRAPH.LEFT, "c": WD_ALIGN_PARAGRAPH.CENTER,
                  "r": WD_ALIGN_PARAGRAPH.RIGHT, "j": WD_ALIGN_PARAGRAPH.JUSTIFY}
     d = docx.Document()
-    d.core_properties.title = title or ""
+    d.core_properties.title = xml_text(title)[:255]          # Word allows no longer title
     d.core_properties.comments = "Created with Sharada Reader"
     font = ex.get("docx_font", "Calibri")
     cs_font = ex.get("complex_script_font", "Nirmala UI")
@@ -344,7 +344,7 @@ def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gap
                     p = d.add_heading("", level=max(1, min(9, b.level or 1)))
                     _add_runs(p, b, fn)
                 else:
-                    p = d.add_heading(b.text, level=max(1, min(9, b.level or 1)))
+                    p = d.add_heading(xml_text(b.text), level=max(1, min(9, b.level or 1)))
                 p.alignment = align_map.get(b.align, WD_ALIGN_PARAGRAPH.LEFT)
             elif b.kind == LIST_ITEM:
                 p = d.add_paragraph(style="List Number" if b.flags & NUMBERED else "List Bullet")
@@ -357,7 +357,7 @@ def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gap
                 t.style = "Table Grid"
                 for ri, row in enumerate(b.rows):
                     for ci in range(ncols):
-                        t.cell(ri, ci).text = row[ci] if ci < len(row) else ""
+                        t.cell(ri, ci).text = xml_text(row[ci]) if ci < len(row) else ""
                 # first row is a header row that repeats on each page (screen readers
                 # announce it as column headers)
                 trpr = t.rows[0]._tr.get_or_add_trPr()
@@ -376,7 +376,7 @@ def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gap
     if rest:
         d.add_heading("Footnotes", level=2)
         for label, text in rest.items():
-            d.add_paragraph(f"[{label}] {text}")
+            d.add_paragraph(xml_text(f"[{label}] {text}"))
     d.save(path)
     fn.add_parts(path)
 
@@ -413,7 +413,7 @@ def _add_runs(p, b: Block, fn: "_DocxNotes | None" = None):
 def _add_text(p, text: str, f: int):
     if not text:
         return
-    lines = text.split("\n")
+    lines = xml_text(text).split("\n")
     for li, line in enumerate(lines):
         run = p.add_run(line)
         run.bold = bool(f & BOLD) or None

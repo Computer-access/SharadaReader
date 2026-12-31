@@ -417,6 +417,11 @@ _ALIGN = {1: "c", 2: "r", 3: "j", 4: "j", 5: "c", 7: "j", 8: "j", 9: "j"}
 
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+# elements that only wrap the text of a paragraph or of the document; python-docx does not look
+# inside them, so a table of contents, a filled-in form field or a tracked insertion was lost
+_WRAPPERS = ("ins", "moveTo", "smartTag", "customXml", "fldSimple", "sdt")
+_DELETED = ("del", "moveFrom")
 _XPATHS: dict[str, object] = {}
 
 
@@ -426,8 +431,38 @@ def _xp(el, path: str) -> list:
     fn = _XPATHS.get(path)
     if fn is None:
         from lxml import etree
-        fn = _XPATHS[path] = etree.XPath(path, namespaces={"w": W_NS})
+        fn = _XPATHS[path] = etree.XPath(path, namespaces={"w": W_NS, "mc": MC_NS})
     return fn(el)
+
+
+def _docx_unwrap(body):
+    """The text as Word shows it with all changes accepted: what is inside content controls,
+    fields and tracked insertions takes the place of the element around it, and tracked deletions
+    go. Only the copy in memory is changed, never the file."""
+    for tag in _DELETED:
+        for el in list(body.iter(f"{{{W_NS}}}{tag}")):
+            parent = el.getparent()
+            if parent is None:
+                continue
+            if parent.tag == f"{{{W_NS}}}trPr":              # a deleted table row
+                row = parent.getparent()
+                if row is not None and row.getparent() is not None:
+                    row.getparent().remove(row)
+            else:
+                parent.remove(el)
+    for tag in _WRAPPERS:
+        for el in list(body.iter(f"{{{W_NS}}}{tag}")):
+            parent = el.getparent()
+            if parent is None:
+                continue
+            inner = el.find(f"{{{W_NS}}}sdtContent") if tag == "sdt" else el
+            at = parent.index(el)
+            for child in list(inner) if inner is not None else ():
+                if child.tag.endswith(("}customXmlPr", "}smartTagPr")):
+                    continue
+                parent.insert(at, child)
+                at += 1
+            parent.remove(el)
 
 
 def _docx_note_texts(d) -> dict[tuple[str, str], str]:
@@ -594,6 +629,19 @@ def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
         section = False
         blocks.append(b)
 
+    def add_text_boxes(child):
+        """The text of the text boxes anchored in a paragraph, after that paragraph."""
+        for box in _xp(child, ".//w:txbxContent[not(ancestor::mc:Fallback)]"):
+            for par in _xp(box, "./w:p"):
+                boxed = Paragraph(par, d)
+                t = boxed.text.replace("\r", "").translate(_LINE_BREAKS).strip()
+                if t:
+                    add(_docx_paragraph(boxed, t, d, styles))
+
+    try:
+        _docx_unwrap(d.element.body)
+    except Exception:  # noqa: BLE001 - then the text is read as far as it can be
+        log.warning("content controls and tracked changes not read", exc_info=True)
     children = list(d.element.body.iterchildren())
     sects = _xp(d.element.body, "./w:p/w:pPr/w:sectPr|./w:sectPr")   # in document order
     sect_no = 0
@@ -639,6 +687,7 @@ def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
                 add(_docx_paragraph(para, text, d, styles))
             elif not hard and not _xp(child, ".//w:drawing|.//w:pict|.//w:object"):
                 blank += 1        # an empty paragraph: a blank line, as Word shows it
+        add_text_boxes(child)
         if hard and blocks and blocks[-1].kind != PAGE_BREAK:
             blocks.append(Block(PAGE_BREAK))
             blank = 0
@@ -737,7 +786,8 @@ def _docx_paragraph(para, text: str, d=None, styles: "_DocxStyles | None" = None
         except Exception:
             align_val = None
     align = _ALIGN.get(int(align_val), "l") if align_val is not None else "l"
-    outline = _xp(para._p, "./w:pPr/w:outlineLvl/@w:val")
+    # outline level 9 is Word's "body text": not a heading
+    outline = [v for v in _xp(para._p, "./w:pPr/w:outlineLvl/@w:val") if v in "012345678"]
     if sl.startswith("heading") or sl == "title" or sl == "subtitle" or outline:
         digits = re.findall(r"\d+", style)
         if digits:
@@ -757,8 +807,10 @@ def _docx_paragraph(para, text: str, d=None, styles: "_DocxStyles | None" = None
         flags |= ITALIC
     if runs and all(r.underline for r in runs):
         flags |= UNDERLINE
-    numbered = _xp(para._p, "./w:pPr/w:numPr")
-    if "list" in sl or numbered:
+    num_id = _xp(para._p, "./w:pPr/w:numPr/w:numId/@w:val")
+    numbered = _xp(para._p, "./w:pPr/w:numPr") and num_id != ["0"]
+    # list number 0 takes a paragraph out of its list; "List Paragraph" is only an indent
+    if numbered or ("list" in sl and sl != "list paragraph" and num_id != ["0"]):
         if d is not None and _docx_numbered(para, d, styles):
             flags |= NUMBERED
         b = Block(LIST_ITEM, text, 0, align, flags)
@@ -860,8 +912,20 @@ def markdown_to_blocks(text: str, notes: dict | None = None) -> list[Block]:
                 blocks.append(b)
             pending = []
 
-    for line in text.splitlines():
+    lines = iter(text.splitlines())
+    for line in lines:
         s = line.strip()
+        fence = re.match(r"(`{3,}|~{3,})[^`]*$", s)
+        if fence:                             # program text: its lines are kept as they are
+            flush()
+            code = [line]
+            for line in lines:
+                code.append(line)
+                if re.fullmatch(re.escape(fence.group(1)[0]) + "{%d,}" % len(fence.group(1)),
+                                line.strip()):
+                    break
+            blocks.append(Block(PARAGRAPH, "\n".join(code)))
+            continue
         m = re.match(r"^(#{1,6})\s+(.*?)\s*#*$", s)
         if m:
             flush()
@@ -869,7 +933,7 @@ def markdown_to_blocks(text: str, notes: dict | None = None) -> list[Block]:
         elif s.startswith("|") and s.endswith("|"):
             if pending:
                 flush()
-            cells = [c.strip().replace("\\|", "|") for c in s.strip("|").split("|")]
+            cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", s[1:-1])]
             if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
                 continue
             table.append(cells)
@@ -912,6 +976,9 @@ class _HTMLBlocks(html.parser.HTMLParser):
         self.table: Optional[list[list[str]]] = None
         self.row: Optional[list[str]] = None
         self.cell: Optional[list[str]] = None
+        self.outer: list[tuple] = []             # tables around a table inside a cell
+        self.caption: Optional[list[str]] = None
+        self.pre = 0                             # inside <pre>: line breaks are the text's own
         self.align = "l"
 
     def _flags(self) -> int:
@@ -946,7 +1013,52 @@ class _HTMLBlocks(html.parser.HTMLParser):
                 out[label] = re.sub(r"\s*[\u21a9\u21aa\u2191\u2934]\ufe0e?\s*$", "", text)
         return out
 
+    # ---- tables: </td> and </tr> may be left out, a cell may hold another table
+    def _end_cell(self):
+        if self.cell is not None and self.row is not None:
+            self.row.append(re.sub(r"\s+", " ", "".join(self.cell)).strip())
+        self.cell = None
+
+    def _end_row(self):
+        self._end_cell()
+        if self.row and self.table is not None:
+            self.table.append(self.row)
+        self.row = None
+
+    def _end_caption(self):
+        if self.caption is not None:
+            text = re.sub(r"\s+", " ", "".join(self.caption)).strip()
+            if re.fullmatch(r"Table \d+", text):  # Sharada Reader writes these itself
+                text = ""
+            if text and self.outer:
+                self.outer[-1][2].append(f" {text} ")
+            elif text:
+                self.blocks.append(Block(PARAGRAPH, text))
+            self.caption = None
+
+    def _end_table(self):
+        self._end_caption()
+        self._end_row()
+        rows, self.table = self.table, None
+        if self.outer:                           # its text goes into the cell it stands in
+            self.table, self.row, self.cell = self.outer.pop()
+            self.cell.append(" " + " ".join(c for r in rows or [] for c in r if c) + " ")
+        elif rows:
+            self.blocks.append(Block(TABLE, rows=rows))
+
+    def _drop_ref(self):
+        """A link that a new paragraph ends (its </a> is missing or comes later) is text."""
+        if self.ref is not None:
+            ref, self.ref = self.ref, None
+            self.buf.append(("".join(ref["text"]), self._flags()))
+
+    def close(self):
+        super().close()
+        while self.table is not None:
+            self._end_table()
+
     def _flush(self):
+        self._drop_ref()
         text, runs, whole = make_runs(self.buf)
         if text:
             flags = whole if self.kind != HEADING else whole & ~BOLD
@@ -988,6 +1100,7 @@ class _HTMLBlocks(html.parser.HTMLParser):
         if tag == "a" and (a.get("href") or "").startswith("#") and self.cell is None:
             link = " ".join((a.get("class") or "", a.get("role") or "", a.get("epub:type") or "",
                              a.get("href") or "", a.get("id") or "")).lower()
+            self._drop_ref()
             self.ref = {"id": a["href"][1:], "text": [], "sup": self.sup > 0,
                         "noteish": any(w in link for w in self.NOTE_WORDS) or "#fn" in link}
             return
@@ -999,9 +1112,14 @@ class _HTMLBlocks(html.parser.HTMLParser):
         if tag == "title":
             self.in_title = True
         if self.cell is not None:
-            if tag == "br":
-                self.cell.append(" ")
-            return
+            if tag == "table":
+                self.outer.append((self.table, self.row, self.cell))
+                self.table, self.row, self.cell = [], None, None
+                return
+            if tag not in ("td", "th", "tr"):
+                if tag in ("br", "li", "hr") or tag in self.BLOCK:
+                    self.cell.append(" ")
+                return
         style = (a.get("style") or "").replace(" ", "").lower()
         if tag in self.INLINE or tag == "span":
             f = self.INLINE.get(tag, 0)
@@ -1034,6 +1152,7 @@ class _HTMLBlocks(html.parser.HTMLParser):
         elif tag in self.BLOCK:
             self._flush()
             self.align = al
+            self.pre += tag == "pre"
         elif tag == "br":
             self.buf.append(("\n", self._flags()))
         elif tag == "hr" and "page-break" in (a.get("class") or ""):
@@ -1041,10 +1160,20 @@ class _HTMLBlocks(html.parser.HTMLParser):
             self.blocks.append(Block(PAGE_BREAK))
         elif tag == "table":
             self._flush()
+            if self.table is not None:           # the </table> of the one before is missing
+                self._end_table()
             self.table = []
+        elif tag == "caption" and self.table is not None:
+            self._end_caption()
+            self.caption = []
         elif tag == "tr" and self.table is not None:
+            self._end_caption()
+            self._end_row()
             self.row = []
-        elif tag in ("td", "th") and self.row is not None:
+        elif tag in ("td", "th") and self.table is not None:
+            self._end_cell()
+            if self.row is None:
+                self.row = []
             self.cell = []
 
     def handle_endtag(self, tag):
@@ -1094,19 +1223,22 @@ class _HTMLBlocks(html.parser.HTMLParser):
             if self.lists:
                 self.lists.pop()
             return
-        if tag in ("td", "th") and self.cell is not None and self.row is not None:
-            self.row.append(re.sub(r"\s+", " ", "".join(self.cell)).strip())
-            self.cell = None
-        elif tag == "tr" and self.row is not None and self.table is not None:
-            if self.row:
-                self.table.append(self.row)
-            self.row = None
-        elif tag == "table" and self.table is not None:
-            if self.table:
-                self.blocks.append(Block(TABLE, rows=self.table))
-            self.table = None
+        if tag in ("td", "th"):
+            self._end_cell()
+        elif tag == "caption":
+            self._end_caption()
+        elif tag == "tr":
+            self._end_row()
+        elif tag == "table":
+            if self.table is not None:
+                self._end_table()
+        elif self.cell is not None:
+            if tag == "li" or tag in self.BLOCK:
+                self.cell.append(" ")
         elif re.fullmatch(r"h[1-6]", tag) or tag == "li" or tag in self.BLOCK:
             self._flush()
+            if tag == "pre":
+                self.pre = max(0, self.pre - 1)
 
     def handle_data(self, data):
         if self.in_title:
@@ -1123,7 +1255,15 @@ class _HTMLBlocks(html.parser.HTMLParser):
             return
         if self.cell is not None:
             self.cell.append(data)
-        elif self.table is None:
+        elif self.caption is not None:
+            self.caption.append(data)
+        elif self.table is not None:
+            if data.strip():                     # between the cells: browsers show it above the table
+                self.caption = [data]
+                self._end_caption()
+        else:
+            if not self.pre:                     # where the line of the file ends is not the text's
+                data = re.sub(r"[ \t\r\n\f]+", " ", data)
             self.buf.append((data, self._flags()))
 
 

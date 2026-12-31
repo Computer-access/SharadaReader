@@ -7,7 +7,14 @@ from dataclasses import dataclass, field
 from typing import Callable, Optional
 
 RS, US, GS, FS = "\x1e", "\x1f", "\x1d", "\x1c"
-_CTRL = str.maketrans({RS: " ", US: " ", GS: " ", FS: " ", "\x00": " "})
+# control characters are no text, and a Word file or a DAISY book must not hold any (PDF files often
+# have one where a hyphen or a space was); tab, line break, \v and \f have a meaning and stay
+_NO_TEXT = {chr(c): None for c in range(32) if chr(c) not in "\t\n\v\f\r"}
+_NO_TEXT.update({"\ufffe": None, "\uffff": None})
+_CTRL = str.maketrans({**_NO_TEXT, RS: " ", US: " ", GS: " ", FS: " ", "\x00": " "})
+_XML = str.maketrans({**_NO_TEXT, RS: " ", US: " ", GS: " ", FS: " ", "\x00": " ",
+                      "\v": "\n", "\f": " ", "\r": None})
+_SURROGATE = re.compile("[\ud800-\udfff]")
 
 HEADING, PARAGRAPH, LIST_ITEM, TABLE, PAGE_BREAK = "H", "P", "L", "T", "B"
 EMPTY_LINE = "E"        # from the RTF reader only: an empty paragraph (see blank_lines_to_gaps)
@@ -22,6 +29,11 @@ RUN_FLAGS = BOLD | ITALIC | UNDERLINE
 
 def clean(text: str) -> str:
     return (text or "").translate(_CTRL)
+
+
+def xml_text(text: str) -> str:
+    """The text without the characters an XML file (Word, DAISY) may not hold."""
+    return _SURROGATE.sub("", (text or "").translate(_XML))
 
 
 @dataclass

@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from .document import HEADING, LIST_ITEM, PAGE_BREAK, PARAGRAPH, TABLE, Block
+from .document import HEADING, LIST_ITEM, PAGE_BREAK, PARAGRAPH, TABLE, Block, xml_text
 
 log = logging.getLogger(__name__)
 
@@ -172,7 +172,7 @@ class SapiSynth:
         try:
             self.voice.AudioOutputStream = stream
             if self.pitch:                                     # SAPI's pitch is -10..10, as ours
-                self.voice.Speak(f'<pitch absmiddle="{self.pitch}">{html.escape(text, quote=False)}</pitch>',
+                self.voice.Speak(f'<pitch absmiddle="{self.pitch}">{html.escape(xml_text(text), quote=False)}</pitch>',
                                  SVSF_IS_XML)
             else:
                 self.voice.Speak(text, SVSF_IS_NOT_XML)        # synchronous
@@ -1332,7 +1332,7 @@ def clock(seconds: float) -> str:
 
 
 def _x(text: str) -> str:
-    return html.escape(text or "", quote=True)
+    return html.escape(xml_text(text), quote=True)
 
 
 def _content_html(title: str, lang: str, secs: list[Section]) -> str:
