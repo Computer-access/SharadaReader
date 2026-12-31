@@ -196,6 +196,7 @@ class PageView:
 
     def apply_theme(self):
         fg, bg = self.colours()
+        changed = self.ctrl.IsModified()
         self.ctrl.SetBackgroundColour(bg)
         self.ctrl.SetForegroundColour(fg)
         # the desk around the sheet: a little darker (on a light sheet) or lighter (on a dark one)
@@ -209,10 +210,9 @@ class PageView:
         self.parent.Refresh()
         self._plain_typing()
         if self.ctrl.GetLastPosition() > 0:
-            changed = self.ctrl.IsModified()
             self.ctrl.SetStyle(0, self.ctrl.GetLastPosition(), wx.TextAttr(fg, bg))
-            if not changed:                      # new colours are no change of the text to save
-                self.ctrl.DiscardEdits()
+        if not changed:                          # new colours are no change of the text to save
+            self.ctrl.DiscardEdits()
         self.ctrl.Refresh()
 
     def _plain_typing(self):
