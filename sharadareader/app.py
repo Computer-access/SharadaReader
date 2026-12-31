@@ -1457,7 +1457,9 @@ class MainFrame(wx.Frame):
                 # lines there, a section break, the paragraph or list the page goes on with
                 was = page.blocks[0]
                 blocks[0].gap, blocks[0].section = was.gap, was.section
-                blocks[0].join, blocks[0].number = was.join, was.number
+                blocks[0].join = was.join
+                if was.number < 0:                 # a numbered list that goes on from that page
+                    blocks[0].number = -abs(blocks[0].number or was.number)
             page.blocks = blocks
             page.source = "edited"
             self.view.blocks, self.view.spans = blocks, spans

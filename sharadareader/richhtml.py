@@ -8,7 +8,7 @@ import html
 import re
 
 from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK, TABLE,
-                       UNDERLINE, Block, clean)
+                       UNDERLINE, Block, clean, list_numbers)
 
 ALIGN_CSS = {"c": "center", "r": "right", "j": "justify"}
 _BREAKS = str.maketrans({"\v": "\n", "\u2028": "\n", "\u2029": "\n", "\r": None})
@@ -97,7 +97,16 @@ def blocks_to_html(blocks: list[Block], sep: str = "", notes: dict | None = None
     """The body content (no <html> or <body>). sep goes between block elements only: none for
     the document view (its editing must never meet stray text nodes), a line break for files."""
     out: list[str] = []
-    open_list = None                         # "ul" / "ol" while list items run
+    lists: list[str] = []                    # the open lists: "ul" / "ol", one inside the other
+    counts: list[int] = []                   # the number of the last item of each
+
+    def close_lists(depth: int = 0):
+        while len(lists) > depth:
+            # an inner list stands inside the item before it
+            out[-1] += f"</li></{lists.pop()}>"
+            counts.pop()
+
+    numbers = list_numbers(blocks, gaps=mode == "view")
     starts = page_starts or {}
     marks = mode == "view" and len(starts) > 1
     for bi, b in enumerate(blocks):
@@ -107,30 +116,36 @@ def blocks_to_html(blocks: list[Block], sep: str = "", notes: dict | None = None
             # a visible "Page N" line, page by page as in the page view; not part of the text
             # (not editable, left out when the view is read back)
             from .i18n import tr
-            if open_list:
-                out.append(f"</{open_list}>")
-                open_list = None
+            close_lists()
             label = html.escape(tr(f"Page {starts[bi]}"), quote=False)
             out.append(f'<p class="page-mark" contenteditable="false"{pg}>{label}</p>')
         if mode == "view" and bi and b.gap > 0 and b.kind != PAGE_BREAK:
             # the document's blank lines as empty paragraphs (read as "blank"); reading the
             # view back turns them into the gap again
-            if open_list:
-                out.append(f"</{open_list}>")
-                open_list = None
+            close_lists()
             out.append('<p class="blank"><br></p>' * min(b.gap, 50))
         if b.kind == LIST_ITEM:
             tag = "ol" if b.flags & NUMBERED else "ul"
-            if open_list != tag:
-                if open_list:
-                    out.append(f"</{open_list}>")
-                out.append(f"<{tag}>")
-                open_list = tag
-            out.append(f"<li{_attrs(b)}{pg}>{block_inner(b, notes, mode)}</li>")
+            depth = min(b.level, len(lists)) + 1         # the list this item is in
+            close_lists(depth)
+            if len(lists) == depth and lists[-1] != tag:
+                close_lists(depth - 1)
+            n = numbers[bi]
+            if len(lists) < depth:
+                first = f' start="{n}"' if tag == "ol" and n != 1 else ""
+                if lists:
+                    out[-1] += f"<{tag}{first}>"
+                else:
+                    out.append(f"<{tag}{first}>")
+                lists.append(tag)
+                counts.append(n - 1)
+            else:
+                out[-1] += "</li>"
+            value = f' value="{n}"' if tag == "ol" and n != counts[-1] + 1 else ""
+            counts[-1] = n
+            out.append(f"<li{value}{_attrs(b)}{pg}>{block_inner(b, notes, mode)}")
             continue
-        if open_list:
-            out.append(f"</{open_list}>")
-            open_list = None
+        close_lists()
         if b.kind == HEADING:
             lv = max(1, min(6, b.level or 1))
             out.append(f"<h{lv}{_attrs(b)}{pg}>{block_inner(b, notes, mode)}</h{lv}>")
@@ -147,8 +162,7 @@ def blocks_to_html(blocks: list[Block], sep: str = "", notes: dict | None = None
             out.append('<hr class="page-break">')
         else:
             out.append(f"<p{_attrs(b)}{pg}>{block_inner(b, notes, mode)}</p>")
-    if open_list:
-        out.append(f"</{open_list}>")
+    close_lists()
     return sep.join(out)
 
 

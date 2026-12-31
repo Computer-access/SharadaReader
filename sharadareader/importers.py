@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from . import native
 from .ocr.indic import looks_garbled
-from .document import blank_lines_to_gaps, text_gaps  # noqa: E402  (blank lines of txt / rtf)
+from .document import blank_lines_to_gaps, list_starts, text_gaps  # noqa: E402  (blank lines of txt / rtf)
 from .document import (BOLD, FS, GS, HEADING, ITALIC, LIST_ITEM, MAX_GAP, NUMBERED,
                        PAGE_BREAK, PARAGRAPH, TABLE, UNDERLINE, US, RS, Block, Document, Page,
                        clean, make_pages, make_runs, parse, roman)
@@ -133,6 +133,10 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
             doc.source = {"blank_lines": True}     # saving as Word keeps its empty paragraphs
         elif ext in RTF_EXT:
             blocks = blank_lines_to_gaps(parse(native.lib().import_rtf(p.read_bytes())))
+            for b in blocks:                  # the level of a numbered item is its number here
+                if b.kind == LIST_ITEM and b.flags & NUMBERED:
+                    b.number, b.level = b.level, 0
+            list_starts(blocks)
             doc = _from_blocks(p, "rtf", blocks, "", page_chars)
         elif ext in HTML_EXT:
             text = native.lib().decode_text(p.read_bytes())
@@ -683,6 +687,9 @@ class _DocxStyles:
             log.debug("styles not read", exc_info=True)
         self._align: dict[str, object] = {}
         self._numbered: dict[tuple[str, str], bool] = {}
+        self._starts: dict[tuple[str, int], tuple] = {}
+        self._counts: dict[str, dict[int, int]] = {}         # abstract numbering -> level -> number
+        self._used: set[tuple[str, int]] = set()
 
     def style(self, para):
         ids = _xp(para._p, "./w:pPr/w:pStyle/@w:val")
@@ -719,6 +726,49 @@ class _DocxStyles:
                 ok = False
             self._numbered[key] = ok
         return self._numbered[key]
+
+    def list_of(self, para) -> tuple[str, int]:
+        """(numbering id, level) of a list paragraph, from itself or its style."""
+        num = _xp(para._p, "./w:pPr/w:numPr/w:numId/@w:val")
+        ilvl = _xp(para._p, "./w:pPr/w:numPr/w:ilvl/@w:val")
+        st, hops = self.style(para), 0
+        while not num and st is not None and hops < 10:
+            num = _xp(st.element, "./w:pPr/w:numPr/w:numId/@w:val")
+            ilvl = ilvl or _xp(st.element, "./w:pPr/w:numPr/w:ilvl/@w:val")
+            st, hops = getattr(st, "base_style", None), hops + 1
+        return (num[0] if num else "0"), (int(ilvl[0]) if ilvl and ilvl[0].isdigit() else 0)
+
+    def count(self, para) -> int:
+        """The number Word shows for this item of a numbered list (0: not known). A list goes on
+        over paragraphs and tables; it starts again where the file says so."""
+        try:
+            num_id, lvl = self.list_of(para)
+            if num_id == "0":
+                return 0
+            key = (num_id, lvl)
+            if key not in self._starts:
+                numbering = self.d.part.numbering_part.element
+                num = f'./w:num[@w:numId="{num_id}"]'
+                again = numbering.xpath(f'{num}/w:lvlOverride[@w:ilvl="{lvl}"]/w:startOverride/@w:val')
+                own = numbering.xpath(f'{num}/w:lvlOverride[@w:ilvl="{lvl}"]/w:lvl/w:start/@w:val')
+                abstract = (numbering.xpath(f"{num}/w:abstractNumId/@w:val") or [num_id])[0]
+                start = own or numbering.xpath(f'./w:abstractNum[@w:abstractNumId="{abstract}"]'
+                                               f'/w:lvl[@w:ilvl="{lvl}"]/w:start/@w:val') or ["1"]
+                self._starts[key] = (abstract, int(again[0]) if again else None, int(start[0]))
+            abstract, again, start = self._starts[key]
+            counts = self._counts.setdefault(abstract, {})
+            for deeper in [k for k in counts if k > lvl]:
+                del counts[deeper]
+            if again is not None and key not in self._used:
+                counts[lvl] = again
+            else:
+                counts[lvl] = counts[lvl] + 1 if lvl in counts else \
+                    start if again is None else again
+            self._used.add(key)
+            return counts[lvl]
+        except Exception:  # noqa: BLE001 - numbering is optional information
+            log.debug("list number not read", exc_info=True)
+            return 0
 
 
 def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
@@ -808,6 +858,8 @@ def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
                 add(_docx_paragraph(para, text, d, styles))
             elif not hard and not _xp(child, ".//w:drawing|.//w:pict|.//w:object"):
                 blank += 1        # an empty paragraph: a blank line, as Word shows it
+                if _xp(child, "./w:pPr/w:numPr|./w:pPr/w:pStyle") and _docx_numbered(para, d, styles):
+                    styles.count(para)                    # an empty item has a number too
         add_text_boxes(child)
         if hard and blocks and blocks[-1].kind != PAGE_BREAK:
             blocks.append(Block(PAGE_BREAK))
@@ -824,7 +876,7 @@ def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
                 blocks.append(Block(PAGE_BREAK))
                 blank = 0
     title = d.core_properties.title or ""
-    return blocks, title, notes
+    return list_starts(blocks), title, notes
 
 
 def _run_flags(run) -> int:
@@ -938,6 +990,8 @@ def _docx_paragraph(para, text: str, d=None, styles: "_DocxStyles | None" = None
         deep = int(ilvl[0]) if ilvl and ilvl[0].isdigit() else \
             int(sl[-1]) - 1 if sl[-2:] in (" 2", " 3", " 4", " 5") else 0
         b = Block(LIST_ITEM, text, min(8, deep), align, flags)
+        if flags & NUMBERED and styles is not None:
+            b.number = styles.count(para)
     else:
         b = Block(PARAGRAPH, text, 0, align, flags)
     b.runs = _docx_runs(para, text)
@@ -979,7 +1033,7 @@ def _markdown_text(lines: list[str]) -> list[Block]:
             while indents and indent < indents[-1] + 2:
                 indents.pop()
             item = Block(LIST_ITEM, line[m.end():].strip(), min(8, len(indents)),
-                         flags=NUMBERED if m.group(3) else 0)
+                         flags=NUMBERED if m.group(3) else 0, number=int(m.group(3) or 0))
             indents.append(indent)
             out.append(item)
         elif item is not None and indent >= 2:
@@ -990,7 +1044,7 @@ def _markdown_text(lines: list[str]) -> list[Block]:
                 indents.clear()
             para.append(text)
     flush()
-    return out
+    return list_starts(out, first_only=True)
 
 
 def _markdown_inline(b: Block):
@@ -1145,6 +1199,8 @@ class _HTMLBlocks(html.parser.HTMLParser):
         self.buf: list[tuple[str, int]] = []     # (text, inline flags)
         self.inline: list[tuple[str, int]] = []  # open inline elements: (tag, flags)
         self.lists: list[bool] = []              # open lists: True = numbered (<ol>)
+        self.counts: list[int] = []              # the number of the last item of each open list
+        self.new_item = False                    # an <li> whose text has not come yet
         self.kind, self.level = PARAGRAPH, 0
         self.skip = 0
         self.title, self.in_title = "", False
@@ -1237,10 +1293,15 @@ class _HTMLBlocks(html.parser.HTMLParser):
         text, runs, whole = make_runs(self.buf)
         if text:
             flags = whole if self.kind != HEADING else whole & ~BOLD
-            if self.kind == LIST_ITEM and self.lists and self.lists[-1]:
-                flags |= NUMBERED
-            b = Block(self.kind, text, self.level, self.align, flags)
+            level, number = self.level, 0
+            if self.kind == LIST_ITEM and self.lists:
+                level = min(8, len(self.lists) - 1)
+                if self.lists[-1]:
+                    flags |= NUMBERED
+                    number = max(0, self.counts[-1])
+            b = Block(self.kind, text, level, self.align, flags, number=number)
             b.runs = runs
+            self.new_item = False
             self.blocks.append(b)
         self.buf = []
         self.kind, self.level, self.align = PARAGRAPH, 0, "l"
@@ -1308,7 +1369,10 @@ class _HTMLBlocks(html.parser.HTMLParser):
             return
         if tag in ("ul", "ol"):
             self._flush()
+            self.new_item = False
             self.lists.append(tag == "ol")
+            start = a.get("start") or ""
+            self.counts.append(int(start) - 1 if re.fullmatch(r"\d{1,9}", start) else 0)
             return
         align = a.get("align", "")
         al = "l"
@@ -1323,9 +1387,15 @@ class _HTMLBlocks(html.parser.HTMLParser):
             self.kind, self.level, self.align = HEADING, int(tag[1]), al
         elif tag == "li":
             self._flush()
-            self.kind = LIST_ITEM
+            self.kind, self.new_item = LIST_ITEM, True
+            self.align = al
+            if self.lists:
+                value = a.get("value") or ""
+                self.counts[-1] = int(value) if re.fullmatch(r"\d{1,9}", value) else self.counts[-1] + 1
         elif tag in self.BLOCK:
             self._flush()
+            if self.new_item and self.lists:     # <li><p>words</p></li>: a list item all the same
+                self.kind = LIST_ITEM
             self.align = al
             self.pre += tag == "pre"
         elif tag == "br":
@@ -1397,6 +1467,7 @@ class _HTMLBlocks(html.parser.HTMLParser):
             self._flush()
             if self.lists:
                 self.lists.pop()
+                self.counts.pop()
             return
         if tag in ("td", "th"):
             self._end_cell()
@@ -1412,6 +1483,10 @@ class _HTMLBlocks(html.parser.HTMLParser):
                 self.cell.append(" ")
         elif re.fullmatch(r"h[1-6]", tag) or tag == "li" or tag in self.BLOCK:
             self._flush()
+            if tag == "li":
+                self.new_item = False
+            elif self.new_item and self.lists:
+                self.kind = LIST_ITEM
             if tag == "pre":
                 self.pre = max(0, self.pre - 1)
 
@@ -1447,7 +1522,7 @@ def html_to_blocks(text: str) -> tuple[list[Block], str]:
     p.feed(text)
     p.close()
     p._flush()
-    return p.blocks, html.unescape(p.title.strip())
+    return list_starts(p.blocks), html.unescape(p.title.strip())
 
 
 # ----------------------------------------------------------------------

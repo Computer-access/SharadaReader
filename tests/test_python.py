@@ -3334,6 +3334,73 @@ class MarkdownAndListTests(unittest.TestCase):
         self.assertEqual([(b.kind, b.text, b.flags) for b in again],
                          [(LIST_ITEM, "second", 8), (LIST_ITEM, "round", 0), (LIST_ITEM, "letter", 8)])
 
+    def _numbers(self, doc):
+        from sharadareader.document import list_numbers
+        blocks = [b for p in doc.pages for b in p.blocks]
+        return [(b.text, b.level, n if b.flags & 8 else 0) for b, n in zip(blocks, list_numbers(blocks))
+                if b.kind == LIST_ITEM]
+
+    def test_lists_go_on_after_a_paragraph(self):
+        """A question paper: "1. 2. (text) 3." is not "1. 2. (text) 1." in any format."""
+        text = "1. one\n2. two\n\nChoose one:\n\n3. three\n    - deep\n4. four\n\nText\n\n1. again\n"
+        want = [("one", 0, 1), ("two", 0, 2), ("three", 0, 3), ("deep", 1, 0), ("four", 0, 4), ("again", 0, 1)]
+        first = TMP / "paper.md"
+        first.write_text(text, "utf-8")
+        doc = importers.load_document(str(first), self.cfg)
+        self.assertEqual(self._numbers(doc), want)
+        pages = [p.blocks for p in doc.pages]
+        for fmt, name in (("src-md", "p.md"), ("docx", "p.docx"), ("html", "p.html"), ("rtf", "p.rtf")):
+            out = TMP / name
+            exporters.export(pages, str(out), fmt, "t", self.cfg, source={"newline": "\n"})
+            got = self._numbers(importers.load_document(str(out), self.cfg))
+            if fmt == "rtf":                                        # RTF is read without inner lists
+                got = [(t, 1 if t == "deep" else lv, n) for t, lv, n in got]
+            self.assertEqual(got, want, fmt)
+            if fmt == "src-md":
+                self.assertEqual(out.read_text("utf-8"), text)
+
+    def test_numbers_are_in_text_braille_and_speech(self):
+        from sharadareader import audiobook, braille
+        item = lambda t, n=0: Block(LIST_ITEM, t, flags=8, number=n)
+        blocks = [item("one"), item("two"), Block(PARAGRAPH, "text"), item("three", 3), Block(LIST_ITEM, "dot")]
+        out = TMP / "numbers.txt"
+        exporters.export([blocks], str(out), "txt", "t", self.cfg)
+        self.assertEqual([l for l in out.read_text("utf-8-sig").splitlines() if l],
+                         ["  1. one", "  2. two", "text", "  3. three", "  - dot"])
+        self.assertEqual([b.text for b in braille.braille_blocks([blocks], None, {})],
+                         ["1. one", "2. two", "text", "3. three", "dot"])
+        said = [u.text for u in audiobook.audio_units([blocks], ["1"], {}) if hasattr(u, "text")]
+        if said:
+            self.assertEqual(said, ["1. one", "2. two", "text", "3. three", "dot"])
+        self.assertEqual(blocks[0].text, "one", "the document itself is not changed")
+
+    def test_word_counts_as_word_does(self):
+        import docx
+        d = docx.Document()
+        para = lambda t, s=None: d.add_paragraph(t, style=s)
+        para("a", "List Number")
+        para("", "List Number")
+        para("words")
+        para("b", "List Number")
+        para("in b", "List Number 2")
+        para("c", "List Number")
+        path = TMP / "word-numbers.docx"
+        d.save(str(path))
+        got = [n for _t, _l, n in self._numbers(importers.load_document(str(path), self.cfg))]
+        self.assertEqual(got, [1, 3, 1, 4], "an empty item has a number too")
+
+    def test_web_lists(self):
+        blocks, _ = importers.html_to_blocks(
+            "<ol start=5><li><p>five</p><ul><li>dot</li></ul></li><li value=9>nine<p>more</p></li>"
+            "<li>ten</li></ol><p>x</p><ol><li>one</li></ol>")
+        self.assertEqual([(b.kind, b.text, b.level, b.number) for b in blocks],
+                         [(LIST_ITEM, "five", 0, 5), (LIST_ITEM, "dot", 1, 0), (LIST_ITEM, "nine", 0, 9),
+                          (PARAGRAPH, "more", 0, 0), (LIST_ITEM, "ten", 0, 10), (PARAGRAPH, "x", 0, 0),
+                          (LIST_ITEM, "one", 0, 0)])
+        from sharadareader.richhtml import blocks_to_html
+        self.assertEqual(blocks_to_html(blocks[:3]),
+                         '<ol start="5"><li>five<ul><li>dot</li></ul></li><li value="9">nine</li></ol>')
+
     def test_word_lists_start_at_one(self):
         import docx
         from docx.oxml.ns import qn
@@ -3395,7 +3462,7 @@ class LongTextTests(unittest.TestCase):
         self.assertEqual(saved, text)
         for p in doc.pages[1:]:
             want = int(p.blocks[0].text.split()[2])
-            self.assertEqual(p.blocks[0].number, want, "the list goes on with its number")
+            self.assertEqual(p.blocks[0].number, -want, "the list goes on with its number")
 
     def test_web_page_with_only_line_breaks(self):
         import time
@@ -3521,6 +3588,31 @@ class OpenInWindowTests(unittest.TestCase):
             f.view.ctrl.MarkDirty()
             f.zoom(delta)
             self.assertEqual([(b.kind, b.text, b.flags & BOLD) for b in f.doc.pages[0].blocks], kinds)
+
+    def test_numbers_of_a_list_while_editing(self):
+        text = "1. one\n2. two\n\nChoose one:\n\n3. three\n4. four\n5. five\n"
+        path = TMP / "paper-edit.md"
+        path.write_text(text, "utf-8")
+        f = self.frame
+        lines = lambda: [l for l in f.view.value().split("\n") if l]
+
+        def remove(line):
+            at = f.view.value().index(line)
+            f.view.select(at, at + len(line) + 1)
+            f.view.ctrl.WriteText("")
+            f.sync_page()
+            f.render_current(0)
+
+        f.open_path(str(path))
+        self.assertEqual(lines(), ["1. one", "2. two", "Choose one:", "3. three", "4. four", "5. five"])
+        remove("3. three")
+        self.assertEqual(lines()[3:], ["3. four", "4. five"], "counted again")
+        remove("1. one")
+        self.assertEqual(lines(), ["1. two", "Choose one:", "3. four", "4. five"])
+        remove("Choose one:")
+        self.assertEqual(lines(), ["1. two", "3. four", "4. five"], "a number that was given stays")
+        f.save()
+        self.assertEqual(path.read_text("utf-8"), "1. two\n3. four\n4. five\n")
 
     def test_theme_is_not_a_change(self):
         f = self.frame

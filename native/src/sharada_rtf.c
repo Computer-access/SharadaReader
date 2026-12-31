@@ -29,6 +29,7 @@ typedef struct {
     int    outline;  /* -1 = none */
     int    is_list;
     int    numbered; /* its label is a number or a letter, not a bullet */
+    int    number;   /* that number, 0 when it is a letter */
     size_t chars;
     size_t bold_chars, italic_chars;
     double fs_sum;
@@ -44,7 +45,7 @@ typedef struct {
     int  p_intbl;
     int  p_outline;
     int  p_list;
-    int  p_num;
+    int  p_num, p_number;
     uint32_t label_prev;
 
     /* current paragraph text + statistics */
@@ -83,7 +84,7 @@ static void reset_text(rtf_ctx *c)
     sb_free(&c->text);
     c->chars = c->bold_chars = c->italic_chars = 0;
     c->fs_sum = 0;
-    c->p_num = 0;
+    c->p_num = c->p_number = 0;
     c->label_prev = 0;
 }
 
@@ -94,6 +95,10 @@ static void add_cp(rtf_ctx *c, uint32_t cp)
             uint32_t v = c->label_prev;
             if ((cp >= '0' && cp <= '9') || ((cp == '.' || cp == ')') &&
                 ((v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z')))) c->p_num = 1;
+            if (cp >= '0' && cp <= '9') {  /* the last number of "2.1." */
+                int more = v >= '0' && v <= '9' && c->p_number < 100000;
+                c->p_number = (more ? c->p_number * 10 : 0) + (int)(cp - '0');
+            }
             c->label_prev = cp;
         }
         return;
@@ -159,6 +164,7 @@ static void end_paragraph(rtf_ctx *c)
         p.outline = c->p_outline;
         p.is_list = c->p_list;
         p.numbered = c->p_num;
+        p.number = c->p_number;
         p.chars = c->chars;
         p.bold_chars = c->bold_chars;
         p.italic_chars = c->italic_chars;
@@ -311,7 +317,7 @@ static int starts_with_bullet(const char *t, size_t *skip)
     if (cp == 0x2022 || cp == 0xB7 || cp == 0x25AA || cp == 0x25E6 || cp == 0x2023 ||
         cp == 0xF0B7 || cp == '-' || cp == 'o') {
         int plain = (cp == '-' || cp == 'o');
-        if (*p == '\t' || (*p == ' ' && !plain)) {
+        if (*p == '\t' || ((*p == ' ' || !*p) && !plain)) {     /* !*p: an item without text */
             while (*p == '\t' || *p == ' ') p++;
             *skip = (size_t)(p - t);
             return 1;
@@ -421,8 +427,10 @@ SHARADA_API char *sharada_import_rtf(const char *data, size_t len)
         if (pp->outline >= 0) {
             blocks_emit(&out, 'H', pp->outline + 1, pp->align, 0, pp->text, tl);
         } else if (pp->is_list || starts_with_bullet(pp->text, &skip)) {
-            blocks_emit(&out, 'L', 0, pp->align, pp->is_list && pp->numbered ? SHARADA_FLAG_NUMBERED : 0,
-                        pp->text + skip, tl - skip);
+            /* the level of a numbered item is its number */
+            int numbered = pp->is_list && pp->numbered;
+            blocks_emit(&out, 'L', numbered ? pp->number : 0, pp->align,
+                        numbered ? SHARADA_FLAG_NUMBERED : 0, pp->text + skip, tl - skip);
         } else if (pp->chars <= 150 && avg_fs >= body_fs * 1.15 && !ends_period) {
             double r = avg_fs / body_fs;
             int lv = r >= 1.6 ? 1 : (r >= 1.3 ? 2 : 3);

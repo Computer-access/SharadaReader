@@ -57,8 +57,12 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   was saved; lists inside lists became flat; a line across the page (---), the facts at the top of a
   file and headings underlined with === or --- were lost. Bold text over two lines is bold.
 - **RTF**: numbered lists became bullets when the file was opened and saved.
-- **Save as Word**: every numbered list went on with the numbers of the one before; each starts at 1 now,
-  and lists inside lists stay so.
+- **Numbered lists keep their numbers.** In a Word file, web page, Markdown or RTF file a list that goes
+  on after a paragraph (question 3 after an instruction) or starts with another number began at 1 again;
+  in a saved Word file separate lists became one long list. Lists inside lists stay so.
+- **Braille, audio, DAISY and plain text**: the numbers of numbered lists from Word, web and Markdown files
+  were left out; now they are written and read ("3. ..."). A web page's list items made of paragraphs, as
+  Google Docs saves them, are list items.
 - Replace all in a scanned book is kept with its recognised pages, like other corrections.
 - Replace all in the document view of a long document could take minutes.
 - **Convert file into LaTeX**: a text in an Indian script now names a font that has its letters

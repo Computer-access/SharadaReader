@@ -4,13 +4,14 @@ from __future__ import annotations
 import logging
 import os
 import re
+from dataclasses import replace
 from pathlib import Path
 
 from . import native
 from .ocr.indic import language_tag
 from .document import (BOLD, EMPTY_LINE, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK,
                        PARAGRAPH, TABLE, UNDERLINE, Block, list_numbers, rejoin_pages,
-                       serialize_pages, xml_text)
+                       serialize_pages, with_numbers, xml_text)
 
 log = logging.getLogger(__name__)
 
@@ -169,7 +170,8 @@ def export(pages: list[list[Block]], path: str, fmt: str, title: str, config,
                 fh.write(encode_text(text, source.get("encoding", "utf-8"),
                                      source.get("newline", "\r\n")))
         elif fmt == "src-rtf":
-            stream = serialize_pages(_expand_gaps(_with_notes_section(pages, notes)), False)
+            stream = serialize_pages(_rtf_numbers(_expand_gaps(_with_notes_section(pages, notes))),
+                                     False)
             data = native.lib().export_rtf(stream, title, ex.get("docx_font", "Calibri"),
                                            int(ex.get("docx_font_size", 11)))
             with open(tmp, "wb") as fh:
@@ -178,7 +180,8 @@ def export(pages: list[list[Block]], path: str, fmt: str, title: str, config,
             from .richhtml import has_rich_content
             rich = has_rich_content(b for page in pages for b in page) or bool(notes)
             plain_pages = _with_notes_section(pages, notes)
-            stream = serialize_pages(plain_pages, breaks)
+            stream = serialize_pages(_rtf_numbers(plain_pages) if fmt == "rtf" else
+                                     [with_numbers(page) for page in plain_pages], breaks)
             lib = native.lib()
             if fmt == "rtf":
                 data = lib.export_rtf(stream, title, ex.get("docx_font", "Calibri"),
@@ -305,14 +308,20 @@ class _DocxNotes:
         shutil.move(tmp, path)
 
 
-def _new_numbering(d, style: str):
-    """The id of a new numbered list that starts at 1. With only the style every numbered list of
+def _rtf_numbers(pages: list[list[Block]]) -> list[list[Block]]:
+    """The RTF writer gets the number of a numbered list item as its level."""
+    return [[replace(b, level=n) if b.kind == LIST_ITEM and b.flags & NUMBERED else b
+             for b, n in zip(page, list_numbers(page))] for page in pages]
+
+
+def _new_numbering(d, style: str, first: int = 1):
+    """The id of a new numbered list that starts at `first`. With only the style every numbered list of
     the file is one list: the second one went on with 4, 5, 6."""
     try:
         numbering = d.part.numbering_part.element
         used = d.styles[style].element.pPr.numPr.numId.val
         num = numbering.add_num(numbering.num_having_numId(used).abstractNumId.val)
-        num.add_lvlOverride(ilvl=0).add_startOverride(1)
+        num.add_lvlOverride(ilvl=0).add_startOverride(first)
         return num.numId
     except (AttributeError, KeyError, ValueError):
         log.debug("no numbering of its own for a list", exc_info=True)
@@ -348,7 +357,7 @@ def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gap
     fn = _DocxNotes(notes)
 
     numbers = iter(list_numbers([b for page in pages for b in page], gaps=False))
-    lists: dict[int, object] = {}                     # level -> the numbering its list uses
+    lists: dict[int, tuple] = {}                      # level -> its numbering and last number
     for pi, page in enumerate(pages):
         if pi and breaks:
             d.add_page_break()
@@ -371,10 +380,12 @@ def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gap
                 name = ("List Number" if b.flags & NUMBERED else "List Bullet") + deep
                 p = d.add_paragraph(style=name)
                 if b.flags & NUMBERED:
-                    if number == 1 or b.level not in lists:
-                        lists[b.level] = _new_numbering(d, name)
-                    if lists[b.level] is not None:
-                        p._p.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = lists[b.level]
+                    num_id, last = lists.get(b.level, (None, -1))
+                    if number != last + 1:
+                        num_id = _new_numbering(d, name, number)
+                    lists[b.level] = num_id, number
+                    if num_id is not None:
+                        p._p.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = num_id
                 _add_runs(p, b, fn)
                 if b.align in ("c", "r", "j"):
                     p.alignment = align_map[b.align]

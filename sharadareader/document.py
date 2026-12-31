@@ -59,7 +59,8 @@ class Block:
     # A part of one long paragraph or list item cut to keep the pages small (split_block): what
     # stood between it and the part before it, so that saving puts them together again.
     join: Optional[str] = None
-    # A numbered list that goes on from the page before: the number of this item.
+    # Numbered lists count by themselves. More than 0: a list starts here with this number.
+    # Less than 0: the list goes on from the page before, where this item was number -n.
     number: int = 0
 
     def set_text(self, text: str):
@@ -370,8 +371,8 @@ def split_pages(blocks: list[Block]) -> list[list[Block]]:
 def list_numbers(blocks: list[Block], gaps: bool = True) -> list[int]:
     """The number of every block in its numbered list (1 for the others): a list goes on while
     items follow each other without a blank line (gaps False: blank lines do not end it). Items
-    inside an item (level 1, 2...) have numbers of their own. Block.number is the number of the
-    first block when its list started on the page before."""
+    inside an item (level 1, 2...) have numbers of their own. Block.number says where a list
+    starts with another number than 1, or starts again."""
     out: list[int] = []
     counts: dict[int, int] = {}
     for i, b in enumerate(blocks):
@@ -383,9 +384,54 @@ def list_numbers(blocks: list[Block], gaps: bool = True) -> list[int]:
             for lv in [k for k in counts if k > b.level or (k == b.level and not numbered)]:
                 del counts[lv]
             if numbered:
-                n = counts[b.level] = counts[b.level] + 1 if b.level in counts else \
-                    (b.number if not i else 0) or 1
+                if b.number > 0:
+                    n = b.number
+                elif b.level in counts:
+                    n = counts[b.level] + 1
+                else:
+                    n = -b.number or 1
+                counts[b.level] = n
         out.append(n)
+    return out
+
+
+def list_starts(blocks: list[Block], first_only: bool = False) -> list[Block]:
+    """The numbers a file gives its list items (Block.number of every one) are kept only where a
+    list starts with another number or starts again; the others count by themselves, so a list
+    stays in order when it is edited. A list that goes on after a paragraph ("1. 2. text 3.")
+    keeps its number. first_only: only the first number of a list counts (Markdown)."""
+    counts: dict[int, int] = {}
+    for i, b in enumerate(blocks):
+        gap = bool(i and b.gap)
+        if b.kind != LIST_ITEM or gap:
+            counts.clear()
+        if b.kind != LIST_ITEM:
+            continue
+        numbered = bool(b.flags & NUMBERED)
+        for lv in [k for k in counts if k > b.level or (k == b.level and not numbered)]:
+            del counts[lv]
+        if not numbered:
+            b.number = 0
+            continue
+        usual = counts.get(b.level, 0) + 1
+        if first_only and usual > 1:
+            b.number = 0
+        counts[b.level] = b.number if b.number > 0 else usual
+        if b.number == usual and not (gap and not first_only):
+            b.number = 0
+    return blocks
+
+
+def with_numbers(blocks: list[Block]) -> list[Block]:
+    """The blocks with the numbers of numbered lists in their text ("3. words"), for braille,
+    speech and plain text, which write the text alone."""
+    out = []
+    for b, n in zip(blocks, list_numbers(blocks)):
+        if b.kind == LIST_ITEM and b.flags & NUMBERED and b.text and b.join is None:
+            runs = b.valid_runs()
+            b = replace(b, text=f"{n}. {b.text}", flags=b.flags & ~NUMBERED, number=0)
+            b.runs = [[f"{n}. ", 0], *runs] if runs else None
+        out.append(b)
     return out
 
 
@@ -516,8 +562,8 @@ def paginate_marked(blocks: list[Block], max_chars: int = 4000) -> list[tuple[li
                 if cur and max_chars > 0 and size + n > limit:
                     result.append((cur, cont))
                     cur, size, cont = [], 0, True
-                    if number > 1:
-                        b.number = number
+                    if number > 1 and b.number <= 0:
+                        b.number = -number
                 cur.append(b)
                 size += n
         result.append((cur, cont))
