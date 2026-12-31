@@ -15,6 +15,14 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   sample offer to configure the key.
 - **IBM Watson Text to Speech** voices (free Lite plan, 10,000 characters a month, with an API key;
   English and other languages, no Indian language).
+- **The Applications key (and Shift+F10 or a right click) opens a full menu in the document text**:
+  undo, cut, copy, paste, search the web, define, translate, transliterate, read aloud, footnote,
+  bookmark, where am I, page image, recognise, correct, and the Format and Navigate commands, with
+  their shortcut keys. On a page without text it offers to recognise it; with nothing open, to open
+  or scan. The menu opens at the cursor.
+- The lists have such a menu too: find results, bookmarks, footnotes and the elements list (go to,
+  delete, copy the line or all lines), the files to convert, the lists of boxes to tick, the lists to
+  choose from, the text windows and the page image.
 
 ### Changed
 - **The free voices that need no API key come first** in the Synthesizer list: Microsoft Windows
@@ -23,6 +31,8 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
 - The voices of an online service are remembered; they need not be loaded again every time.
 
 ### Fixed
+- The Applications key and Shift+F10 in the document text opened only the small menu of the text box
+  (copy, paste); the menu of Sharada Reader came with the mouse alone.
 - **An online voice that stopped half way lost everything it had read** (no internet, or the free
   requests of the day used up), so a long DAISY book could never be finished on a free tier. What was
   read is now kept for 7 days, and the next try goes on from there.

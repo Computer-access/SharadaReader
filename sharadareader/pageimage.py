@@ -16,6 +16,8 @@ from collections import OrderedDict
 
 import wx
 
+from . import ctxmenu
+
 log = logging.getLogger(__name__)
 
 RENDER_DPI = 150          # sharp enough at the width of half a window, quick to make
@@ -66,6 +68,7 @@ class PageImagePane(wx.ScrolledWindow):
         self.Bind(wx.EVT_KEY_DOWN, self._on_key)
         self.Bind(wx.EVT_MOUSEWHEEL, self._on_wheel)
         self.Bind(wx.EVT_LEFT_DOWN, lambda e: (self.SetFocus(), e.Skip()))
+        ctxmenu.bind(self, self._menu)
 
     # ------------------------------------------------------------------
     # which page
@@ -253,6 +256,14 @@ class PageImagePane(wx.ScrolledWindow):
     # ------------------------------------------------------------------
     # keys and mouse
     # ------------------------------------------------------------------
+    def _menu(self) -> list:
+        """The menu of the Applications key: the keys of the picture."""
+        seen = self.image is not None
+        return [("Zoom &in\t+", lambda: self.set_zoom(zoom_step(self.scale(), True)), seen),
+                ("Zoom &out\t-", lambda: self.set_zoom(zoom_step(self.scale(), False)), seen),
+                ("&Fit width\t0", lambda: self.set_zoom(0.0), seen), None,
+                ("&Back to the text\tEsc", self.back_to_text, self.back_to_text is not None)]
+
     def _on_key(self, evt):
         k = evt.GetKeyCode()
         mods = evt.GetModifiers()

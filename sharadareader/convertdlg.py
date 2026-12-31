@@ -12,9 +12,9 @@ from pathlib import Path
 
 import wx
 
-from . import convert, translit
+from . import convert, ctxmenu, translit
 from .config import APP_NAME, open_file, open_url
-from .dialogs import TextInfoDialog, add_field, run_with_progress
+from .dialogs import TextInfoDialog, add_field, run_with_progress, to_clipboard
 from .i18n import tr
 
 log = logging.getLogger(__name__)
@@ -207,6 +207,7 @@ class ConvertDialog(wx.Dialog):
         choose.Bind(wx.EVT_BUTTON, self._on_choose)
         self.other.Bind(wx.EVT_CHECKBOX, lambda e: self._enable())
         self.files.Bind(wx.EVT_KEY_DOWN, self._on_key)
+        ctxmenu.bind(self.files, self._file_menu)
         ok.Bind(wx.EVT_BUTTON, self._on_ok)
         self._enable()
         if self.files.GetCount():
@@ -219,6 +220,12 @@ class ConvertDialog(wx.Dialog):
     def _enable(self):
         on = self.other.GetValue()
         self.folder.Enable(on)
+
+    def _file_menu(self) -> list:
+        chosen = [self.files.GetString(i) for i in self.files.GetSelections()]
+        return [("&Add files...", lambda: self._on_add(None)),
+                ("&Remove\tDel", lambda: self._on_remove(None), bool(chosen)), None,
+                ("Copy the &path", lambda: to_clipboard("\n".join(chosen)), bool(chosen))]
 
     def _on_key(self, evt):
         if evt.GetKeyCode() == wx.WXK_DELETE:
