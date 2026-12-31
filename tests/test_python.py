@@ -631,6 +631,21 @@ class TranslitTests(unittest.TestCase):
             back = t(there, "devanagari", "auto" if key in SCRIPTS else key)
             self.assertEqual(back, text, key)
 
+    def test_letters_away_from_their_place(self):
+        """Letters Unicode puts elsewhere than Devanagari's, and two vowels side by side."""
+        from sharadareader.translit import transliterate as t
+        self.assertEqual(t("ಕೞ", "devanagari"), "कऴ")             # U+0CDE, old Kannada
+        self.assertEqual(t("ಕೞ", "iso"), "kaḻa")
+        self.assertEqual(t("कऴ", "kannada"), "ಕೞ")
+        self.assertEqual(t("ധൎമ്മം", "kannada"), "ಧರ್ಮ್ಮಂ")          # Malayalam dot reph
+        self.assertEqual(t("ಅಂತೱಕರಣ", "devanagari"), "अंतःकरण")
+        for word, iso in (("प्रउग", "pra:uga"), ("तितउ", "tita:u")):
+            self.assertEqual(t(word, "iso"), iso)
+            self.assertEqual(t(iso, "devanagari", "iso"), word)
+        self.assertEqual(t("वै", "iso"), "vai")
+        self.assertEqual(t("vai", "devanagari", "iso"), "वै")
+        self.assertEqual(t("note: iti", "devanagari", "iso"), "नॊतॆ: इति")
+
     def test_blocks_keep_formatting(self):
         from sharadareader.translit import transliterate_blocks
         b = [Block(PARAGRAPH, "ಕನ್ನಡ ನಾಡು", runs=[["ಕನ್ನಡ ", BOLD], ["ನಾಡು", 0]]),
@@ -682,6 +697,16 @@ class ConvertTests(unittest.TestCase):
         data = rtf.read_text("latin-1")
         self.assertIn("Nirmala UI;", data)
         self.assertNotIn("\\b \\fs36 kannada", data)       # the file name is no title
+        tex, _ = c.convert(str(src), "tex")                 # XeLaTeX: a font with the letters
+        data = tex.read_text("utf-8")
+        self.assertIn("ಕನ್ನಡ ನಾಡು", data)
+        self.assertRegex(data, r"\\setmainfont\[[^]]*Script=Kannada[^]]*\]\{Nirmala UI\}")
+        tex, _ = c.convert(str(src), "tex", str(self.dir / "deva.tex"), translit_to="devanagari")
+        self.assertIn("Script=Devanagari", tex.read_text("utf-8"))
+        plain = self.dir / "english.txt"
+        plain.write_bytes(b"Only English\n")
+        tex, _ = c.convert(str(plain), "tex")
+        self.assertNotIn("Nirmala", tex.read_text("utf-8"))
 
     def test_errors(self):
         c = self.convert
