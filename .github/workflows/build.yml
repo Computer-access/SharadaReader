@@ -50,8 +50,9 @@ jobs:
         env:
           PYTHONIOENCODING: utf-8
         run: |
-          .venv\Scripts\python tools\gui_fuzz.py 1
-          .venv\Scripts\python tools\gui_fuzz.py 2
+          .venv\Scripts\python tools\open_speed.py . --gui
+          .venv\Scripts\python tools\gui_fuzz.py 3
+          .venv\Scripts\python tools\gui_fuzz.py 4
           exit /b 0
 
   windows:

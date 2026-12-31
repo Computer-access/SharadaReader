@@ -3,7 +3,7 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
-## 5.3.0 - unreleased
+## 5.4.0 - 2027-01-01
 
 ### Added
 - **Configure API key** (Voice tab of Save text to audio and Save as DAISY book, one Tab after the
@@ -25,12 +25,42 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
   choose from, the text windows and the page image.
 
 ### Changed
+- **Files open faster.** Measured on the same computer, before and after:
+  - a text file of 3.4 MB without blank lines: 36 seconds, now 0.2;
+  - a Markdown list of 15,000 items: 19 seconds, now 0.4;
+  - a web page with only line breaks (3,000 lines): 9 seconds, now 0.2;
+  - a PDF page whose letters are drawn as outlines: 6 seconds, now 0.1; a map: 3.7, now 0.1;
+  - a Word file: about a third less.
+
+  A paragraph or a list longer than some pages is shown in pages of the usual size and saved as the one
+  paragraph it is. PDF pages with thousands of drawings no longer hold up the search for tables.
+- **PDF files and images are read in the background too**, like Word files: the window keeps answering
+  the keyboard and the screen reader, and after a second a window with a Stop button shows the
+  progress. The next page is read in advance in the background as well.
+- **Opening another document or closing one no longer waits for OCR**: while the next page of a
+  scanned book was being recognised, the window could stand still for up to half a minute.
+- A protected PDF says so when the password was not right.
 - **The free voices that need no API key come first** in the Synthesizer list: Microsoft Windows
   voices (OneCore and SAPI 5) and eSpeak NG; then the online services, those with a free allowance
   first. Keys and choices made in 5.2.0 stay as they are.
 - The voices of an online service are remembered; they need not be loaded again every time.
 
 ### Fixed
+- **Find, Find all, next heading, list or table and next footnote** went to the wrong place on another
+  page when that page had blank lines or a numbered list: the wrong words were selected.
+- **Changing a page** lost the blank lines before its first line when the file was saved. The last list
+  item of a page became an ordinary line ("4. text"), and the last line lost its alignment. Two tables
+  one below the other became one.
+- **Zoom, Font and Preferences** with unsaved changes on the page turned bold lines into headings, or
+  small headings into bold lines. A new colour theme counted as a change to save.
+- **Markdown**: a short line or one in capitals was taken for a heading and got "##" in the file when it
+  was saved; lists inside lists became flat; a line across the page (---), the facts at the top of a
+  file and headings underlined with === or --- were lost. Bold text over two lines is bold.
+- **RTF**: numbered lists became bullets when the file was opened and saved.
+- **Save as Word**: every numbered list went on with the numbers of the one before; each starts at 1 now,
+  and lists inside lists stay so.
+- Replace all in a scanned book is kept with its recognised pages, like other corrections.
+- Replace all in the document view of a long document could take minutes.
 - **Convert file into LaTeX**: a text in an Indian script now names a font that has its letters
   (Nirmala UI, or the font for Indian scripts in Preferences); XeLaTeX left those words out before.
 - **Transliterate**: the old Kannada letter ೞ, the Kannada jihvamuliya and upadhmaniya signs and the

@@ -37,6 +37,7 @@ def make(kind, n):
             out.append("## " + sent(3) if k < .15 else "- " + sent(5) if k < .3 else f"{rnd.randint(1,3)}. " + sent(4)
                        if k < .45 else "| a | b |\n| --- | --- |\n| " + sent(2) + " | c |" if k < .5 else
                        "**" + sent(2) + "** " + sent(9))
+            if out[-1].startswith("- ") and rnd.random() < .4: out.append("    - " + sent(3))
             out.append(rnd.choice(["", "", "\n"]))
         p.write_text("\n".join(out), "utf-8")
     elif kind == "html":
@@ -167,7 +168,7 @@ def step():
             d2 = importers.load_document(str(out), cfg)
             t1 = "".join("".join(b.plain().split()) for p in f.doc.pages for b in p.blocks or [])
             t2 = "".join("".join(b.plain().split()) for p in d2.pages for b in p.blocks or [])
-            if t1 != t2 and fmt != "src-md":
+            if t1 != t2 and not (fmt == "src-txt" and any(b.flags & 8 and b.kind == LIST_ITEM for p in f.doc.pages for b in p.blocks or [])):
                 k = next((i for i, (x, y) in enumerate(zip(t1, t2)) if x != y), min(len(t1), len(t2)))
                 errors.append(f"save {fmt}: text differs at {k}: {t1[k-20:k+30]!r} / {t2[k-20:k+30]!r}")
     return op
