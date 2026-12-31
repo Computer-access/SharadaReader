@@ -74,6 +74,19 @@ jobs:
           set /p LOUIS=<data\liblouis\VERSION.txt
           echo liblouis %LOUIS% in data\liblouis
 
+      - name: Opening speed (temporary)
+        shell: cmd
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          git fetch --depth 1 origin main
+          git worktree add old FETCH_HEAD
+          xcopy /e /i /q build old\build
+          set SHARADA_NATIVE_PATH=
+          .venv\Scripts\python -c "import pymupdf,wx,inspect,pymupdf.table as t; print(pymupdf.__version__, wx.version()); print(inspect.getsource(t.find_tables)); print(inspect.getsource(t.make_edges)); print(inspect.getsource(pymupdf.utils.get_label))"
+          .venv\Scripts\python tools\open_speed.py old --gui
+          .venv\Scripts\python tools\open_speed.py . --gui
+
       - name: Tests
         shell: cmd
         env:
