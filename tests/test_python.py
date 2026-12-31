@@ -3374,6 +3374,28 @@ class MarkdownAndListTests(unittest.TestCase):
             self.assertEqual(said, ["1. one", "2. two", "text", "3. three", "dot"])
         self.assertEqual(blocks[0].text, "one", "the document itself is not changed")
 
+    def test_changed_lists_are_counted_again(self):
+        from copy import deepcopy
+        from sharadareader.document import list_numbers, renumber
+        item = lambda t, n=0, lv=0: Block(LIST_ITEM, t, lv, flags=8, number=n)
+        old = [item("one"), item("two"), Block(PARAGRAPH, "text"), item("three", 3), item("four"), item("five")]
+
+        def after(change):
+            new = deepcopy(old)
+            for b, n in zip(new, list_numbers(new)):
+                b.number = n if b.kind == LIST_ITEM else 0
+            change(new)
+            return [n for b, n in zip(new, list_numbers(renumber(old, new))) if b.kind == LIST_ITEM]
+
+        self.assertEqual(after(lambda b: None), [1, 2, 3, 4, 5])
+        self.assertEqual(after(lambda b: b.pop(0)), [1, 3, 4, 5])
+        self.assertEqual(after(lambda b: b.pop(3)), [1, 2, 3, 4])
+        self.assertEqual(after(lambda b: b.pop(4)), [1, 2, 3, 4])
+        self.assertEqual(after(lambda b: b.insert(4, item("new", 4))), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(after(lambda b: b.insert(5, Block(PARAGRAPH, "x"))), [1, 2, 3, 4, 5])
+        self.assertEqual(after(lambda b: b.insert(0, item("new", 1))), [1, 2, 3, 3, 4, 5])
+        self.assertEqual(after(lambda b: b.pop(2)), [1, 2, 3, 4, 5])
+
     def test_word_counts_as_word_does(self):
         import docx
         d = docx.Document()

@@ -422,6 +422,48 @@ def list_starts(blocks: list[Block], first_only: bool = False) -> list[Block]:
     return blocks
 
 
+def renumber(old: list[Block], new: list[Block]) -> list[Block]:
+    """`new` are the blocks of a page read back after it was changed, with the numbers that stand
+    in the text as Block.number. A list keeps the number it starts with ("3." after a paragraph);
+    where items were put in or taken out, they are counted again."""
+    items: list[tuple[Block, int, int]] = []     # numbered items of old: block, number, its list's first
+    firsts: dict[int, int] = {}                  # level -> index in items of the first of its list
+    for i, (b, n) in enumerate(zip(old, list_numbers(old))):
+        if b.kind != LIST_ITEM or (i and b.gap):
+            firsts.clear()
+        if b.kind != LIST_ITEM:
+            continue
+        numbered = bool(b.flags & NUMBERED)
+        for lv in [k for k in firsts if k > b.level or (k == b.level and not numbered)]:
+            del firsts[lv]
+        if numbered:
+            if b.number > 0 or b.level not in firsts:
+                firsts[b.level] = len(items)
+            items.append((b, n, firsts[b.level]))
+    where = {(b.text, b.level): k for k, (b, _n, _f) in reversed(list(enumerate(items)))}
+    kept = {(b.text, b.level) for b in new if b.kind == LIST_ITEM}
+    levels: set[int] = set()                     # the levels with a list that goes on
+    for i, b in enumerate(new):
+        if b.kind != LIST_ITEM or (i and b.gap):
+            levels.clear()
+        if b.kind != LIST_ITEM:
+            continue
+        numbered = bool(b.flags & NUMBERED)
+        levels = {lv for lv in levels if lv < b.level or (lv == b.level and numbered)}
+        if not numbered:
+            continue
+        k = where.get((b.text, b.level))
+        if b.level in levels:                    # inside a list only a number the document gave stays
+            if k is None or items[k][0].number <= 0 or items[k][0].number != b.number:
+                b.number = 0
+        elif k is not None and items[k][2] != k:
+            first = items[k][2]
+            if not any((o.text, o.level) in kept for o, _n, _f in items[first:k]):
+                b.number = items[first][1]       # all items above it were taken out
+        levels.add(b.level)
+    return list_starts(new)
+
+
 def with_numbers(blocks: list[Block]) -> list[Block]:
     """The blocks with the numbers of numbered lists in their text ("3. words"), for braille,
     speech and plain text, which write the text alone."""

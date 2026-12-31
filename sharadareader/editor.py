@@ -14,7 +14,7 @@ from ctypes import wintypes
 import wx
 
 from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, MAX_GAP, NUMBERED, PARAGRAPH, TABLE,
-                       UNDERLINE, Block, list_numbers, list_starts)
+                       UNDERLINE, Block, list_numbers, renumber)
 
 BULLET = "• "
 # list items are indented (tenths of a millimetre); a numbered item is told from a paragraph that
@@ -499,40 +499,8 @@ class PageView:
             blocks[-1].gap = gap
             spans.append((start, start + len(line), len(blocks) - 1))
         flush_table(len(value))
-        self._keep_starts(blocks)
+        renumber(self.blocks, blocks)
         return blocks, spans
-
-    def _keep_starts(self, blocks: list[Block]):
-        """Block.number of the numbered items read back from the text (it holds the number that
-        stands there now): kept where a list starts with that number, not where items were put in
-        or taken out; those are counted again."""
-        def numbered(b):
-            return b.kind == LIST_ITEM and b.flags & NUMBERED
-
-        old = [b for b in self.blocks if numbered(b)]
-        was = {(b.text, b.level): k for k, b in reversed(list(enumerate(old)))}
-        counts = list_numbers(self.blocks)
-        shown = [n for b, n in zip(self.blocks, counts) if numbered(b)]
-        first = [k == 0 or shown[k] != shown[k - 1] + 1 for k in range(len(old))]
-        texts: set[tuple[str, int]] = set()
-        before = None
-        for i, b in enumerate(blocks):
-            if b.kind != LIST_ITEM or (i and b.gap):
-                before = None                            # the list ends here
-            if not numbered(b):
-                continue
-            k = was.get((b.text, b.level))
-            if before is not None and b.level in before:
-                # inside a list only a number that the document gave stays
-                if k is None or old[k].number <= 0 or old[k].number != b.number:
-                    b.number = 0
-            elif k is not None and not first[k] and (old[k - 1].text, old[k - 1].level) not in texts:
-                while k > 0 and not first[k]:            # the item above was taken out
-                    k -= 1
-                b.number = shown[k]
-            before = {lv for lv in before or () if lv <= b.level} | {b.level}
-            texts.add((b.text, b.level))
-        list_starts(blocks)
 
     @staticmethod
     def _list_level(attr: wx.TextAttr) -> int:
