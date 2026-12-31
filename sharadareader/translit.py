@@ -180,6 +180,7 @@ _SPECIAL_IN: dict[str, list[int]] = {
     "ൽ": [0x32, VIRAMA], "ൾ": [0x33, VIRAMA], "ൿ": [0x15, VIRAMA],
     "ൔ": [0x2E, VIRAMA], "ൕ": [0x2F, VIRAMA], "ൖ": [0x34, VIRAMA],
     "\u0D4E": [0x30, VIRAMA],                 # Malayalam dot reph
+    "\u0904": ["\u0904"], "\u093A": ["\u093A"], "\u093B": ["\u093B"],   # no other script has them: kept
     "\u0CDE": [0x34],                        # Kannada ೞ (Unicode calls it FA)
     "\u0CF1": [VISARGA], "\u0CF2": [VISARGA],  # Kannada jihvamuliya, upadhmaniya
     "ಀ": [],                                 # Kannada sign spacing candrabindu: dropped
@@ -388,6 +389,9 @@ def _roman_to_items(text: str, scheme: str) -> list:
         hit = None
         for size in range(min(longest, n - i), 0, -1):
             val = table.get(low[i:i + size])
+            if (scheme == "itrans" and low[i:i + size] in ("LLi", "LLI") and not consonant
+                    and i and low[i - 1].isalpha()):
+                val = None                      # "haLLi" is ಹಳ್ಳಿ; vocalic L is in "kLLipta"
             if val is not None:
                 hit = (size, val)
                 break
@@ -404,8 +408,12 @@ def _roman_to_items(text: str, scheme: str) -> list:
             continue
         size, val = hit
         if (scheme == "iast" and val == [(_C, 0x33)]
-                and not (i + size < n and low[i + size] in "aāiīuūeoṛṝ")):
-            val = [(_V, V_L)]                   # IAST ḷ: vocalic L unless a vowel follows
+                and not (i + size < n and low[i + size] in "aāiīuūeoṛṝ")
+                and (out[-1] != 0x33 if consonant else
+                     not (i and (low[i - 1].isalpha() or unicodedata.combining(low[i - 1]))))):
+            # IAST writes vocalic L and the consonant ಳ alike. It is the vowel after another
+            # consonant (kḷpta) and at the start of a word (ḷkāra), not in haḷḷi or bāḷ
+            val = [(_V, V_L)]
         for kind, off in val:
             if kind == _C:
                 if consonant:

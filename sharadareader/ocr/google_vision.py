@@ -1,6 +1,7 @@
 """Google Cloud Vision OCR (needs the user's own API key)."""
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import logging
@@ -81,6 +82,8 @@ class GoogleVisionEngine(OcrEngine):
             raise OcrError(f"Google Vision error {exc.code}: {detail or exc.reason}") from exc
         except urllib.error.URLError as exc:
             raise OcrError(f"Cannot reach Google Vision: {exc.reason}") from exc
+        except (http.client.HTTPException, OSError) as exc:
+            raise OcrError("Cannot reach Google Vision: the connection was cut off.") from exc
         res = (data.get("responses") or [{}])[0]
         if "error" in res:
             raise OcrError("Google Vision: " + res["error"].get("message", "unknown error"))

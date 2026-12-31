@@ -11,6 +11,7 @@ the engine.
 from __future__ import annotations
 
 import gzip
+import http.client
 import io
 import json
 import logging
@@ -49,7 +50,8 @@ def _png(image, max_side: int) -> bytes:
     return buf.getvalue()
 
 
-RETRY_CODES = (429, 500, 502, 503, 504, 529)       # 529: Claude is overloaded
+CUT_OFF = -1                                        # the connection ended before the answer
+RETRY_CODES = (429, 500, 502, 503, 504, 529, CUT_OFF)   # 529: Claude is overloaded
 
 
 def _http(req: urllib.request.Request, service: str, timeout: int = 120, cancel=None,
@@ -96,6 +98,10 @@ def _http_once(req: urllib.request.Request, service: str, timeout: int = 120) ->
         raise err from exc
     except urllib.error.URLError as exc:
         raise OcrError(f"Cannot reach {service}: {exc.reason}") from exc
+    except (http.client.HTTPException, OSError) as exc:     # cut off in the middle: ask again
+        err = OcrError(f"Cannot reach {service}: the connection was cut off.")
+        err.status = CUT_OFF
+        raise err from exc
 
 
 def _languages(config) -> list[str]:

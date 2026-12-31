@@ -8,7 +8,7 @@ import html
 import re
 
 from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK, TABLE,
-                       UNDERLINE, Block)
+                       UNDERLINE, Block, clean)
 
 ALIGN_CSS = {"c": "center", "r": "right", "j": "justify"}
 _BREAKS = str.maketrans({"\v": "\n", "\u2028": "\n", "\u2029": "\n", "\r": None})
@@ -17,7 +17,7 @@ _BREAKS = str.maketrans({"\v": "\n", "\u2028": "\n", "\u2029": "\n", "\r": None}
 def _soft_breaks(text: str) -> str:
     """A vertical tab or a Unicode line separator is a line break (<br>), never a character a
     screen reader reads aloud as "vertical tab"."""
-    return text.translate(_BREAKS)
+    return clean(text.translate(_BREAKS))
 
 
 def _inline(text: str, flags: int) -> str:

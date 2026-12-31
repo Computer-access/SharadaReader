@@ -155,9 +155,11 @@ class _Jaws:
 class Sapi:
     def __init__(self):
         self.voice = None
+        self.default = None
         try:
             import win32com.client  # type: ignore
             self.voice = win32com.client.Dispatch("SAPI.SpVoice")
+            self.default = self.voice.Voice            # the voice chosen in Windows
         except Exception:
             log.info("SAPI not available", exc_info=True)
 
@@ -181,6 +183,8 @@ class Sapi:
                     if toks.Item(i).GetDescription() == voice:
                         self.voice.Voice = toks.Item(i)
                         break
+            elif self.default is not None:       # automatic: not the voice of the last page read
+                self.voice.Voice = self.default
             self.voice.Rate = max(-10, min(10, int(rate)))
             self.voice.Volume = max(0, min(100, int(volume)))
         except Exception:

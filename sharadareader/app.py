@@ -61,6 +61,7 @@ class ReadAloud:
         self.active = self.paused = self.turning = False
         self.queue: list[tuple[int, int]] = []
         self.started = 0.0
+        self.waiting = False            # the page reached is still being recognised (OCR)
 
     @property
     def sapi(self):
@@ -69,10 +70,6 @@ class ReadAloud:
     def toggle(self):
         if self.f.doc_mode and not self.active:
             self.start()
-            return
-        if not self.sapi.ok:
-            wx.MessageBox("The Windows speech engine (SAPI) is not available.", APP_NAME,
-                          wx.ICON_WARNING, self.f)
             return
         if self.active:
             self.paused = not self.paused
@@ -90,11 +87,15 @@ class ReadAloud:
         if view.placeholder or not self.f.doc:
             self.f.announce("Nothing to read on this page.")
             return
+        if not self.sapi.ok:
+            wx.MessageBox("The Windows speech engine (SAPI) is not available.", APP_NAME,
+                          wx.ICON_WARNING, self.f)
+            return
         caret = view.caret() if from_index is None else from_index
         value = view.value()
         self._choose_voice(value)
         self.queue = [(s, l) for s, l in native.lib().split_sentences(value) if s + l > caret]
-        self.active, self.paused = True, False
+        self.active, self.paused, self.waiting = True, False, False
         self.f.set_message("Reading aloud. F5 pauses, Escape stops.")
         self._next()
 
@@ -113,22 +114,30 @@ class ReadAloud:
             self.f.speaker.apply_settings()
 
     def _next(self):
-        view = self.f.view
-        if not self.queue:
-            doc = self.f.doc
-            if doc and self.f.page_index < doc.page_count - 1:
+        view, doc = self.f.view, self.f.doc
+        while not self.queue:                    # the next page that has something to read
+            if self.waiting:                     # it was reached before: its text has come, or never will
+                self.waiting = False
+            elif doc and self.f.page_index < doc.page_count - 1:
                 self.turning = True
-                self.f.go_to_page(self.f.page_index + 1, announce=False)
-                self.turning = False
-                value = view.value()
-                self.queue = native.lib().split_sentences(value) if not view.placeholder else []
-                if not self.queue:
-                    self._next() if self.f.page_index < doc.page_count - 1 else self.stop()
+                try:
+                    self.f.go_to_page(self.f.page_index + 1, announce=False)
+                finally:
+                    self.turning = False
+                if self._recognising():          # do not run past a scanned page: wait for its text
+                    self.waiting = True
+                    self.started = time.monotonic()
+                    self.f.set_message("Reading waits until the text of this page is recognised")
+                    self.timer.Start(300)
                     return
             else:
                 self.stop()
                 self.f.set_message("End of document")
                 return
+            if not view.placeholder:
+                value = view.value()
+                self._choose_voice(value)        # the page can be in another script
+                self.queue = native.lib().split_sentences(value)
         s, l = self.queue.pop(0)
         text = view.value()[s:s + l]
         sp = self.f.config["speech"]
@@ -140,8 +149,25 @@ class ReadAloud:
         self.started = time.monotonic()
         self.timer.Start(120)
 
+    def _recognising(self) -> bool:
+        """The page shown has no text yet and gets it by itself (a scanned page)."""
+        f = self.f
+        page = f.doc.pages[f.page_index]
+        return bool(page.needs_ocr and page.has_image and
+                    (f._auto_ocr_on() or f._ocr_working_on == f.page_index or
+                     f.page_index in f._ocr_queue))
+
     def _tick(self, evt):
         if not self.active or self.paused:
+            return
+        if self.waiting:
+            busy = self.f.ocr_thread and self.f.ocr_thread.is_alive()
+            if self._recognising() and (busy or time.monotonic() - self.started < 5):
+                if busy:
+                    self.started = time.monotonic()
+                return
+            self.timer.Stop()
+            self._next()
             return
         if time.monotonic() - self.started < 0.25:
             return
@@ -153,7 +179,7 @@ class ReadAloud:
         if self.active:
             self.timer.Stop()
             self.sapi.stop()
-            self.active = self.paused = False
+            self.active = self.paused = self.waiting = False
             self.f.set_message("Reading stopped")
 
 
@@ -1909,14 +1935,18 @@ class MainFrame(wx.Frame):
             f |= native.FIND_NO_DIACRITIC
         return f
 
+    def _regex(self):
+        st = self.find_state
+        try:
+            return re.compile(st.text if not st.whole_word else rf"\b(?:{st.text})\b",
+                              0 if st.match_case else re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Invalid regular expression: {exc}") from exc
+
     def _matches(self, text: str):
         st = self.find_state
         if st.regex:
-            pat = st.text if not st.whole_word else rf"\b(?:{st.text})\b"
-            try:
-                rx = re.compile(pat, 0 if st.match_case else re.IGNORECASE)
-            except re.error as exc:
-                raise ValueError(f"Invalid regular expression: {exc}") from exc
+            rx = self._regex()
             return [(m.start(), m.end() - m.start()) for m in rx.finditer(text) if m.end() > m.start()]
         return self.lib.find_all(text, st.text, self._find_flags())
 
@@ -2078,10 +2108,12 @@ class MainFrame(wx.Frame):
     def _replacement(self, text: str, start: int, length: int) -> str:
         st = self.find_state
         if st.regex:
-            rx = re.compile(st.text, 0 if st.match_case else re.IGNORECASE)
-            m = rx.match(text, start, start + length)
+            m = self._regex().match(text, start)
             if m:
-                return m.expand(st.replace)
+                try:
+                    return m.expand(st.replace)
+                except (re.error, IndexError) as exc:        # "\\2" with one group in the pattern
+                    raise ValueError(f"Invalid replacement: {exc}") from exc
         return st.replace
 
     def replace_one(self):
@@ -2089,12 +2121,13 @@ class MainFrame(wx.Frame):
             text = self.docview.call("flat")
             a, b = self.docview.call("selection")
             try:
-                ms = self._matches(text)
+                found = a != b and (a, b - a) in self._matches(text)
+                rep = self._replacement(text, a, b - a) if found else ""
             except ValueError as exc:
                 wx.MessageBox(str(exc), "Replace", wx.ICON_ERROR, self)
                 return
-            if a != b and (a, b - a) in ms:
-                self.docview.call("replace", [[a, b - a, self._replacement(text, a, b - a)]])
+            if found:
+                self.docview.call("replace", [[a, b - a, rep]])
                 self.update_title()
             self.find_next(False)
             return
@@ -2103,21 +2136,21 @@ class MainFrame(wx.Frame):
         if self.view.placeholder:
             return
         try:
-            ms = self._matches(value)
+            found = a != b and (a, b - a) in self._matches(value)
+            rep = self._replacement(value, a, b - a) if found else ""
         except ValueError as exc:
             wx.MessageBox(str(exc), "Replace", wx.ICON_ERROR, self)
             return
-        if a != b and (a, b - a) in ms:
-            rep = self._replacement(value, a, b - a)
+        if found:
             self.view.ctrl.Replace(self.view.to_ctrl(a, value), self.view.to_ctrl(b, value), rep)
             self.view.dirty = True
             self.view.set_caret(a + len(rep))
         self.find_next(False)
 
     def _replace_in_text(self, text: str) -> tuple[str, int]:
-        ms = self._matches(text)
+        ms, before = self._matches(text), text
         for s, l in reversed(ms):
-            text = text[:s] + self._replacement(text, s, l) + text[s + l:]
+            text = text[:s] + self._replacement(before, s, l) + text[s + l:]
         return text, len(ms)
 
     def replace_all(self):
@@ -2126,12 +2159,11 @@ class MainFrame(wx.Frame):
         if self.doc_mode:
             try:
                 text = self.docview.call("flat")
-                ms = self._matches(text)
+                todo = [[s, l, self._replacement(text, s, l)] for s, l in self._matches(text)]
             except ValueError as exc:
                 wx.MessageBox(str(exc), "Replace", wx.ICON_ERROR, self)
                 return
-            total = self.docview.call("replace", [[s, l, self._replacement(text, s, l)]
-                                                  for s, l in ms]) if ms else 0
+            total = self.docview.call("replace", todo) if todo else 0
             self.update_title()
             self.announce(f"{total} replacement{'s' if total != 1 else ''} made")
             wx.MessageBox(f"{total} replacement(s) made.", "Replace all", wx.ICON_INFORMATION, self)

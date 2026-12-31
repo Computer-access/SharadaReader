@@ -1131,7 +1131,8 @@ class OcrConfigDialog(wx.Dialog):
         try:
             text = run_with_progress(self, "Chrome OCR", "Recognising a test image",
                                      lambda prog, cancel: engine.recognize(img))
-            how = ("Chrome text detector" if chrome_ocr.ChromeOcrEngine._detector_supported
+            how = ("Chrome's own OCR" if chrome_ocr.ScreenAi.available() else
+                   "Chrome text detector" if chrome_ocr.ChromeOcrEngine._detector_supported
                    else "Windows OCR engine")
             wx.MessageBox(f"Works ({how}). Recognised text:\n{text.strip()}", "Chrome OCR",
                           wx.ICON_INFORMATION, self)
@@ -1532,11 +1533,12 @@ class PreferencesDialog(wx.Dialog):
                                   sp["use_screen_reader"])
         self.self_voice = self._check(p, ps, "Speak announcements with the &built-in voice",
                                       sp["self_voicing"])
-        self.voice = add_field(p, ps, "&Voice:", lambda: wx.Choice(p, choices=voices or ["(default)"]))
-        if sp.get("voice") in voices:
-            self.voice.SetStringSelection(sp["voice"])
-        else:
-            self.voice.SetSelection(0)
+        self._voices = [""] + list(voices)              # "": automatic
+        if sp.get("voice") and sp["voice"] not in voices:
+            self._voices.append(sp["voice"])            # not installed now; the choice is kept
+        self.voice = add_field(p, ps, "&Voice:", lambda: wx.Choice(p, choices=[
+            "Automatic (a voice for the language of the page)"] + self._voices[1:]))
+        self.voice.SetSelection(self._voices.index(sp.get("voice") or ""))
         self.rate = add_field(p, ps, "Speech &rate (-10 to 10):", lambda: wx.Slider(
             p, value=int(sp["rate"]), minValue=-10, maxValue=10, style=wx.SL_LABELS))
         self.volume = add_field(p, ps, "Vo&lume:", lambda: wx.Slider(
@@ -1723,8 +1725,7 @@ class PreferencesDialog(wx.Dialog):
         v["word_wrap"] = self.wrap.GetValue()
         sp["use_screen_reader"] = self.use_sr.GetValue()
         sp["self_voicing"] = self.self_voice.GetValue()
-        voice = self.voice.GetStringSelection()
-        sp["voice"] = "" if voice == "(default)" else voice
+        sp["voice"] = self._voices[max(0, self.voice.GetSelection())]
         sp["rate"], sp["volume"] = self.rate.GetValue(), self.volume.GetValue()
         sp["highlight_reading"] = self.highlight.GetValue()
         ex["include_page_breaks"] = self.breaks.GetValue()
