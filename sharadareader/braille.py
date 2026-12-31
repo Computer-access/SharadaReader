@@ -18,7 +18,7 @@ from pathlib import Path
 
 from . import native
 from .config import PROGRAM_DIR
-from .document import PAGE_BREAK, PARAGRAPH, Block, serialize
+from .document import PAGE_BREAK, PARAGRAPH, Block, rejoin, serialize
 
 log = logging.getLogger(__name__)
 
@@ -430,7 +430,8 @@ def braille_blocks(pages: list[list[Block]], labels: list | None, cfg: dict) -> 
         label = labels[i] if i < len(labels) else str(i + 1)
         if i and label is not None:
             flat.append(Block(PAGE_BREAK, label))
-        flat.extend(_nfc(b, no_danda_space) for b in page if b.kind != PAGE_BREAK)
+        flat.extend(b for b in page if b.kind != PAGE_BREAK)
+    flat = [b if b.kind == PAGE_BREAK else _nfc(b, no_danda_space) for b in rejoin(flat)]
     # the blank lines that usually separate paragraphs; more than that is a section break
     gaps = Counter(b.gap for k, b in enumerate(flat)
                    if k and b.kind != PAGE_BREAK and flat[k - 1].kind != PAGE_BREAK)

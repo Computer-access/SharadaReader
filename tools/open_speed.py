@@ -37,6 +37,9 @@ def make_texts(out: Path):
                                                  for _ in range(6000)) + "</body></html>",
         "line-breaks.html": "<html><body>" + "<br>".join(sentence(12, both) for _ in range(3000)) +
                             "</body></html>",
+        "table-3000-rows.html": "<table>" + "".join(
+            "<tr>" + "".join(f"<td>{sentence(3, both)}</td>" for _ in range(6)) + "</tr>"
+            for _ in range(3000)) + "</table>",
     }
     for name, text in files.items():
         (out / name).write_text(text, "utf-8")
@@ -80,7 +83,7 @@ def make_pdfs(out: Path):
     for i in range(10):
         page = art.new_page(width=a4[0], height=a4[1])
         shape = page.new_shape()
-        for _ in range(6000):
+        for _ in range(3000):
             x, y = random.uniform(40, 550), random.uniform(400, 800)
             if random.random() < 0.5:
                 shape.draw_line((x, y), (x + random.uniform(-9, 9), y + random.uniform(-9, 9)))
@@ -103,20 +106,79 @@ def make_pdfs(out: Path):
     body(page, 18)
     save(grid, "graph-paper.pdf")
 
+    outlines = pymupdf.open()                    # letters drawn as outlines, 1 drawing a letter
+    for i in range(10):
+        page = outlines.new_page(width=a4[0], height=a4[1])
+        shape = page.new_shape()
+        for k in range(2500):
+            x, y = 60 + k % 60 * 8, 60 + k // 60 * 15
+            shape.draw_curve((x, y), (x + 2, y - 4), (x + 5, y))
+            shape.draw_line((x + 5, y), (x + 5, y + 6))
+            shape.finish(fill=(0, 0, 0), width=0.1)
+        shape.commit()
+        page.insert_text((60, 780), sentence(12), fontsize=11)
+    save(outlines, "outlined-letters.pdf")
+
+    plan = pymupdf.open()                        # a map: separate lines all over the page
+    for i in range(3):
+        page = plan.new_page(width=a4[0], height=a4[1])
+        shape = page.new_shape()
+        for _ in range(2500):
+            x, y = random.uniform(40, 540), random.uniform(60, 780)
+            dx, dy = random.choice(((10, 0), (0, 10)))
+            shape.draw_line((x, y), (x + dx, y + dy))
+            shape.finish(width=0.3)
+        shape.commit()
+        body(page, 10)
+    save(plan, "map.pdf")
+
+    # a large book in Indian scripts with its font, 3000 pages, as exported by Word
+    font = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts" / "Nirmala.ttc"
+    if not font.exists():
+        font = font.with_name("Nirmala.ttf")
+    if font.exists():
+        part = pymupdf.open()                    # 30 pages, put 100 times into one book: one font
+        for i in range(30):
+            page = part.new_page(width=a4[0], height=a4[1])
+            page.insert_font("F0", fontfile=str(font))
+            for k in range(40):
+                page.insert_text((60, 70 + k * 17), sentence(8, INDIAN), fontname="F0", fontsize=12)
+            if i % 3 == 0:
+                page.draw_line((60, 760), (200, 760))
+        part = pymupdf.open("pdf", part.tobytes(garbage=4))
+        kannada = pymupdf.open()
+        for _ in range(100):
+            kannada.insert_pdf(part)
+        kannada.set_toc([[1, f"Chapter {i // 30 + 1}", i + 1] for i in range(0, 3000, 30)])
+        kannada.set_page_labels([{"startpage": 0, "prefix": "", "style": "r", "firstpagenum": 1},
+                                 {"startpage": 20, "prefix": "", "style": "D", "firstpagenum": 1}])
+        save(kannada, "kannada-sanskrit-3000-pages.pdf")
+
     from PIL import Image
     import io
     noise = Image.effect_noise((1240, 1754), 60).resize((2480, 3508))
-    scans = pymupdf.open()
+    scans, images = pymupdf.open(), []
     for i in range(60):
         buf = io.BytesIO()
         noise.rotate(i, fillcolor=255).save(buf, "JPEG", quality=60)
+        images.append(buf.getvalue())
+    for i in range(1200):                        # 1200 pages, every image stored on its own page
         page = scans.new_page(width=a4[0], height=a4[1])
-        page.insert_image(page.rect, stream=buf.getvalue())
-    save(scans, "scanned-60-pages.pdf")
+        page.insert_image(page.rect, stream=images[i % 60])
+        if i % 2:
+            page.insert_text((290, 830), str(i + 1), fontsize=9)       # a typed page number
+    save(scans, "scanned-1200-pages.pdf")
+    ocr = pymupdf.open()                         # scans with a hidden text layer (OCR done before)
+    for i in range(300):
+        page = ocr.new_page(width=a4[0], height=a4[1])
+        page.insert_image(page.rect, stream=images[i % 60])
+        for k in range(45):
+            page.insert_text((60, 70 + k * 16), sentence(9), fontsize=11, render_mode=3)
+    save(ocr, "scan-with-text-300-pages.pdf")
 
 
 def samples() -> list[Path]:
-    done = SAMPLES / "made-1"
+    done = SAMPLES / "made-2"
     if not done.exists():
         random.seed(7)
         SAMPLES.mkdir(parents=True, exist_ok=True)
@@ -135,7 +197,7 @@ def main():
     from sharadareader import config, importers
     cfg = config.Config(Path(os.environ["SHARADA_HOME"]) / "c.json")
     print(f"version {config.APP_VERSION} in {root}")
-    print(f"{'file':24}{'MB':>7}{'pages':>7}{'open':>9}{'1st page':>10}{'2nd page':>10}{'largest':>10}")
+    print(f"{'file':33}{'MB':>7}{'pages':>7}{'open':>9}{'1st page':>10}{'2nd page':>10}{'largest':>10}")
     for f in files:
         t0 = time.perf_counter()
         doc = importers.load_document(str(f), cfg)
@@ -145,7 +207,7 @@ def main():
         if doc.page_count > 1:
             doc.ensure_page(1)
         t3 = time.perf_counter()
-        print(f"{f.name:24}{f.stat().st_size / 1e6:7.1f}{doc.page_count:7}{t1 - t0:8.2f}s{t2 - t1:9.2f}s"
+        print(f"{f.name:33}{f.stat().st_size / 1e6:7.1f}{doc.page_count:7}{t1 - t0:8.2f}s{t2 - t1:9.2f}s"
               f"{t3 - t2:9.2f}s{len(first.text()):10}", flush=True)
         doc.close()
     if "--gui" in sys.argv:
@@ -155,7 +217,6 @@ def main():
 def gui(cfg, files):
     """Opens each file in the window. "stuck" is the longest time in which no event was handled:
     a screen reader gets no answer then, and Windows says "not responding" after 5 seconds."""
-    import threading
     import wx
     from sharadareader.app import MainFrame
     app = wx.App(False)
@@ -174,38 +235,37 @@ def gui(cfg, files):
     frame.Bind(wx.EVT_TIMER, tick, timer)
     timer.Start(20)
 
-    def settle(seconds):
-        end = time.perf_counter() + seconds
-        while time.perf_counter() < end:
-            app.Yield(True)
-            time.sleep(0.005)
+    def fresh():
+        beat.update(at=time.perf_counter(), worst=0.0)
 
-    settle(1)
-    print(f"\n{'in the window':24}{'opened in':>11}{'stuck':>9}{'next page':>11}{'caret move':>12}")
-    for f in files:
-        tick()
-        beat["worst"] = 0.0
-        t0 = time.perf_counter()
-        frame.open_path(str(f))
-        t1 = time.perf_counter()
-        settle(1.0)
-        tick()
-        stuck = beat["worst"]
-        frame.go_to_page(1)
-        t2 = time.perf_counter()
-        settle(0.5)
-        t3 = time.perf_counter()
-        frame.view.set_caret(10)
-        frame.update_status()
-        t4 = time.perf_counter()
-        print(f"{f.name:24}{t1 - t0:10.2f}s{stuck:8.2f}s{t2 - t1 - 1:10.2f}s{(t4 - t3) * 1000:10.0f}ms",
-              flush=True)
-    timer.Stop()
-    frame.close_document()
-    frame.Destroy()
-    threading.Timer(20, os._exit, (0,)).start()
-    app.Yield(True)
-    os._exit(0)
+    def steps():
+        yield 1500
+        print(f"\n{'in the window':33}{'opened in':>11}{'stuck':>9}{'next page':>11}{'caret':>8}")
+        for f in files:
+            fresh()
+            t0 = time.perf_counter()
+            frame.open_path(str(f))
+            took = time.perf_counter() - t0
+            yield 1500                             # what runs after opening counts as well
+            stuck = beat["worst"]
+            t1 = time.perf_counter()
+            frame.go_to_page(1)
+            page = time.perf_counter() - t1
+            yield 500
+            t2 = time.perf_counter()
+            frame.view.set_caret(10)
+            frame.update_status()
+            caret = time.perf_counter() - t2
+            print(f"{f.name:33}{took:10.2f}s{stuck:8.2f}s{page:10.2f}s{caret * 1000:6.0f}ms", flush=True)
+        os._exit(0)
+
+    walk = steps()
+
+    def go():
+        wx.CallLater(next(walk), go)
+
+    wx.CallAfter(go)
+    app.MainLoop()
 
 
 if __name__ == "__main__":

@@ -113,12 +113,13 @@ def block_display_text(b: Block, plain_lines: bool = False, number: int = 1) -> 
 
 def list_numbers(blocks: list[Block]) -> list[int]:
     """The number of every block in its numbered list (1 for the others): a list goes on
-    while numbered items follow each other without a blank line."""
+    while numbered items follow each other without a blank line. Block.number is the number of
+    the first one when the list started on the page before."""
     out, n = [], 0
     for i, b in enumerate(blocks):
         numbered = b.kind == LIST_ITEM and bool(b.flags & NUMBERED)
         n = n + 1 if numbered and i and out and blocks[i - 1].kind == LIST_ITEM and \
-            blocks[i - 1].flags & NUMBERED and not b.gap else 1
+            blocks[i - 1].flags & NUMBERED and not b.gap else (b.number if not i else 0) or 1
         out.append(n)
     return out
 

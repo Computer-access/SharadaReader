@@ -91,6 +91,19 @@ class OpenCancelled(Exception):
     pass
 
 
+class PasswordNeeded(DocumentError):
+    """A protected PDF: open it again with its password (wrong: the one given did not fit)."""
+
+    def __init__(self, wrong: bool = False):
+        super().__init__("This PDF is protected.")
+        self.wrong = wrong
+
+
+# MuPDF must not be used by two threads at the same time, not even for two different files: every
+# PDF has this one lock (Document.lock)
+_PDF_LOCK = threading.RLock()
+
+
 def _pymupdf():
     import pymupdf
     return pymupdf
@@ -98,10 +111,12 @@ def _pymupdf():
 
 def load_document(path: str, config, password_cb: Optional[Callable[[], Optional[str]]] = None,
                   progress: Optional[Callable[..., None]] = None,
-                  cancel: Optional["threading.Event"] = None) -> Document:
+                  cancel: Optional["threading.Event"] = None,
+                  password: Optional[str] = None) -> Document:
     """Read a document. progress(done, total) and cancel (a threading.Event: OpenCancelled
     is raised once it is set) are used by the Word reader, the one that can take long; the
-    other formats are read at once."""
+    other formats are read at once. A protected PDF needs password_cb (asked for the password)
+    or password; without them PasswordNeeded is raised."""
     p = Path(path)
     if not p.exists():
         raise DocumentError(f"File not found: {path}")
@@ -110,7 +125,7 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
     page_chars = int(config["general"].get("page_chars", 4000))
     try:
         if ext in PDF_EXT:
-            doc = _load_pdf(p, config, password_cb)
+            doc = _load_pdf(p, config, password_cb, password)
         elif ext in WORD_EXT:
             blocks, title, notes = _docx_blocks(p, progress, cancel)
             doc = _from_blocks(p, "docx", blocks, title, page_chars)
@@ -187,26 +202,59 @@ def text_page_blocks(text: str) -> list[Block]:
 # ----------------------------------------------------------------------
 # PDF
 # ----------------------------------------------------------------------
-def _load_pdf(p: Path, config, password_cb) -> Document:
+def _load_pdf(p: Path, config, password_cb, password: Optional[str] = None) -> Document:
+    with _PDF_LOCK:
+        return _open_pdf(p, config, password_cb, password)
+
+
+def _page_labels(rules, count: int) -> list[str]:
+    """The printed number of every page ("iv", "12", "A-3") from the PDF's page label rules
+    (pymupdf Document.get_page_labels()). Asking every page for its label loads the page and
+    reads the rules again each time, which made a book of thousands of pages slow to open."""
+    out = [""] * count
+    rules = sorted((r for r in rules or [] if isinstance(r, dict)),
+                   key=lambda r: int(r.get("startpage", 0)))
+    for k, rule in enumerate(rules):
+        start = max(0, int(rule.get("startpage", 0)))
+        end = min(count, int(rules[k + 1].get("startpage", 0)) if k + 1 < len(rules) else count)
+        prefix, style = str(rule.get("prefix") or ""), str(rule.get("style") or "")
+        first = int(rule.get("firstpagenum") or 1)
+        for i in range(start, end):
+            n = first + i - start
+            if style == "D":
+                number = str(n)
+            elif style in ("r", "R"):
+                number = roman(n) if style == "r" else roman(n).upper()
+            elif style in ("a", "A") and n > 0:            # a..z, then aa, bb, cc (PDF 12.4.2)
+                number = chr(ord(style) + (n - 1) % 26) * ((n - 1) // 26 + 1)
+            else:
+                number = ""
+            out[i] = prefix + number
+    return out
+
+
+def _open_pdf(p: Path, config, password_cb, password) -> Document:
     pymupdf = _pymupdf()
     pdf = pymupdf.open(str(p))
-    if pdf.needs_pass:
+    if pdf.needs_pass and not (password is not None and pdf.authenticate(password)):
         while True:
-            pw = password_cb() if password_cb else None
+            if password_cb is None:
+                pdf.close()
+                raise PasswordNeeded(wrong=password is not None)
+            pw = password_cb()
             if pw is None:
                 pdf.close()
                 raise OpenCancelled()
             if pdf.authenticate(pw):
                 break
     detect_tables = bool(config["general"].get("detect_pdf_tables", True))
-    pages = []
-    for i in range(pdf.page_count):
-        label = ""
-        try:
-            label = pdf[i].get_label() or ""
-        except Exception:
-            pass
-        pages.append(Page(blocks=None, has_image=True, label=label))
+    count = pdf.page_count
+    try:
+        labels = _page_labels(pdf.get_page_labels(), count)
+    except Exception:  # noqa: BLE001 - a damaged label list: no labels
+        log.debug("page labels not read", exc_info=True)
+        labels = [""] * count
+    pages = [Page(blocks=None, has_image=True, label=label) for label in labels]
 
     def loader(index: int) -> list[Block]:
         fonts: set[str] = set()
@@ -238,7 +286,8 @@ def _load_pdf(p: Path, config, password_cb) -> Document:
     meta["pages"] = pdf.page_count
     meta["encrypted"] = bool(pdf.is_encrypted)
     return Document(path=str(p), kind="pdf", title=meta.get("title", "") or p.stem, pages=pages,
-                    metadata=meta, loader=loader, image_renderer=renderer, closer=pdf.close)
+                    metadata=meta, loader=loader, image_renderer=renderer, closer=pdf.close,
+                    lock=_PDF_LOCK)
 
 
 def _scan_with_little_text(page, text: str) -> bool:
@@ -330,6 +379,57 @@ def _pdf_footnotes(recs, body: float, page_h: float):
     return refs, out, note_recs
 
 
+MANY_DRAWINGS = 400      # a page with more vector graphics than this: only what can be a table's lines
+MANY_LINES = 600         # more lines than this that do not line up are a map or a chart
+
+
+def _table_line(drawing: dict) -> bool:
+    """Can this drawing be a line or a box of a table? Not a letter drawn as an outline, a dot, a
+    slanted line or a curve of a picture."""
+    r = drawing["rect"]
+    if max(r.width, r.height) < 8:
+        return False
+    for item in drawing["items"]:
+        if item[0] in ("re", "qu"):
+            return True
+        if item[0] == "l":
+            dx, dy = abs(item[1].x - item[2].x), abs(item[1].y - item[2].y)
+            if min(dx, dy) <= 1 and max(dx, dy) >= 8:
+                return True
+    return False
+
+
+def _lined_up(drawings) -> bool:
+    """The lines of a table share a few columns and rows; those of a map start anywhere."""
+    if len(drawings) <= MANY_LINES:
+        return True
+    xs = {round(d["rect"].x0) for d in drawings}
+    ys = {round(d["rect"].y0) for d in drawings}
+    return min(len(xs), len(ys)) <= 100
+
+
+def _page_tables(page) -> list:
+    """The tables of a PDF page, found by their lines. MuPDF compares every drawing of the page
+    with every other one, so a page with thousands of them (letters drawn as outlines, maps,
+    charts) took it many seconds, and it reads all the letters of a page with no line at all."""
+    drawings = page.get_drawings()
+    if not drawings:
+        return []
+    if len(drawings) > MANY_DRAWINGS:
+        drawings = [d for d in drawings if _table_line(d)]
+        if len(drawings) < 2 or not _lined_up(drawings):
+            log.debug("page %d: no table looked for (%d lines)", page.number + 1, len(drawings))
+            return []
+    if page.rotation:                    # MuPDF turns the page first: these would not fit any more
+        found = page.find_tables()
+    else:
+        try:
+            found = page.find_tables(paths=drawings)
+        except TypeError:                # an older PyMuPDF
+            found = page.find_tables()
+    return found.tables if found else []
+
+
 def pdf_page_blocks(pdf, index: int, detect_tables: bool = True,
                     fonts_out: Optional[set] = None,
                     notes_out: Optional[dict] = None) -> list[Block]:
@@ -338,7 +438,7 @@ def pdf_page_blocks(pdf, index: int, detect_tables: bool = True,
     tables = []
     if detect_tables and hasattr(page, "find_tables"):
         try:
-            for t in page.find_tables().tables:
+            for t in _page_tables(page):
                 rows = [[(c or "").replace("\n", " ").strip() for c in r] for r in t.extract()]
                 rows = [r for r in rows if any(r)]
                 if len(rows) >= 2 and max(len(r) for r in rows) >= 2:
@@ -433,6 +533,26 @@ def _xp(el, path: str) -> list:
         from lxml import etree
         fn = _XPATHS[path] = etree.XPath(path, namespaces={"w": W_NS, "mc": MC_NS})
     return fn(el)
+
+
+def _quick_docx_xpath():
+    """python-docx's own lookups (the runs of a paragraph, the text of a run) compile their XPath
+    on every call as well, which was a third of the time a Word file took: they keep it now."""
+    from docx.oxml.ns import nsmap
+    from docx.oxml.xmlchemy import BaseOxmlElement
+    from lxml import etree
+    if getattr(BaseOxmlElement.xpath, "kept", False):
+        return
+    kept: dict[str, object] = {}
+
+    def xpath(self, xpath_str: str):
+        fn = kept.get(xpath_str)
+        if fn is None:
+            fn = kept[xpath_str] = etree.XPath(xpath_str, namespaces=nsmap)
+        return fn(self)
+
+    xpath.kept = True
+    BaseOxmlElement.xpath = xpath
 
 
 def _docx_unwrap(body):
@@ -607,6 +727,7 @@ def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    _quick_docx_xpath()
     d = docx.Document(str(p))
     styles = _DocxStyles(d)
     try:

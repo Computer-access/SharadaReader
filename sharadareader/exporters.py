@@ -9,7 +9,8 @@ from pathlib import Path
 from . import native
 from .ocr.indic import language_tag
 from .document import (BOLD, EMPTY_LINE, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK,
-                       PARAGRAPH, TABLE, UNDERLINE, Block, serialize_pages, xml_text)
+                       PARAGRAPH, TABLE, UNDERLINE, Block, rejoin_pages, serialize_pages,
+                       xml_text)
 
 log = logging.getLogger(__name__)
 
@@ -141,6 +142,8 @@ def export(pages: list[list[Block]], path: str, fmt: str, title: str, config,
     source = {"encoding", "newline"} of the opened file for the src-* formats."""
     ex = config["export"]
     breaks = bool(ex.get("include_page_breaks", True))
+    if fmt.startswith("src-") or (not breaks and fmt not in ("brf", "ubrl")):
+        pages = rejoin_pages(pages)            # a long paragraph shown as several parts is one again
     sample = " ".join(b.plain() for page in pages for b in page)[:20000]
     lang = ex.get("html_lang", "auto")
     if not lang or lang == "auto":

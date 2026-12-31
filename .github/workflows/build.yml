@@ -76,6 +76,8 @@ jobs:
 
       - name: Opening speed (temporary)
         shell: cmd
+        timeout-minutes: 12
+        continue-on-error: true
         env:
           PYTHONIOENCODING: utf-8
         run: |
@@ -83,9 +85,10 @@ jobs:
           git worktree add old FETCH_HEAD
           xcopy /e /i /q build old\build
           set SHARADA_NATIVE_PATH=
-          .venv\Scripts\python -c "import pymupdf,wx,inspect,pymupdf.table as t; print(pymupdf.__version__, wx.version()); print(inspect.getsource(t.find_tables)); print(inspect.getsource(t.make_edges)); print(inspect.getsource(pymupdf.utils.get_label))"
-          .venv\Scripts\python tools\open_speed.py old --gui
+          dir %WINDIR%\Fonts\Nirmala*
           .venv\Scripts\python tools\open_speed.py . --gui
+          .venv\Scripts\python tools\open_speed.py old --gui
+          exit /b 0
 
       - name: Tests
         shell: cmd

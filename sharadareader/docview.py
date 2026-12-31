@@ -25,7 +25,7 @@ from pathlib import Path
 import wx
 
 from .document import (BOLD, HEADING, LIST_ITEM, MAX_GAP, NUMBERED, PAGE_BREAK, PARAGRAPH,
-                       RUN_FLAGS, TABLE, Block)
+                       RUN_FLAGS, TABLE, Block, group_runs)
 from .richhtml import blocks_to_html, notes_html
 
 log = logging.getLogger(__name__)
@@ -110,17 +110,11 @@ def exact_runs(pieces) -> tuple[str, list[list] | None, int]:
         for ch in str(text):
             chars.append((" " if ch == " " else ("" if ch == "\r" else ch), f))
     chars = [(c, f) for c, f in chars if c]
-    while chars and chars[0][0] in " \n\t":
-        chars.pop(0)
+    start = next((i for i, (c, _) in enumerate(chars) if c not in " \n\t"), len(chars))
+    chars = chars[start:]
     while chars and chars[-1][0] in " \n\t":
         chars.pop()
-    text = "".join(c for c, _ in chars)
-    runs: list[list] = []
-    for ch, f in chars:
-        if runs and runs[-1][1] == f:
-            runs[-1][0] += ch
-        else:
-            runs.append([ch, f])
+    text, runs = group_runs(chars)
     kinds = {f for t, f in runs if t.strip()}
     if len(kinds) <= 1:
         return text, None, (kinds.pop() if kinds else 0)
@@ -758,7 +752,7 @@ class DocView:
         self.dirty = False
         self.caret_info = ""
         self.page = 1
-        self.pages = max(1, len(page_starts or {}) or 1)
+        self.pages = max([1, *(page_starts or {}).values()])
         self._keys = keys
         import html as _html
         page = ("<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
