@@ -9,8 +9,8 @@ from pathlib import Path
 from . import native
 from .ocr.indic import language_tag
 from .document import (BOLD, EMPTY_LINE, HEADING, ITALIC, LIST_ITEM, NUMBERED, PAGE_BREAK,
-                       PARAGRAPH, TABLE, UNDERLINE, Block, rejoin_pages, serialize_pages,
-                       xml_text)
+                       PARAGRAPH, TABLE, UNDERLINE, Block, list_numbers, rejoin_pages,
+                       serialize_pages, xml_text)
 
 log = logging.getLogger(__name__)
 
@@ -65,8 +65,8 @@ def source_text(pages: list[list[Block]], markdown: bool = False, keep_gaps: boo
     the text file had (Block.gap), instead of one blank line between paragraphs."""
     out: list[str] = []
     prev = None
-    number = 0
-    for b in (b for page in pages for b in page):
+    flat = [b for page in pages for b in page]
+    for b, number in zip(flat, list_numbers(flat, gaps=False)):
         if b.kind == PAGE_BREAK:
             continue
         if b.kind == TABLE and b.rows:
@@ -84,7 +84,6 @@ def source_text(pages: list[list[Block]], markdown: bool = False, keep_gaps: boo
                 (_md_inline(b) if markdown else b.text).replace("\n", " ")
         elif b.kind == LIST_ITEM:
             body = _md_inline(b) if markdown else b.text
-            number = number + 1 if prev == LIST_ITEM else 1
             numbered = re.match(r"^\s*(\d+|[a-zA-Z]|[ivxIVX]+)[.)]\s", b.text)
             if numbered:
                 text = body
@@ -92,6 +91,7 @@ def source_text(pages: list[list[Block]], markdown: bool = False, keep_gaps: boo
                 text = f"{number}. {body}"
             else:
                 text = "- " + body
+            text = "    " * b.level + text              # an item inside another item
         else:
             text = _md_inline(b) if markdown else b.text
         if out and keep_gaps:
@@ -305,6 +305,20 @@ class _DocxNotes:
         shutil.move(tmp, path)
 
 
+def _new_numbering(d, style: str):
+    """The id of a new numbered list that starts at 1. With only the style every numbered list of
+    the file is one list: the second one went on with 4, 5, 6."""
+    try:
+        numbering = d.part.numbering_part.element
+        used = d.styles[style].element.pPr.numPr.numId.val
+        num = numbering.add_num(numbering.num_having_numId(used).abstractNumId.val)
+        num.add_lvlOverride(ilvl=0).add_startOverride(1)
+        return num.numId
+    except (AttributeError, KeyError, ValueError):
+        log.debug("no numbering of its own for a list", exc_info=True)
+        return None
+
+
 def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gaps=False):
     """keep_gaps: the empty paragraphs (Block.gap) of an opened Word document, saved again."""
     import docx
@@ -333,6 +347,8 @@ def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gap
     d.core_properties.language = lang
     fn = _DocxNotes(notes)
 
+    numbers = iter(list_numbers([b for page in pages for b in page], gaps=False))
+    lists: dict[int, object] = {}                     # level -> the numbering its list uses
     for pi, page in enumerate(pages):
         if pi and breaks:
             d.add_page_break()
@@ -340,6 +356,7 @@ def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gap
             if keep_gaps and b.gap > 0 and b.kind != PAGE_BREAK and (bi or pi):
                 for _ in range(b.gap):
                     d.add_paragraph()             # the document's blank lines
+            number = next(numbers)
             if b.kind == PAGE_BREAK:
                 d.add_page_break()
             elif b.kind == HEADING:
@@ -350,7 +367,14 @@ def _export_docx(pages, path, title, ex, breaks, lang="en", notes=None, keep_gap
                     p = d.add_heading(xml_text(b.text), level=max(1, min(9, b.level or 1)))
                 p.alignment = align_map.get(b.align, WD_ALIGN_PARAGRAPH.LEFT)
             elif b.kind == LIST_ITEM:
-                p = d.add_paragraph(style="List Number" if b.flags & NUMBERED else "List Bullet")
+                deep = f" {min(3, b.level + 1)}" if b.level else ""       # Word has three depths
+                name = ("List Number" if b.flags & NUMBERED else "List Bullet") + deep
+                p = d.add_paragraph(style=name)
+                if b.flags & NUMBERED:
+                    if number == 1 or b.level not in lists:
+                        lists[b.level] = _new_numbering(d, name)
+                    if lists[b.level] is not None:
+                        p._p.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = lists[b.level]
                 _add_runs(p, b, fn)
                 if b.align in ("c", "r", "j"):
                     p.alignment = align_map[b.align]

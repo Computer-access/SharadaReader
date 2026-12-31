@@ -118,6 +118,7 @@ jobs:
         run: |
           for /f "delims=" %%M in ('msys2 -c "cygpath -w /mingw64/bin"') do set "PATH=%%M;%PATH%"
           call test.cmd
+          if errorlevel 1 ( type test_output.txt & exit /b 1 )
 
       - name: NSIS
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'

@@ -171,6 +171,6 @@ def html_document(blocks: list[Block], title: str, lang: str, font: str, size: i
 def has_rich_content(blocks) -> bool:
     """Inline formatting or numbered lists, which only the Python writers keep."""
     for b in blocks:
-        if b.valid_runs() or (b.kind == LIST_ITEM and b.flags & NUMBERED):
+        if b.valid_runs() or (b.kind == LIST_ITEM and (b.flags & NUMBERED or b.level)):
             return True
     return False

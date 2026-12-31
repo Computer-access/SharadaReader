@@ -101,7 +101,7 @@ SHARADA_API char *sharada_export_rtf(const char *blocks, const char *title,
     int in_list = 0;
     for (size_t i = 0; i < bl.count; i++) {
         sharada_block *b = &bl.items[i];
-        if (b->type != 'L') in_list = 0;
+        if (b->type != 'L' || !(b->flags & SHARADA_FLAG_NUMBERED)) in_list = 0;
         switch (b->type) {
         case 'H': {
             int lv = b->level < 1 ? 1 : (b->level > 6 ? 6 : b->level);
@@ -113,8 +113,17 @@ SHARADA_API char *sharada_export_rtf(const char *blocks, const char *title,
             break;
         }
         case 'L':
-            (void)in_list;
-            in_list = 1;
+            if (b->flags & SHARADA_FLAG_NUMBERED) {  /* as WordPad writes a numbered list */
+                in_list++;
+                sb_printf(&o, "\\pard\\plain\\af1{\\pntext\\f0 %d.\\tab}{\\*\\pn\\pnlvlbody\\pnf0"
+                              "\\pnindent360\\pnstart%d\\pndec{\\pntxta.}}\\fi-360\\li720\\sa60\\fs%d",
+                          in_list, in_list, fs);
+                rtf_align(&o, b->align);
+                sb_putc(&o, ' ');
+                rtf_escape(&o, b->text);
+                sb_puts(&o, "\\par\n");
+                break;
+            }
             sb_printf(&o, "\\pard\\plain\\af1\\fi-360\\li720\\sa60\\fs%d", fs);
             rtf_align(&o, b->align);
             sb_puts(&o, " \\bullet\\tab ");

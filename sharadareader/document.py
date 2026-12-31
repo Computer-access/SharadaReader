@@ -367,6 +367,28 @@ def split_pages(blocks: list[Block]) -> list[list[Block]]:
     return pages
 
 
+def list_numbers(blocks: list[Block], gaps: bool = True) -> list[int]:
+    """The number of every block in its numbered list (1 for the others): a list goes on while
+    items follow each other without a blank line (gaps False: blank lines do not end it). Items
+    inside an item (level 1, 2...) have numbers of their own. Block.number is the number of the
+    first block when its list started on the page before."""
+    out: list[int] = []
+    counts: dict[int, int] = {}
+    for i, b in enumerate(blocks):
+        if b.kind != LIST_ITEM or (gaps and i and b.gap):
+            counts.clear()
+        n = 1
+        if b.kind == LIST_ITEM:
+            numbered = bool(b.flags & NUMBERED)
+            for lv in [k for k in counts if k > b.level or (k == b.level and not numbered)]:
+                del counts[lv]
+            if numbered:
+                n = counts[b.level] = counts[b.level] + 1 if b.level in counts else \
+                    (b.number if not i else 0) or 1
+        out.append(n)
+    return out
+
+
 CUT_FACTOR = 3          # a paragraph, or a list, longer than this many pages' text is cut
 
 
@@ -485,10 +507,7 @@ def paginate_marked(blocks: list[Block], max_chars: int = 4000) -> list[tuple[li
         cur: list[Block] = []
         cont = False
         size = 0
-        number = 0                             # of the item before, in a numbered list
-        for whole in page:
-            numbered = whole.kind == LIST_ITEM and bool(whole.flags & NUMBERED)
-            number = (number + 1 if number and not whole.gap else 1) if numbered else 0
+        for whole, number in zip(page, list_numbers(page)):
             for b in split_block(whole, max_chars):
                 n = len(b.plain())
                 # a list stays on one page unless it is far longer than a page
@@ -497,7 +516,7 @@ def paginate_marked(blocks: list[Block], max_chars: int = 4000) -> list[tuple[li
                 if cur and max_chars > 0 and size + n > limit:
                     result.append((cur, cont))
                     cur, size, cont = [], 0, True
-                    if numbered and number > 1:
+                    if number > 1:
                         b.number = number
                 cur.append(b)
                 size += n

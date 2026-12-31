@@ -3289,6 +3289,71 @@ class BlankLineTests(unittest.TestCase):
                          [(LIST_ITEM, "one", "l"), (LIST_ITEM, "two", "l"), (PARAGRAPH, "last", "c")])
 
 
+class MarkdownAndListTests(unittest.TestCase):
+    """What is in a Markdown, RTF or Word file is not changed by opening and saving it."""
+
+    MD = ("---\ntitle: A book\n---\n\nIntroduction\n\nA long paragraph follows the short line, which is "
+          "no heading of this file.\n\nCHAPTER\n\n- a\n    - b\n        - c\n- d\n\ntext\n\n1. one\n2. two\n"
+          "    - deep\n3. three\n\ntext **bold\nover lines** end\n\n---\n\nIn\n1986. A great year\n")
+
+    def setUp(self):
+        self.cfg = Config(TMP / "lists.json")
+        self.cfg["export"]["include_page_breaks"] = False
+
+    def test_markdown_stays_as_it_was(self):
+        path = TMP / "same.md"
+        path.write_text(self.MD, "utf-8")
+        doc = importers.load_document(str(path), self.cfg)
+        blocks = doc.pages[0].blocks
+        self.assertFalse([b.text for b in blocks if b.kind == HEADING], "nothing is guessed")
+        self.assertEqual([(b.text, b.level) for b in blocks if b.kind == LIST_ITEM],
+                         [("a", 0), ("b", 1), ("c", 2), ("d", 0), ("one", 0), ("two", 0), ("deep", 1), ("three", 0)])
+        out = TMP / "same-saved.md"
+        exporters.export([blocks], str(out), "src-md", "t", self.cfg, source={"newline": "\n"})
+        self.assertEqual(out.read_text("utf-8"), self.MD)
+
+    def test_underlined_headings(self):
+        got = importers.markdown_to_blocks("Title\n=====\n\nPart\n---\n\ntwo\nlines\n---\n")
+        self.assertEqual([(b.kind, b.text, b.level) for b in got], [
+            (HEADING, "Title", 1), (HEADING, "Part", 2), (PARAGRAPH, "two\nlines", 0), (PARAGRAPH, "---", 0)])
+
+    def test_rtf_keeps_numbered_lists(self):
+        blocks = [Block(HEADING, "Head", 1), Block(PARAGRAPH, "short bold", flags=BOLD),
+                  Block(LIST_ITEM, "one", flags=8), Block(LIST_ITEM, "two", flags=8), Block(LIST_ITEM, "dot"),
+                  Block(PARAGRAPH, "End of the text.")]
+        out = TMP / "numbers.rtf"
+        for fmt in ("rtf", "src-rtf"):
+            exporters.export([blocks], str(out), fmt, "t", self.cfg)
+            again = importers.load_document(str(out), self.cfg).pages[0].blocks
+            self.assertEqual([(b.kind, b.text, b.flags) for b in again], [(b.kind, b.text, b.flags) for b in blocks])
+        word = (r"{\rtf1\ansi{\listtext\pard\plain 2.\tab}\pard\plain \ls1\ilvl0 second\par"
+                r"{\listtext\pard\plain\f2 o\tab}\pard\plain \ls2\ilvl1 round\par"
+                r"{\listtext\pard\plain b)\tab}\pard\plain \ls3 letter\par}")
+        out.write_text(word, "ascii")
+        again = importers.load_document(str(out), self.cfg).pages[0].blocks
+        self.assertEqual([(b.kind, b.text, b.flags) for b in again],
+                         [(LIST_ITEM, "second", 8), (LIST_ITEM, "round", 0), (LIST_ITEM, "letter", 8)])
+
+    def test_word_lists_start_at_one(self):
+        import docx
+        from docx.oxml.ns import qn
+        item = lambda t, lv=0: Block(LIST_ITEM, t, lv, flags=8)
+        blocks = [item("a"), item("b"), item("b1", 1), item("c"), Block(PARAGRAPH, "between"), item("d"), item("e")]
+        out = TMP / "numbers.docx"
+        exporters.export([blocks], str(out), "docx", "t", self.cfg)
+        ids = [p._p.pPr.numPr.numId.val for p in docx.Document(str(out)).paragraphs if p._p.pPr is not None
+               and p._p.pPr.numPr is not None]
+        self.assertEqual(len(ids), 6)
+        self.assertEqual((ids[0], ids[4]), (ids[3], ids[5]))
+        self.assertNotEqual(ids[0], ids[4], "the second list starts at 1 again")
+        numbering = docx.Document(str(out)).part.numbering_part.element
+        starts = numbering.findall(".//" + qn("w:startOverride"))
+        self.assertEqual({s.get(qn("w:val")) for s in starts}, {"1"})
+        again = importers.load_document(str(out), self.cfg).pages[0].blocks
+        self.assertEqual([(b.kind, b.text, b.level, b.flags) for b in again],
+                         [(b.kind, b.text, b.level, b.flags) for b in blocks])
+
+
 class LongTextTests(unittest.TestCase):
     """Texts with very long paragraphs open quickly: they are shown in pages of the usual size,
     and saving puts everything back as it was."""
@@ -3499,6 +3564,7 @@ class OpenInWindowTests(unittest.TestCase):
             f.ocr_pages([0], auto=True)
             time.sleep(0.2)
             t = time.monotonic()
+            self.wx.MessageBox = lambda *a, **k: self.wx.YES        # stop OCR and close
             f.open_path(str(self._text()))
             self.assertLess(time.monotonic() - t, 5, "the window waited for the page being recognised")
             self.assertIn("Paragraph 1", f.view.value())
@@ -3545,7 +3611,7 @@ class PdfSpeedTests(unittest.TestCase):
             pdf.new_page()
         pdf.set_page_labels([{"startpage": 0, "prefix": "", "style": "R", "firstpagenum": 2},
                              {"startpage": 6, "prefix": "B", "style": "D", "firstpagenum": 1},
-                             {"startpage": 9, "prefix": "", "style": "a", "firstpagenum": 1}])
+                             {"startpage": 19, "prefix": "", "style": "a", "firstpagenum": 3}])
         pdf.save(str(path))
         want = [p.get_label() for p in pdf]
         pdf.close()

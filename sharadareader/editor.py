@@ -14,7 +14,7 @@ from ctypes import wintypes
 import wx
 
 from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, MAX_GAP, NUMBERED, PARAGRAPH, TABLE,
-                       UNDERLINE, Block)
+                       UNDERLINE, Block, list_numbers)
 
 BULLET = "• "
 # list items are indented (tenths of a millimetre); a numbered item is told from a paragraph that
@@ -109,19 +109,6 @@ def block_display_text(b: Block, plain_lines: bool = False, number: int = 1) -> 
     if b.kind == LIST_ITEM:
         return (f"{number}. " if b.flags & NUMBERED else BULLET) + text
     return text
-
-
-def list_numbers(blocks: list[Block]) -> list[int]:
-    """The number of every block in its numbered list (1 for the others): a list goes on
-    while numbered items follow each other without a blank line. Block.number is the number of
-    the first one when the list started on the page before."""
-    out, n = [], 0
-    for i, b in enumerate(blocks):
-        numbered = b.kind == LIST_ITEM and bool(b.flags & NUMBERED)
-        n = n + 1 if numbered and i and out and blocks[i - 1].kind == LIST_ITEM and \
-            blocks[i - 1].flags & NUMBERED and not b.gap else (b.number if not i else 0) or 1
-        out.append(n)
-    return out
 
 
 def display_texts(blocks: list[Block]) -> list[str]:
@@ -222,7 +209,10 @@ class PageView:
         self.parent.Refresh()
         self._plain_typing()
         if self.ctrl.GetLastPosition() > 0:
+            changed = self.ctrl.IsModified()
             self.ctrl.SetStyle(0, self.ctrl.GetLastPosition(), wx.TextAttr(fg, bg))
+            if not changed:                      # new colours are no change of the text to save
+                self.ctrl.DiscardEdits()
         self.ctrl.Refresh()
 
     def _plain_typing(self):
@@ -256,7 +246,7 @@ class PageView:
                               bool(b.flags & UNDERLINE))
         attr = wx.TextAttr(fg, bg, font)
         attr.SetRightIndent(0)              # not a continuation line (see CONTINUATION_INDENT)
-        attr.SetLeftIndent(LIST_INDENT if b.kind == LIST_ITEM else 0)
+        attr.SetLeftIndent(LIST_INDENT * (1 + b.level) if b.kind == LIST_ITEM else 0)
         attr.SetLineSpacing(LINE_SPACING)
         attr.SetAlignment(ALIGN_TO_WX.get(b.align if b.kind != TABLE else "l",
                                           wx.TEXT_ALIGNMENT_LEFT))
@@ -487,11 +477,11 @@ class PageView:
             number = NUMBER_PREFIX.match(text)
             if line.startswith(BULLET) or line.startswith("•"):
                 item = text.lstrip("•").lstrip()
-                blocks.append(Block(LIST_ITEM, item, 0, align))
+                blocks.append(Block(LIST_ITEM, item, self._list_level(attr), align))
                 self._set_runs(blocks[-1], self._runs(start + len(text) - len(item), item, value))
             elif number and attr.HasLeftIndent() and attr.GetLeftIndent() > 0:
                 item = text[number.end():]
-                blocks.append(Block(LIST_ITEM, item, 0, align, NUMBERED))
+                blocks.append(Block(LIST_ITEM, item, self._list_level(attr), align, NUMBERED))
                 self._set_runs(blocks[-1], self._runs(start + number.end(), item, value))
             elif size > self.base_size and bold:
                 blocks.append(Block(HEADING, text.strip(), self._level_for(size), align))
@@ -504,6 +494,12 @@ class PageView:
             spans.append((start, start + len(line), len(blocks) - 1))
         flush_table(len(value))
         return blocks, spans
+
+    @staticmethod
+    def _list_level(attr: wx.TextAttr) -> int:
+        """How deep a list item is inside other items, from its indent."""
+        indent = attr.GetLeftIndent() if attr.HasLeftIndent() else 0
+        return max(0, min(8, round(indent / LIST_INDENT) - 1))
 
     @staticmethod
     def _set_runs(block: Block, runs: list[list]):

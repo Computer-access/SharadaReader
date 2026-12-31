@@ -934,7 +934,10 @@ def _docx_paragraph(para, text: str, d=None, styles: "_DocxStyles | None" = None
     if numbered or ("list" in sl and sl != "list paragraph" and num_id != ["0"]):
         if d is not None and _docx_numbered(para, d, styles):
             flags |= NUMBERED
-        b = Block(LIST_ITEM, text, 0, align, flags)
+        ilvl = _xp(para._p, "./w:pPr/w:numPr/w:ilvl/@w:val")
+        deep = int(ilvl[0]) if ilvl and ilvl[0].isdigit() else \
+            int(sl[-1]) - 1 if sl[-2:] in (" 2", " 3", " 4", " 5") else 0
+        b = Block(LIST_ITEM, text, min(8, deep), align, flags)
     else:
         b = Block(PARAGRAPH, text, 0, align, flags)
     b.runs = _docx_runs(para, text)
@@ -944,7 +947,50 @@ def _docx_paragraph(para, text: str, d=None, styles: "_DocxStyles | None" = None
 # ----------------------------------------------------------------------
 # Markdown and HTML
 # ----------------------------------------------------------------------
-_MD_INLINE = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1|(?<![\*\w])\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\*)")
+_MD_INLINE = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1|(?<![\*\w])\*(?=\S)([^*]+?)(?<=\S)\*(?!\*)",
+                        re.S)
+_MD_ITEM = re.compile(r"([ \t]*)(?:([-*+\u2022])|(\d{1,9})[.)])[ \t]+(?=\S)")
+
+
+def _markdown_text(lines: list[str]) -> list[Block]:
+    """Paragraphs and lists of Markdown between its headings, tables and program text. Not the
+    reader of plain text: that one takes a short line or one in capitals for a heading, and
+    saving the file then wrote "##" before it."""
+    out: list[Block] = []
+    indents: list[int] = []                      # of the items the present one is in
+    item = None                                  # the item that the next line can continue
+    para: list[str] = []
+
+    def flush():
+        if para:
+            out.append(Block(PARAGRAPH, "\n".join(para) if native.keep_lines else " ".join(para)))
+            para.clear()
+
+    for line in lines:
+        text = line.strip()
+        if not text:
+            flush()
+            item = None
+            continue
+        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+        m = _MD_ITEM.match(line)
+        if m and not (para and m.group(3) not in (None, "1")):    # "1986. A year" inside a text
+            flush()
+            while indents and indent < indents[-1] + 2:
+                indents.pop()
+            item = Block(LIST_ITEM, line[m.end():].strip(), min(8, len(indents)),
+                         flags=NUMBERED if m.group(3) else 0)
+            indents.append(indent)
+            out.append(item)
+        elif item is not None and indent >= 2:
+            item.text += " " + text
+        else:
+            item = None
+            if indent < 2:
+                indents.clear()
+            para.append(text)
+    flush()
+    return out
 
 
 def _markdown_inline(b: Block):
@@ -1023,17 +1069,19 @@ def markdown_to_blocks(text: str, notes: dict | None = None) -> list[Block]:
             blocks.append(Block(TABLE, rows=table))
             table = []
         if pending:
-            for b in text_to_blocks("\n".join(pending)):
-                if b.kind == LIST_ITEM:
-                    m = re.match(r"^\s*\d+[.)]\s+", b.text)
-                    if m:                                    # "1. item": a numbered list
-                        b.text, b.flags = b.text[m.end():], b.flags | NUMBERED
+            for b in _markdown_text(pending):
                 if b.kind in (PARAGRAPH, LIST_ITEM, HEADING):
                     _markdown_inline(b)
                 blocks.append(b)
             pending = []
 
-    lines = iter(text.splitlines())
+    source = text.splitlines()
+    if source and source[0].rstrip() == "---":          # the facts about the file at its top
+        end = next((i for i, l in enumerate(source[1:], 1) if l.rstrip() in ("---", "...")), 0)
+        if end:
+            blocks.append(Block(PARAGRAPH, "\n".join(source[:end + 1])))
+            source = source[end + 1:]
+    lines = iter(source)
     for line in lines:
         s = line.strip()
         fence = re.match(r"(`{3,}|~{3,})[^`]*$", s)
@@ -1058,8 +1106,14 @@ def markdown_to_blocks(text: str, notes: dict | None = None) -> list[Block]:
             if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
                 continue
             table.append(cells)
-        elif re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", s):
+        elif re.fullmatch(r"=+|-+", s) and pending and pending[-1].strip() and \
+                (len(pending) < 2 or not pending[-2].strip()) and not _MD_ITEM.match(pending[-1]):
+            title = pending.pop().strip()                    # a heading underlined with === or ---
             flush()
+            blocks.append(Block(HEADING, title, 1 if s[0] == "=" else 2))
+        elif re.fullmatch(r"(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}", s):
+            flush()
+            blocks.append(Block(PARAGRAPH, s))               # a line across the page
         else:
             if table:
                 blocks.append(Block(TABLE, rows=table))
