@@ -25,7 +25,7 @@ from .dialogs import (FIND_ALL, FIND_NEXT, REPLACE, REPLACE_ALL, BrailleDialog, 
 from .document import (HEADING, LIST_ITEM, PARAGRAPH, TABLE, Block, make_pages, note_refs,
                        rejoin_pages)
 from .docview import NATIVE_KEYS, DocView, canonical_key, theme_css
-from .editor import THEMES, PageView, block_display_text, page_display_text
+from .editor import THEMES, PageView, display_offsets, page_display_text
 from .importers import (DocumentError, OpenCancelled, PasswordNeeded, group_label,
                         group_of, is_supported, load_document, open_wildcard)
 from .ocr import (ENGINE_TITLES, OcrCancelled, create_engine, job_config, recognize_page,
@@ -1600,13 +1600,6 @@ class MainFrame(wx.Frame):
     # ==================================================================
     # structural navigation
     # ==================================================================
-    def _offsets(self, blocks: list[Block]) -> list[int]:
-        out, pos = [], 0
-        for b in blocks:
-            out.append(pos)
-            pos += len(block_display_text(b)) + 1
-        return out
-
     def _describe(self, b: Block) -> str:
         if b.kind == TABLE:
             first = " | ".join(b.rows[0]) if b.rows else ""
@@ -1660,7 +1653,7 @@ class MainFrame(wx.Frame):
         with wx.BusyCursor():
             for p in pages:
                 pb = self.doc.ensure_page(p).blocks or []
-                offs = self._offsets(pb)
+                offs = display_offsets(pb)
                 order = range(len(pb)) if not backward else range(len(pb) - 1, -1, -1)
                 for i in order:
                     if matches(pb, i):
@@ -1714,7 +1707,7 @@ class MainFrame(wx.Frame):
         out = []
         for p in pages:
             blocks = self.doc.pages[p].blocks or []
-            offs = self._offsets(blocks)
+            offs = display_offsets(blocks)
             for i, b in enumerate(blocks):
                 if b.kind != kind:
                     continue
@@ -2064,13 +2057,14 @@ class MainFrame(wx.Frame):
             with wx.BusyCursor():
                 for k in range(1, n + 1):
                     p = (self.page_index + step * k) % n
+                    if p == self.page_index:             # the text shown can hold new changes
+                        if ms:
+                            self.announce("Search wrapped.")
+                            return self._select_match(ms[0] if not backward else ms[-1], value)
+                        continue
                     text = page_display_text(self.doc.ensure_page(p).blocks or [])
                     pm = self._matches(text)
                     if pm:
-                        if p == self.page_index:
-                            m = pm[0] if not backward else pm[-1]
-                            self.announce("Search wrapped.")
-                            return self._select_match(m, value)
                         self.go_to_page(p, announce=False)
                         m = pm[0] if not backward else pm[-1]
                         return self._select_match(m, self.view.value(), f"Page {p + 1}. ")
@@ -2258,6 +2252,8 @@ class MainFrame(wx.Frame):
                     if changed:
                         page.source = "edited"
                         self.doc.modified = True
+                        if page.recognised and self._ocr_store:       # as in sync_page
+                            self._ocr_store.save_page(p, page.blocks)
                     total += changed
         except ValueError as exc:
             wx.MessageBox(str(exc), "Replace", wx.ICON_ERROR, self)
@@ -2445,7 +2441,14 @@ class MainFrame(wx.Frame):
         self.render_current(caret)
         self.update_status()
 
+    def _keep_changes(self):
+        """Before the size of the text changes: a heading is told from bold text by its size, so
+        what was typed on this page is read back while the old size still counts."""
+        if self.doc and not self.doc_mode:
+            self.sync_page()
+
     def zoom(self, delta):
+        self._keep_changes()
         v = self.config["view"]
         v["font_size"] = 14 if delta == 0 else max(8, min(72, int(v["font_size"]) + delta))
         self.config.save()
@@ -2459,6 +2462,7 @@ class MainFrame(wx.Frame):
         data.EnableEffects(False)
         with wx.FontDialog(self, data) as d:
             if d.ShowModal() == wx.ID_OK:
+                self._keep_changes()
                 f = d.GetFontData().GetChosenFont()
                 v["font_face"], v["font_size"] = f.GetFaceName(), f.GetPointSize()
                 self.config.save()
@@ -3853,6 +3857,7 @@ class MainFrame(wx.Frame):
         TextInfoDialog(self, "Document properties", "\n".join(lines)).ShowModal()
 
     def on_preferences(self, evt):
+        self._keep_changes()
         dlg = PreferencesDialog(self, self.config, self.speaker.sapi.voices())
         old_wrap = self.config["view"].get("word_wrap")
         old_keep = native.keep_lines

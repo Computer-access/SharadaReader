@@ -124,9 +124,24 @@ def list_numbers(blocks: list[Block]) -> list[int]:
     return out
 
 
+def display_texts(blocks: list[Block]) -> list[str]:
+    """What PageView.render writes for every block, with the blank lines before it: a place found
+    in this text (a match, a heading, a footnote) is the same place in the text control."""
+    return ["\n" * (b.gap if i and b.gap > 0 else 0) + block_display_text(b, number=n)
+            for i, (b, n) in enumerate(zip(blocks, list_numbers(blocks)))]
+
+
 def page_display_text(blocks: list[Block]) -> str:
-    numbers = list_numbers(blocks)
-    return "\n".join(block_display_text(b, number=n) for b, n in zip(blocks, numbers))
+    return "\n".join(display_texts(blocks))
+
+
+def display_offsets(blocks: list[Block]) -> list[int]:
+    """Where every block starts in page_display_text(blocks)."""
+    out, pos = [], 0
+    for i, (b, text) in enumerate(zip(blocks, display_texts(blocks))):
+        out.append(pos + (b.gap if i and b.gap > 0 else 0))
+        pos += len(text) + 1
+    return out
 
 
 class PageView:

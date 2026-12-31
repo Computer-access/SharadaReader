@@ -74,20 +74,15 @@ jobs:
           set /p LOUIS=<data\liblouis\VERSION.txt
           echo liblouis %LOUIS% in data\liblouis
 
-      - name: Opening speed (temporary)
+      - name: Random commands (temporary)
         shell: cmd
-        timeout-minutes: 12
+        timeout-minutes: 14
         continue-on-error: true
         env:
           PYTHONIOENCODING: utf-8
         run: |
-          git fetch --depth 1 origin main
-          git worktree add old FETCH_HEAD
-          xcopy /e /i /q build old\build
-          set SHARADA_NATIVE_PATH=
-          dir %WINDIR%\Fonts\Nirmala*
-          .venv\Scripts\python tools\open_speed.py . --gui
-          .venv\Scripts\python tools\open_speed.py old --gui
+          .venv\Scripts\python tools\gui_fuzz.py 1
+          .venv\Scripts\python tools\gui_fuzz.py 2
           exit /b 0
 
       - name: Tests
