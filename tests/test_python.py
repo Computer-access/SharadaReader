@@ -2176,6 +2176,8 @@ class OpenedTextTests(unittest.TestCase):
         self.assertEqual(blocks[0].text, "Prices")
         self.assertEqual(blocks[1].rows, [["A", "B"], ["x in ner y", "z"]])
         self.assertEqual(blocks[2].text, "End")
+        blocks = self._open("stray.html", '<a href="#a">one <a href="#b">two</a><table>loose<tr><td>cell</table>')
+        self.assertEqual([b.plain() for b in blocks], ["one two", "loose", "cell"])
         blocks = self._open("open.html", "<table><tr><td>never closed")
         self.assertEqual(blocks[0].rows, [["never closed"]])
         # the captions Sharada Reader writes itself are not text: they would come back at every save

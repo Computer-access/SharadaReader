@@ -1100,6 +1100,7 @@ class _HTMLBlocks(html.parser.HTMLParser):
         if tag == "a" and (a.get("href") or "").startswith("#") and self.cell is None:
             link = " ".join((a.get("class") or "", a.get("role") or "", a.get("epub:type") or "",
                              a.get("href") or "", a.get("id") or "")).lower()
+            self._drop_ref()
             self.ref = {"id": a["href"][1:], "text": [], "sup": self.sup > 0,
                         "noteish": any(w in link for w in self.NOTE_WORDS) or "#fn" in link}
             return
@@ -1159,8 +1160,11 @@ class _HTMLBlocks(html.parser.HTMLParser):
             self.blocks.append(Block(PAGE_BREAK))
         elif tag == "table":
             self._flush()
+            if self.table is not None:           # the </table> of the one before is missing
+                self._end_table()
             self.table = []
         elif tag == "caption" and self.table is not None:
+            self._end_caption()
             self.caption = []
         elif tag == "tr" and self.table is not None:
             self._end_caption()
@@ -1253,7 +1257,11 @@ class _HTMLBlocks(html.parser.HTMLParser):
             self.cell.append(data)
         elif self.caption is not None:
             self.caption.append(data)
-        elif self.table is None:
+        elif self.table is not None:
+            if data.strip():                     # between the cells: browsers show it above the table
+                self.caption = [data]
+                self._end_caption()
+        else:
             if not self.pre:                     # where the line of the file ends is not the text's
                 data = re.sub(r"[ \t\r\n\f]+", " ", data)
             self.buf.append((data, self._flags()))
