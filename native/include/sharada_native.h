@@ -33,6 +33,7 @@
 #define SHARADA_FLAG_BOLD      1
 #define SHARADA_FLAG_ITALIC    2
 #define SHARADA_FLAG_UNDERLINE 4
+#define SHARADA_FLAG_NUMBERED  8      /* list items: a numbered list, not bullets */
 
 /* sharada_analyze_text flags */
 #define SHARADA_AT_JOIN_LINES      1

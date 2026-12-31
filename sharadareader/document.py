@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import re
 import threading
-from dataclasses import dataclass, field
+import unicodedata
+from dataclasses import dataclass, field, replace
+from itertools import groupby
+from operator import itemgetter
 from typing import Callable, Optional
 
 RS, US, GS, FS = "\x1e", "\x1f", "\x1d", "\x1c"
@@ -53,6 +56,12 @@ class Block:
     # A new section of the document starts with this block (a Word section break); braille
     # shows it with a blank line. Kept in memory only.
     section: bool = False
+    # A part of one long paragraph or list item cut to keep the pages small (split_block): what
+    # stood between it and the part before it, so that saving puts them together again.
+    join: Optional[str] = None
+    # Numbered lists count by themselves. More than 0: a list starts here with this number.
+    # Less than 0: the list goes on from the page before, where this item was number -n.
+    number: int = 0
 
     def set_text(self, text: str):
         if text != self.text:
@@ -160,7 +169,7 @@ class Document:
         page = self.pages[index]
         if page.blocks is None:
             with self.lock:
-                if page.blocks is None:
+                if page.blocks is None and not self.closed:
                     page.blocks = self.loader(index) if self.loader else []
                     if not page.blocks and page.has_image:
                         page.needs_ocr = True
@@ -208,33 +217,36 @@ def roman(n: int) -> str:
     return out
 
 
+def group_runs(chars) -> tuple[str, list[list]]:
+    """(character, flags) pairs -> (the text, [[text, flags], ...])."""
+    runs = [["".join(c for c, _ in part), f] for f, part in groupby(chars, key=itemgetter(1))]
+    return "".join(t for t, _ in runs), runs
+
+
 def make_runs(pieces) -> tuple[str, Optional[list[list]], int]:
     """(text, flags) pieces -> (text, runs, whole_flags). Whitespace is tidied like HTML does
     it (runs of spaces become one space, no spaces around line breaks, none at the ends).
     When all the text has the same formatting, runs is None and whole_flags is that
     formatting (for Block.flags)."""
     chars: list[tuple[str, int]] = []
+    last = "\n"                                  # the start drops spaces like a line break does
     for text, flags in pieces:
         f = int(flags) & RUN_FLAGS
         for ch in text:
-            if ch in "\t\r\f\v ":
+            if ch in "\t\r\f\v ":
+                if last in " \n":
+                    continue                     # one space; none after a line break
                 ch = " "
-            if ch == " " and chars and chars[-1][0] in " \n":
-                continue                         # one space; none after a line break
-            if ch == "\n" and chars and chars[-1][0] == " ":
-                chars.pop()                      # no space before a line break
+            elif ch == "\n":
+                if last == " ":
+                    chars.pop()                  # no space before a line break
+                if not chars:
+                    continue                     # no line break at the start
             chars.append((ch, f))
-    while chars and chars[0][0] in " \n":
-        chars.pop(0)
+            last = ch
     while chars and chars[-1][0] in " \n":
         chars.pop()
-    text = "".join(c for c, _ in chars)
-    runs: list[list] = []
-    for ch, f in chars:
-        if runs and runs[-1][1] == f:
-            runs[-1][0] += ch
-        else:
-            runs.append([ch, f])
+    text, runs = group_runs(chars)
     kinds = {f for _, f in runs}
     if len(kinds) <= 1:
         return text, None, (kinds.pop() if kinds else 0)
@@ -356,6 +368,225 @@ def split_pages(blocks: list[Block]) -> list[list[Block]]:
     return pages
 
 
+def list_numbers(blocks: list[Block], gaps: bool = True) -> list[int]:
+    """The number of every block in its numbered list (1 for the others): a list goes on while
+    items follow each other without a blank line (gaps False: blank lines do not end it). Items
+    inside an item (level 1, 2...) have numbers of their own. Block.number says where a list
+    starts with another number than 1, or starts again."""
+    out: list[int] = []
+    counts: dict[int, int] = {}
+    for i, b in enumerate(blocks):
+        if b.kind != LIST_ITEM or (gaps and i and b.gap):
+            counts.clear()
+        n = 1
+        if b.kind == LIST_ITEM:
+            numbered = bool(b.flags & NUMBERED)
+            for lv in [k for k in counts if k > b.level or (k == b.level and not numbered)]:
+                del counts[lv]
+            if numbered:
+                if b.number > 0:
+                    n = b.number
+                elif b.level in counts:
+                    n = counts[b.level] + 1
+                else:
+                    n = -b.number or 1
+                counts[b.level] = n
+        out.append(n)
+    return out
+
+
+def list_starts(blocks: list[Block], first_only: bool = False) -> list[Block]:
+    """The numbers a file gives its list items (Block.number of every one) are kept only where a
+    list starts with another number or starts again; the others count by themselves, so a list
+    stays in order when it is edited. A list that goes on after a paragraph ("1. 2. text 3.")
+    keeps its number. first_only: only the first number of a list counts (Markdown)."""
+    counts: dict[int, int] = {}
+    for i, b in enumerate(blocks):
+        gap = bool(i and b.gap)
+        if b.kind != LIST_ITEM or gap:
+            counts.clear()
+        if b.kind != LIST_ITEM:
+            continue
+        numbered = bool(b.flags & NUMBERED)
+        for lv in [k for k in counts if k > b.level or (k == b.level and not numbered)]:
+            del counts[lv]
+        if not numbered:
+            b.number = 0
+            continue
+        usual = counts.get(b.level, 0) + 1
+        if first_only and usual > 1:
+            b.number = 0
+        counts[b.level] = b.number if b.number > 0 else usual
+        if b.number == usual and not (gap and not first_only):
+            b.number = 0
+    return blocks
+
+
+def renumber(old: list[Block], new: list[Block]) -> list[Block]:
+    """`new` are the blocks of a page read back after it was changed, with the numbers that stand
+    in the text as Block.number. A list keeps the number it starts with ("3." after a paragraph);
+    where items were put in or taken out, they are counted again."""
+    items: list[tuple[Block, int, int]] = []     # numbered items of old: block, number, its list's first
+    firsts: dict[int, int] = {}                  # level -> index in items of the first of its list
+    for i, (b, n) in enumerate(zip(old, list_numbers(old))):
+        if b.kind != LIST_ITEM or (i and b.gap):
+            firsts.clear()
+        if b.kind != LIST_ITEM:
+            continue
+        numbered = bool(b.flags & NUMBERED)
+        for lv in [k for k in firsts if k > b.level or (k == b.level and not numbered)]:
+            del firsts[lv]
+        if numbered:
+            if b.number > 0 or b.level not in firsts:
+                firsts[b.level] = len(items)
+            items.append((b, n, firsts[b.level]))
+    where = {(b.text, b.level): k for k, (b, _n, _f) in reversed(list(enumerate(items)))}
+    kept = {(b.text, b.level) for b in new if b.kind == LIST_ITEM}
+    levels: set[int] = set()                     # the levels with a list that goes on
+    for i, b in enumerate(new):
+        if b.kind != LIST_ITEM or (i and b.gap):
+            levels.clear()
+        if b.kind != LIST_ITEM:
+            continue
+        numbered = bool(b.flags & NUMBERED)
+        levels = {lv for lv in levels if lv < b.level or (lv == b.level and numbered)}
+        if not numbered:
+            continue
+        k = where.get((b.text, b.level))
+        if b.level in levels:                    # inside a list only a number the document gave stays
+            if k is None or items[k][0].number <= 0 or items[k][0].number != b.number:
+                b.number = 0
+        elif k is not None and items[k][2] != k:
+            first = items[k][2]
+            if not any((o.text, o.level) in kept for o, _n, _f in items[first:k]):
+                b.number = items[first][1]       # all items above it were taken out
+        levels.add(b.level)
+    return list_starts(new)
+
+
+def with_numbers(blocks: list[Block]) -> list[Block]:
+    """The blocks with the numbers of numbered lists in their text ("3. words"), for braille,
+    speech and plain text, which write the text alone."""
+    out = []
+    for b, n in zip(blocks, list_numbers(blocks)):
+        if b.kind == LIST_ITEM and b.flags & NUMBERED and b.text and b.join is None:
+            runs = b.valid_runs()
+            b = replace(b, text=f"{n}. {b.text}", flags=b.flags & ~NUMBERED, number=0)
+            b.runs = [[f"{n}. ", 0], *runs] if runs else None
+        out.append(b)
+    return out
+
+
+CUT_FACTOR = 3          # a paragraph, or a list, longer than this many pages' text is cut
+
+
+def _cut_at(text: str, start: int, size: int) -> tuple[int, int]:
+    """Where a part of `text` that starts at `start` ends, and where the next one starts: at a
+    line break, else after a sentence, else at a space, in the second half of the part."""
+    end, middle = start + size, start + size // 2
+    at = text.rfind("\n", middle, end)
+    if at >= 0:
+        return at, at + 1
+    ends = [m.start() + 1 for m in _SENTENCE_END.finditer(text, middle, end)]
+    if ends:
+        return ends[-1], ends[-1] + 1
+    at = text.rfind(" ", middle, end)
+    if at >= 0:
+        return at, at + 1
+    while end > middle and (unicodedata.category(text[end])[0] == "M" or text[end] in "\u200c\u200d"
+                            or text[end - 1] == "\u200d"
+                            or unicodedata.combining(text[end - 1]) == 9):
+        end -= 1                               # never inside a letter with its vowel sign or virama
+    return end, end
+
+
+_SENTENCE_END = re.compile(r"[.!?\u0964\u0965] ")
+
+
+def split_block(b: Block, size: int) -> list[Block]:
+    """A very long paragraph as parts of about `size` characters (a text file without a blank
+    line, a web page with only line breaks): shown whole, it takes the text control minutes."""
+    if b.kind not in (PARAGRAPH, LIST_ITEM) or size <= 0 or len(b.text) <= CUT_FACTOR * size:
+        return [b]
+    text, runs = b.text, b.valid_runs()
+    cuts, start = [], 0                          # (start, end) of the parts
+    while len(text) - start > size * 3 // 2:
+        end, nxt = _cut_at(text, start, size)
+        cuts.append((start, end))
+        start = nxt
+    cuts.append((start, len(text)))
+    out, ri, rpos = [], 0, 0                     # the run at the start of the part, where it starts
+    for k, (s, e) in enumerate(cuts):
+        part = replace(b, text=text[s:e], runs=None)
+        if k:
+            part.gap, part.section, part.join = 0, False, text[cuts[k - 1][1]:s]
+        if runs:
+            own = []
+            while ri < len(runs):
+                rtext, flags = runs[ri]
+                piece = rtext[max(0, s - rpos):max(0, e - rpos)]
+                if piece:
+                    own.append([piece, flags])
+                if rpos + len(rtext) > e:
+                    break
+                rpos += len(rtext)
+                ri += 1
+            part.runs = own
+        out.append(part)
+    return out
+
+
+def rejoin(blocks) -> list[Block]:
+    """The parts made by split_block put together again (new blocks; the parts stay)."""
+    out: list[Block] = []
+    group: list[Block] = []
+
+    def flush():
+        if len(group) == 1:
+            out.append(group[0])
+        elif group:
+            first = group[0]
+            styles = {p.flags & RUN_FLAGS for p in group}
+            whole = replace(first, text=first.text + "".join((p.join or "") + p.text for p in group[1:]),
+                            runs=None)
+            if len(styles) > 1 or any(p.valid_runs() for p in group):
+                whole.flags &= ~RUN_FLAGS
+                whole.runs = []
+                for k, p in enumerate(group):
+                    base = p.flags & RUN_FLAGS
+                    if k and p.join:
+                        whole.runs.append([p.join, 0])
+                    whole.runs += [[t, int(f) | base] for t, f in p.valid_runs() or [[p.text, 0]]]
+            out.append(whole)
+        group.clear()
+
+    for b in blocks:
+        if b.join is None or not group or group[-1].kind != b.kind:
+            flush()
+        group.append(b)
+    flush()
+    return out
+
+
+def rejoin_pages(pages: list[list[Block]], keep: bool = False) -> list[list[Block]]:
+    """rejoin() over page ends: the parts go to the page on which the paragraph starts. keep: a
+    page left with nothing stays, empty, so the numbers of the pages stay the same."""
+    out: list[list[Block]] = []
+    start: list[Block] = []                      # the page on which the paragraph starts
+    for page in pages:
+        page = list(page)
+        n = 0
+        while start and n < len(page) and page[n].join is not None:
+            n += 1
+        start.extend(page[:n])
+        page = page[n:]
+        if page:
+            start = page
+        if page or keep or not n:
+            out.append(page)
+    return [rejoin(page) for page in out]
+
+
 def paginate_marked(blocks: list[Block], max_chars: int = 4000) -> list[tuple[list[Block], bool]]:
     """paginate(), with each page marked True when it only continues the page before it (a
     virtual page: no page break of the document is between them)."""
@@ -364,13 +595,19 @@ def paginate_marked(blocks: list[Block], max_chars: int = 4000) -> list[tuple[li
         cur: list[Block] = []
         cont = False
         size = 0
-        for b in page:
-            n = len(b.plain())
-            if cur and max_chars > 0 and size + n > max_chars and b.kind != LIST_ITEM:
-                result.append((cur, cont))
-                cur, size, cont = [], 0, True
-            cur.append(b)
-            size += n
+        for whole, number in zip(page, list_numbers(page)):
+            for b in split_block(whole, max_chars):
+                n = len(b.plain())
+                # a list stays on one page unless it is far longer than a page
+                limit = max_chars if b.kind != LIST_ITEM or b.join is not None \
+                    else max_chars * CUT_FACTOR
+                if cur and max_chars > 0 and size + n > limit:
+                    result.append((cur, cont))
+                    cur, size, cont = [], 0, True
+                    if number > 1 and b.number <= 0:
+                        b.number = -number
+                cur.append(b)
+                size += n
         result.append((cur, cont))
     return result or [([], False)]
 

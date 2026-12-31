@@ -25,7 +25,7 @@ from pathlib import Path
 import wx
 
 from .document import (BOLD, HEADING, LIST_ITEM, MAX_GAP, NUMBERED, PAGE_BREAK, PARAGRAPH,
-                       RUN_FLAGS, TABLE, Block)
+                       RUN_FLAGS, TABLE, Block, group_runs, list_starts)
 from .richhtml import blocks_to_html, notes_html
 
 log = logging.getLogger(__name__)
@@ -110,17 +110,11 @@ def exact_runs(pieces) -> tuple[str, list[list] | None, int]:
         for ch in str(text):
             chars.append((" " if ch == " " else ("" if ch == "\r" else ch), f))
     chars = [(c, f) for c, f in chars if c]
-    while chars and chars[0][0] in " \n\t":
-        chars.pop(0)
+    start = next((i for i, (c, _) in enumerate(chars) if c not in " \n\t"), len(chars))
+    chars = chars[start:]
     while chars and chars[-1][0] in " \n\t":
         chars.pop()
-    text = "".join(c for c, _ in chars)
-    runs: list[list] = []
-    for ch, f in chars:
-        if runs and runs[-1][1] == f:
-            runs[-1][0] += ch
-        else:
-            runs.append([ch, f])
+    text, runs = group_runs(chars)
     kinds = {f for t, f in runs if t.strip()}
     if len(kinds) <= 1:
         return text, None, (kinds.pop() if kinds else 0)
@@ -155,14 +149,16 @@ def blocks_from_json(items) -> list[Block]:
             flags &= ~BOLD
             if runs and all(not (int(f) & ~BOLD) for _, f in runs):
                 runs = None                        # only the heading's own boldness
-        b = Block(kind, text, int(it.get("lv", 0)) if kind == HEADING else 0,
+        b = Block(kind, text, int(it.get("lv", 0)) if kind in (HEADING, LIST_ITEM) else 0,
                   it.get("al") or "l", flags)
+        if flags & NUMBERED and kind == LIST_ITEM:
+            b.number = max(0, int(it.get("n", 0)))
         b.runs = runs
         b.gap = gap
         out.append(b)
     while out and out[-1].kind == PAGE_BREAK:
         out.pop()
-    return out
+    return list_starts(out)
 
 
 # ----------------------------------------------------------------------
@@ -296,13 +292,33 @@ function alignOf(el) {
   const a = getComputedStyle(el).textAlign;
   return a === 'center' ? 'c' : a === 'right' ? 'r' : a === 'justify' ? 'j' : 'l';
 }
+function itemNumber(li) {                // the number shown before an item of a numbered list
+  const list = li.parentElement;
+  let n = list.start - 1;
+  for (const c of list.children) {
+    if (c.tagName !== 'LI') continue;
+    n = c.hasAttribute('value') ? c.value : n + 1;
+    if (c === li) break;
+  }
+  return n;
+}
+function itemInfo(li, n) {
+  const list = li.parentElement;
+  let depth = 0;
+  for (let e = li.parentElement; e && e !== doc; e = e.parentElement) {
+    if (e.tagName === 'UL' || e.tagName === 'OL') depth++;
+  }
+  const ol = !!list && list.tagName === 'OL';
+  return {fl: ol ? 8 : 0, lv: Math.max(0, Math.min(8, depth - 1)), n: ol ? n || itemNumber(li) : 0};
+}
 function serialize() {
   const out = [];
   function walk(container, kind, extra) {
     let pieces = [];
     const flush = () => {
       if (pieces.some(p => p[0].replace(/[\s ]/g, ''))) {
-        out.push({k: kind, p: pieces, al: alignOf(container), lv: extra.lv || 0, fl: extra.fl || 0});
+        out.push({k: kind, p: pieces, al: alignOf(container), lv: extra.lv || 0, fl: extra.fl || 0,
+                  n: extra.n || 0});
       }
       pieces = [];
     };
@@ -323,14 +339,16 @@ function serialize() {
     const t = n.tagName;
     if (/^H[1-6]$/.test(t)) return walk(n, 'H', {lv: +t[1]});
     if (t === 'UL' || t === 'OL') {
+      let k = t === 'OL' ? n.start - 1 : 0;
       for (const c of n.children) {
-        if (c.tagName === 'LI') walk(c, 'L', {fl: t === 'OL' ? 8 : 0}); else block(c);
+        if (c.tagName !== 'LI') { block(c); continue; }
+        k = t === 'OL' && c.hasAttribute('value') ? c.value : k + 1;
+        walk(c, 'L', itemInfo(c, k));
       }
       return;
     }
     if (t === 'LI') {
-      const p = n.parentElement;
-      return walk(n, 'L', {fl: p && p.tagName === 'OL' ? 8 : 0});
+      return walk(n, 'L', itemInfo(n));
     }
     if (t === 'TABLE') {
       const rows = Array.from(n.rows).map(r => Array.from(r.cells).map(
@@ -388,8 +406,9 @@ function offsetOf(segs, container, offset) {
   }
   return segs.length ? segs[segs.length - 1][1] + segs[segs.length - 1][0].data.length : 0;
 }
-function select(start, len, scroll) {
-  const f = flat(), a = locate(f.segs, start), b = locate(f.segs, start + len);
+function select(start, len, scroll, f) {
+  f = f || flat();
+  const a = locate(f.segs, start), b = locate(f.segs, start + len);
   const r = document.createRange();
   r.setStart(a[0], a[1]);
   r.setEnd(b[0], b[1]);
@@ -408,9 +427,22 @@ function selection() {
 }
 function replace(items) {          // [[start, length, text], ...] from the end backwards
   items.sort((x, y) => y[0] - x[0]);
-  let n = 0;
+  let n = 0, f = null;
   for (const [s, l, t] of items) {
-    select(s, l, false);
+    // what stands before a change keeps its place, so the text is gone through once, and again
+    // only when the page was built anew there: a long document took minutes otherwise
+    if (f) {
+      try {
+        const a = locate(f.segs, s), b = locate(f.segs, s + l), r = document.createRange();
+        r.setStart(a[0], a[1]);
+        r.setEnd(b[0], b[1]);
+        if (!doc.contains(a[0]) || !doc.contains(b[0]) ||
+            a[0].data.slice(0, a[1]).replace(/\u00a0/g, ' ') !== f.text.slice(s - a[1], s) ||
+            r.toString().replace(/\u00a0/g, ' ') !== f.text.slice(s, s + l)) f = null;
+      } catch (e) { f = null; }
+    }
+    f = f || flat();
+    select(s, l, false, f);
     document.execCommand('insertText', false, t);
     n++;
   }
@@ -758,7 +790,7 @@ class DocView:
         self.dirty = False
         self.caret_info = ""
         self.page = 1
-        self.pages = max(1, len(page_starts or {}) or 1)
+        self.pages = max([1, *(page_starts or {}).values()])
         self._keys = keys
         import html as _html
         page = ("<!DOCTYPE html><html><head><meta charset=\"utf-8\">"

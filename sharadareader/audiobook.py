@@ -39,7 +39,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from .document import HEADING, LIST_ITEM, PAGE_BREAK, PARAGRAPH, TABLE, Block, xml_text
+from .document import HEADING, LIST_ITEM, PAGE_BREAK, PARAGRAPH, TABLE, Block, with_numbers, xml_text
 
 log = logging.getLogger(__name__)
 
@@ -830,7 +830,7 @@ def audio_units(pages: list[list[Block]], labels: list[str], opts: dict) -> list
     out: list[Unit] = []
     for pi, page in enumerate(pages):
         said = False
-        for b in page:
+        for b in with_numbers(page):
             if b.kind == PAGE_BREAK:
                 continue
             text = spoken_text(b)
@@ -1278,7 +1278,8 @@ def sections(pages: list[list[Block]], max_level=3, page_labels: Optional[list[s
     def page_name(pi):
         return f"Page {labels[pi] if pi < len(labels) and labels[pi] else pi + 1}"
 
-    flat = [(pi, b) for pi, page in enumerate(pages) for b in page if b.kind != PAGE_BREAK and spoken_text(b)]
+    flat = [(pi, b) for pi, page in enumerate(pages) for b in with_numbers(page)
+            if b.kind != PAGE_BREAK and spoken_text(b)]
     has_headings = any(b.kind == HEADING and (b.level or 1) <= max_level for _, b in flat)
     out: list[Section] = []
     last_heading = 0
@@ -1343,7 +1344,8 @@ def _content_html(title: str, lang: str, secs: list[Section]) -> str:
                 lv = s.level if bid == s.items[0][0] else max(1, min(6, b.level or 1))
                 body.append(f'<h{lv} id="t{bid}">{_x(b.text.strip())}</h{lv}>')
             elif b.kind == LIST_ITEM:
-                body.append(f'<p id="t{bid}">&#8226; {_x(b.text)}</p>')
+                bullet = "" if re.match(r"\s*\d+[.)]\s", b.text) else "&#8226; "
+                body.append(f'<p id="t{bid}">{bullet}{_x(b.text)}</p>')
             else:
                 text = _x(spoken_text(b)).replace("\n", "<br />")
                 body.append(f'<p id="t{bid}">{text}</p>')

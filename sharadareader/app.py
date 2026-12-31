@@ -22,12 +22,12 @@ from .dialogs import (FIND_ALL, FIND_NEXT, REPLACE, REPLACE_ALL, BrailleDialog, 
                       UpdateDialog,
                       WebSearchDialog, run_with_progress, search_url, show_engine_status,
                       to_clipboard)
-from .document import (HEADING, LIST_ITEM, PARAGRAPH, TABLE, Block, make_pages,
-                       note_refs)
+from .document import (HEADING, LIST_ITEM, PARAGRAPH, TABLE, Block, make_pages, note_refs,
+                       rejoin_pages)
 from .docview import NATIVE_KEYS, DocView, canonical_key, theme_css
-from .editor import THEMES, PageView, block_display_text, page_display_text
-from .importers import (IMAGE_EXT, PDF_EXT, DocumentError, OpenCancelled, group_label, group_of,
-                        is_supported, load_document, open_wildcard)
+from .editor import THEMES, PageView, display_offsets, page_display_text
+from .importers import (DocumentError, OpenCancelled, PasswordNeeded, group_label,
+                        group_of, is_supported, load_document, open_wildcard)
 from .ocr import (ENGINE_TITLES, OcrCancelled, create_engine, job_config, recognize_page,
                   reset_book_memory)
 from .ocr.indic import INDIC, SCRIPT_DEFAULT_LANG, dominant_script
@@ -202,6 +202,7 @@ class MainFrame(wx.Frame):
         self._ocr_quiet = False          # the running OCR job is a page in advance
         self._ocr_pending = None         # OCR asked for while a page in advance was running
         self._ocr_working_on = None      # page the OCR thread is recognising
+        self._reading_ahead = None       # (document, page) read in the background just now
         self._ocr_queue: list[int] = []  # pages still to recognise (the worker takes the first)
         self._ocr_lock = threading.Lock()
         self._ocr_background = False     # the running job goes on while the user reads
@@ -892,10 +893,10 @@ class MainFrame(wx.Frame):
             item and item.Check(False)
             return False
         blocks, starts = [], {}
-        for pi, p in enumerate(self.doc.pages):
-            if p.blocks:
+        for pi, p in enumerate(rejoin_pages([p.blocks or [] for p in self.doc.pages], keep=True)):
+            if p:
                 starts.setdefault(len(blocks), pi + 1)
-            blocks.extend(p.blocks or [])
+            blocks.extend(p)
         sample = " ".join(b.plain() for b in blocks)[:20000]
         from .ocr.indic import language_tag
         lang = self.config["export"].get("html_lang", "auto")
@@ -1178,10 +1179,39 @@ class MainFrame(wx.Frame):
                                                   for i in range(self.history.GetCount())]
         self.config.save()
 
-    def _password(self):
-        with wx.PasswordEntryDialog(self, "This PDF is protected. Enter the password:",
-                                    "Password required") as d:
+    def _password(self, wrong: bool = False):
+        ask = tr("This PDF is protected. Enter the password:")
+        if wrong:
+            ask = tr("That password does not open this PDF.") + " " + ask
+        with wx.PasswordEntryDialog(self, ask, tr("Password required")) as d:
             return d.GetValue() if d.ShowModal() == wx.ID_OK else None
+
+    def _remembered_place(self, doc) -> tuple[int, int]:
+        """(page, caret) where this document was closed, or its start."""
+        if self.config["general"].get("restore_position", True):
+            pos = self.config["general"]["positions"].get(doc.path)
+            if pos and 0 <= pos[0] < doc.page_count:
+                return pos[0], pos[1]
+        return 0, 0
+
+    def _read_document(self, path: str, password, progress, cancel):
+        """All that takes time when a document is opened, in a thread of its own: the file, the
+        page that is shown first and the pages OCR has read before. -> (doc, its saved OCR)."""
+        doc = load_document(path, self.config, None, progress, cancel, password)
+        try:
+            saved = self._saved_ocr(doc)
+            page = self._remembered_place(doc)[0]
+            if page < doc.page_count and page not in saved[1]:
+                try:
+                    doc.ensure_page(page)
+                except Exception:  # noqa: BLE001 - go_to_page tells it
+                    log.debug("page %d not read", page + 1, exc_info=True)
+            if cancel.is_set():
+                raise OpenCancelled("opening stopped")
+        except BaseException:
+            doc.close()
+            raise
+        return doc, saved
 
     def open_path(self, path: str, check_type: bool = True):
         if check_type and not is_supported(path, self.config):
@@ -1198,20 +1228,24 @@ class MainFrame(wx.Frame):
         if self.doc and not self.close_document():
             return
         name = os.path.basename(path)
+        password = None
         try:
             self.set_message(f"Opening {name}...")
-            if os.path.splitext(path)[1].lower() in PDF_EXT | IMAGE_EXT:
-                with wx.BusyCursor():           # quick; a PDF may ask for its password here
-                    doc = load_document(path, self.config, self._password)
-            else:
-                # Word, RTF, HTML and text files are read in the background: a large file
-                # keeps the window answering (Windows would call it "not responding" and a
-                # screen reader would lose it), and after a second a window shows how far it
-                # has got, with a Stop button
-                doc = run_with_progress(
-                    self, "Opening document", f"Opening {name}...",
-                    lambda progress, cancel: load_document(path, self.config, None, progress, cancel),
-                    delay=1.0, percent=True)
+            while True:
+                # every document is read in the background: a large file keeps the window
+                # answering (Windows would call it "not responding" and a screen reader would
+                # lose it), and after a second a window shows how far it has got, with a Stop
+                # button
+                try:
+                    doc, saved = run_with_progress(
+                        self, "Opening document", f"Opening {name}...",
+                        lambda progress, cancel: self._read_document(path, password, progress, cancel),
+                        delay=1.0, percent=True)
+                    break
+                except PasswordNeeded as exc:
+                    password = self._password(exc.wrong)
+                    if password is None:
+                        raise OpenCancelled() from None
         except OpenCancelled:
             self.set_message("Opening cancelled")
             return
@@ -1222,7 +1256,7 @@ class MainFrame(wx.Frame):
         self.doc = doc
         self.correcting, self._checked, self._correct_at = False, set(), None
         self._check_correct_item()
-        remembered, left = self._open_ocr_store(doc)
+        remembered, left = self._open_ocr_store(doc, saved)
         correct_at = None
         if self._ocr_store:
             self._checked = self._ocr_store.checked()
@@ -1234,11 +1268,7 @@ class MainFrame(wx.Frame):
         self.config.add_recent(doc.path)
         self.history.AddFileToHistory(doc.path)
         self.config.save()
-        page, caret = 0, 0
-        if self.config["general"].get("restore_position", True):
-            pos = self.config["general"]["positions"].get(doc.path)
-            if pos and pos[0] < doc.page_count:
-                page, caret = pos[0], pos[1]
+        page, caret = self._remembered_place(doc)
         n = len(doc.footnotes)
         notes = (f" {n} footnote{'s' if n != 1 else ''}: F8 reads the one at the cursor, "
                  "Ctrl+F8 lists them." if n else "")
@@ -1261,24 +1291,30 @@ class MainFrame(wx.Frame):
                           f"of {doc.page_count} pages corrected. Press Ctrl+Alt+K to go on.",
                           interrupt=False)
 
-    def _open_ocr_store(self, doc) -> tuple[int, int]:
-        """A scanned book opened again: the pages OCR read before (kept on disk) are there at
-        once. Returns (pages remembered, pages a stopped recognition still has to read)."""
-        self._ocr_store = None
+    def _saved_ocr(self, doc) -> tuple:
+        """(the store of a book's recognised pages or None, {page index: blocks})."""
         if not (doc.image_renderer and doc.path and doc.page_count and
                 self.config["ocr"].get("remember_pages", True)):
-            return 0, 0
+            return None, {}
         from . import ocrstore
-        if not getattr(self, "_ocr_tidied", False):   # once a session: forget very old books
-            self._ocr_tidied = True
-            threading.Thread(target=ocrstore.tidy, name="ocr-tidy", daemon=True).start()
         try:
             store = ocrstore.BookStore(doc.path, doc.page_count)
-            saved = store.pages()
+            return store, store.pages()
         except Exception:  # noqa: BLE001 - the book opens without its saved OCR
             log.debug("saved OCR not read", exc_info=True)
-            return 0, 0
+            return None, {}
+
+    def _open_ocr_store(self, doc, found) -> tuple[int, int]:
+        """A scanned book opened again: the pages OCR read before (kept on disk) are there at
+        once. Returns (pages remembered, pages a stopped recognition still has to read)."""
+        store, saved = found
         self._ocr_store = store
+        if store is None:
+            return 0, 0
+        if not getattr(self, "_ocr_tidied", False):   # once a session: forget very old books
+            self._ocr_tidied = True
+            from . import ocrstore
+            threading.Thread(target=ocrstore.tidy, name="ocr-tidy", daemon=True).start()
         for i, blocks in saved.items():
             page = doc.pages[i]
             page.blocks, page.source, page.needs_ocr, page.garbled = blocks, "ocr", False, False
@@ -1320,7 +1356,7 @@ class MainFrame(wx.Frame):
                 self._remember_ocr_left()
             self._ocr_pending = None
             self.ocr_cancel.set()
-            self.ocr_thread.join(30)
+            self.ocr_thread.join(0.2)          # a page half read is finished by itself, see below
         try:
             self.sync_page()
         except RuntimeError:
@@ -1349,8 +1385,12 @@ class MainFrame(wx.Frame):
             self.config["general"]["positions"][self.doc.path] = [
                 max(0, min(self.docview.page - 1, self.doc.page_count - 1)), 0]
         self.config.save()
-        self.doc.close()
-        self.doc = None
+        self._leave_ocr()
+        doc, self.doc = self.doc, None
+        # the picture of a page may still be made for OCR: the window does not wait for that
+        closing = threading.Thread(target=doc.close, name="close-document", daemon=True)
+        closing.start()
+        closing.join(0.5)
         self.page_index = 0
         self._checked, self._correct_at = set(), None
         if self.doc_mode:
@@ -1359,6 +1399,19 @@ class MainFrame(wx.Frame):
         self.show_welcome()
         self.set_message("Document closed")
         return True
+
+    def _leave_ocr(self):
+        """The document closes while a page is still being recognised (Chrome's OCR and the
+        online services cannot be stopped in the middle of one): the window used to wait for
+        it, up to half a minute. The page is finished in the background and its text dropped."""
+        if self.ocr_progress:
+            self.ocr_progress.Destroy()
+            self.ocr_progress = None
+        self.ocr_thread = self._ocr_working_on = self._ocr_pending = None
+        self.ocr_cancel = None
+        self._ocr_quiet = self._ocr_background = False
+        with self._ocr_lock:
+            self._ocr_queue = []
 
     def on_close(self, evt):
         if self.docview.busy and evt.CanVeto():
@@ -1399,6 +1452,14 @@ class MainFrame(wx.Frame):
         if self.view.is_modified():
             blocks, spans = self.view.to_blocks()
             page = self.doc.pages[self.page_index]
+            if blocks and page.blocks and blocks[0].kind == page.blocks[0].kind:
+                # what is before the first line of the page is not in the text control: the blank
+                # lines there, a section break, the paragraph or list the page goes on with
+                was = page.blocks[0]
+                blocks[0].gap, blocks[0].section = was.gap, was.section
+                blocks[0].join = was.join
+                if was.number < 0:                 # a numbered list that goes on from that page
+                    blocks[0].number = -abs(blocks[0].number or was.number)
             page.blocks = blocks
             page.source = "edited"
             self.view.blocks, self.view.spans = blocks, spans
@@ -1541,13 +1602,6 @@ class MainFrame(wx.Frame):
     # ==================================================================
     # structural navigation
     # ==================================================================
-    def _offsets(self, blocks: list[Block]) -> list[int]:
-        out, pos = [], 0
-        for b in blocks:
-            out.append(pos)
-            pos += len(block_display_text(b)) + 1
-        return out
-
     def _describe(self, b: Block) -> str:
         if b.kind == TABLE:
             first = " | ".join(b.rows[0]) if b.rows else ""
@@ -1601,7 +1655,7 @@ class MainFrame(wx.Frame):
         with wx.BusyCursor():
             for p in pages:
                 pb = self.doc.ensure_page(p).blocks or []
-                offs = self._offsets(pb)
+                offs = display_offsets(pb)
                 order = range(len(pb)) if not backward else range(len(pb) - 1, -1, -1)
                 for i in order:
                     if matches(pb, i):
@@ -1655,7 +1709,7 @@ class MainFrame(wx.Frame):
         out = []
         for p in pages:
             blocks = self.doc.pages[p].blocks or []
-            offs = self._offsets(blocks)
+            offs = display_offsets(blocks)
             for i, b in enumerate(blocks):
                 if b.kind != kind:
                     continue
@@ -2005,13 +2059,14 @@ class MainFrame(wx.Frame):
             with wx.BusyCursor():
                 for k in range(1, n + 1):
                     p = (self.page_index + step * k) % n
+                    if p == self.page_index:             # the text shown can hold new changes
+                        if ms:
+                            self.announce("Search wrapped.")
+                            return self._select_match(ms[0] if not backward else ms[-1], value)
+                        continue
                     text = page_display_text(self.doc.ensure_page(p).blocks or [])
                     pm = self._matches(text)
                     if pm:
-                        if p == self.page_index:
-                            m = pm[0] if not backward else pm[-1]
-                            self.announce("Search wrapped.")
-                            return self._select_match(m, value)
                         self.go_to_page(p, announce=False)
                         m = pm[0] if not backward else pm[-1]
                         return self._select_match(m, self.view.value(), f"Page {p + 1}. ")
@@ -2199,6 +2254,8 @@ class MainFrame(wx.Frame):
                     if changed:
                         page.source = "edited"
                         self.doc.modified = True
+                        if page.recognised and self._ocr_store:       # as in sync_page
+                            self._ocr_store.save_page(p, page.blocks)
                     total += changed
         except ValueError as exc:
             wx.MessageBox(str(exc), "Replace", wx.ICON_ERROR, self)
@@ -2386,7 +2443,14 @@ class MainFrame(wx.Frame):
         self.render_current(caret)
         self.update_status()
 
+    def _keep_changes(self):
+        """Before the size of the text changes: a heading is told from bold text by its size, so
+        what was typed on this page is read back while the old size still counts."""
+        if self.doc and not self.doc_mode:
+            self.sync_page()
+
     def zoom(self, delta):
+        self._keep_changes()
         v = self.config["view"]
         v["font_size"] = 14 if delta == 0 else max(8, min(72, int(v["font_size"]) + delta))
         self.config.save()
@@ -2400,6 +2464,7 @@ class MainFrame(wx.Frame):
         data.EnableEffects(False)
         with wx.FontDialog(self, data) as d:
             if d.ShowModal() == wx.ID_OK:
+                self._keep_changes()
                 f = d.GetFontData().GetChosenFont()
                 v["font_face"], v["font_size"] = f.GetFaceName(), f.GetPointSize()
                 self.config.save()
@@ -2725,7 +2790,7 @@ class MainFrame(wx.Frame):
         total = len(indices)
         engine.cancel = cancel                 # Stop kills a running Tesseract at once
         with self._ocr_lock:
-            self._ocr_queue = list(indices)
+            queue = self._ocr_queue = list(indices)
         self._ocr_total, self._ocr_done = total, 0
         self._ocr_done_pages = set()
         self._ocr_background = bool(background) and not auto
@@ -2740,16 +2805,16 @@ class MainFrame(wx.Frame):
             k = 0
             while not cancel.is_set():
                 with self._ocr_lock:
-                    if not self._ocr_queue:
+                    if not queue:
                         break
-                    i = self._ocr_queue.pop(0)
-                wx.CallAfter(self._ocr_progress, k, total, i)
+                    i = queue.pop(0)
+                wx.CallAfter(self._ocr_progress, k, total, i, cancel)
                 k += 1
                 try:
                     blocks = recognize_page(doc, i, config, engine)
                 except OcrCancelled:
                     with self._ocr_lock:
-                        self._ocr_queue.insert(0, i)   # stopped midway: still to be read
+                        queue.insert(0, i)     # stopped midway: still to be read
                     break
                 except Exception as exc:  # noqa: BLE001
                     log.exception("OCR failed on page %d", i + 1)
@@ -2764,7 +2829,7 @@ class MainFrame(wx.Frame):
                              list(getattr(engine, "last_models", [])),
                              float(getattr(engine, "last_confidence", -1)))
             wx.CallAfter(self._ocr_finished, doc, done, total, errors, cancel.is_set(), on_done, auto,
-                         quiet)
+                         quiet, cancel)
 
         self.ocr_thread = threading.Thread(target=worker, name="ocr", daemon=True)
         self.ocr_thread.start()
@@ -2832,20 +2897,41 @@ class MainFrame(wx.Frame):
             self.announce("Stopping recognition")
 
     def _ocr_next_page(self):
-        """Recognise the next page in advance (OCR settings, General) so it is ready when
-        the reader gets there."""
+        """Read the next page in advance, and recognise it when it has no text (OCR settings,
+        General), so it is ready when the reader gets there. Its text is read in the background:
+        a page with many drawings takes a while, and the window must keep answering."""
         doc = self.doc
-        if (not doc or not doc.image_renderer or not self.config["ocr"].get("ocr_next_page", True)
-                or (self.ocr_thread and self.ocr_thread.is_alive())):
+        if not doc or not doc.image_renderer:
             return
         nxt = self.page_index + 1
         if nxt >= doc.page_count:
             return
-        try:
-            page = doc.ensure_page(nxt)
-        except Exception:  # noqa: BLE001 - the page is read again when the reader gets there
-            log.debug("could not load page %d", nxt + 1, exc_info=True)
+        if doc.pages[nxt].blocks is not None:
+            self._next_page_read(doc, nxt)
             return
+        if self._reading_ahead == (id(doc), nxt):
+            return
+        self._reading_ahead = (id(doc), nxt)
+
+        def read():
+            try:
+                doc.ensure_page(nxt)
+            except Exception:  # noqa: BLE001 - it is read again when the reader gets there
+                log.debug("could not load page %d", nxt + 1, exc_info=True)
+            wx.CallAfter(self._next_page_read, doc, nxt)
+
+        threading.Thread(target=read, name="next-page", daemon=True).start()
+
+    def _next_page_read(self, doc, nxt: int):
+        if not self:
+            return                                 # the program has closed
+        if self._reading_ahead == (id(doc), nxt):
+            self._reading_ahead = None
+        if doc is not self.doc or nxt != self.page_index + 1 or \
+                not self.config["ocr"].get("ocr_next_page", True) or \
+                (self.ocr_thread and self.ocr_thread.is_alive()):
+            return
+        page = doc.pages[nxt]
         if page.needs_ocr and page.has_image:
             self.ocr_pages([nxt], auto=True, quiet=True)
 
@@ -3065,7 +3151,9 @@ class MainFrame(wx.Frame):
         training.delete_trained(lang)
         self.announce("Training data deleted")
 
-    def _ocr_progress(self, k, total, i):
+    def _ocr_progress(self, k, total, i, job=None):
+        if job is not None and job is not self.ocr_cancel:
+            return                                 # its document was closed
         self._ocr_working_on = i
         self.SetStatusText(f"OCR: page {i + 1} ({k + 1} of {total})", 3)
         if self.ocr_progress:
@@ -3112,7 +3200,10 @@ class MainFrame(wx.Frame):
             self.announce((f"Text recognised{' (' + lang + ')' if lang else ''}, {words} words."
                            f"{quality}" if blocks else "OCR found no text on this page."))
 
-    def _ocr_finished(self, doc, done, total, errors, cancelled, on_done, auto, quiet=False):
+    def _ocr_finished(self, doc, done, total, errors, cancelled, on_done, auto, quiet=False,
+                      job=None):
+        if job is not None and job is not self.ocr_cancel:
+            return                                 # its document was closed
         if self.ocr_progress:
             self.ocr_progress.Destroy()
             self.ocr_progress = None
@@ -3768,6 +3859,7 @@ class MainFrame(wx.Frame):
         TextInfoDialog(self, "Document properties", "\n".join(lines)).ShowModal()
 
     def on_preferences(self, evt):
+        self._keep_changes()
         dlg = PreferencesDialog(self, self.config, self.speaker.sapi.voices())
         old_wrap = self.config["view"].get("word_wrap")
         old_keep = native.keep_lines

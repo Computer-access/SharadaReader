@@ -1,6 +1,7 @@
 /* sharada_export.c - write block streams as RTF, HTML, plain text and Markdown */
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include "sharada_internal.h"
 
 /* heading size factors (percent of body size) for levels 1..6 */
@@ -98,10 +99,10 @@ SHARADA_API char *sharada_export_rtf(const char *blocks, const char *title,
     rtf_escape(&o, title ? title : "");
     sb_puts(&o, "}}\n\\viewkind4\\paperw11906\\paperh16838\\margl1440\\margr1440\n");
 
-    int in_list = 0;
+    int in_list = 0;                       /* the last number; a level is the number to write */
     for (size_t i = 0; i < bl.count; i++) {
         sharada_block *b = &bl.items[i];
-        if (b->type != 'L') in_list = 0;
+        if (b->type != 'L' || !(b->flags & SHARADA_FLAG_NUMBERED)) in_list = 0;
         switch (b->type) {
         case 'H': {
             int lv = b->level < 1 ? 1 : (b->level > 6 ? 6 : b->level);
@@ -113,8 +114,17 @@ SHARADA_API char *sharada_export_rtf(const char *blocks, const char *title,
             break;
         }
         case 'L':
-            (void)in_list;
-            in_list = 1;
+            if (b->flags & SHARADA_FLAG_NUMBERED) {  /* as WordPad writes a numbered list */
+                in_list = b->level > 0 ? b->level : in_list + 1;
+                sb_printf(&o, "\\pard\\plain\\af1{\\pntext\\f0 %d.\\tab}{\\*\\pn\\pnlvlbody\\pnf0"
+                              "\\pnindent360\\pnstart%d\\pndec{\\pntxta.}}\\fi-360\\li720\\sa60\\fs%d",
+                          in_list, in_list, fs);
+                rtf_align(&o, b->align);
+                sb_putc(&o, ' ');
+                rtf_escape(&o, b->text);
+                sb_puts(&o, "\\par\n");
+                break;
+            }
             sb_printf(&o, "\\pard\\plain\\af1\\fi-360\\li720\\sa60\\fs%d", fs);
             rtf_align(&o, b->align);
             sb_puts(&o, " \\bullet\\tab ");
@@ -280,6 +290,14 @@ SHARADA_API char *sharada_export_html(const char *blocks, const char *title,
 /* Plain text                                                          */
 /* ================================================================== */
 /* word-wrap a paragraph at `width` code points (0 = no wrapping) */
+/* "12. words" or "3) words": the text brings its own number */
+static int has_number(const char *t)
+{
+    int n = 0;
+    while (t[n] >= '0' && t[n] <= '9') n++;
+    return n > 0 && (t[n] == '.' || t[n] == ')') && t[n + 1] == ' ';
+}
+
 static void put_wrapped(sb_t *o, const char *text, int width, const char *first,
                         const char *indent)
 {
@@ -339,7 +357,13 @@ SHARADA_API char *sharada_export_text(const char *blocks, int line_width)
             sb_putc(&o, '\n');
             break;
         case 'L':
-            put_wrapped(&o, b->text, line_width, "  - ", "    ");
+            {
+                char first[48], rest[48];      /* an item in an item stands further in */
+                int in = b->level < 0 ? 0 : b->level > 8 ? 8 : b->level;
+                snprintf(first, sizeof first, "%*s%s", 2 + 4 * in, "", has_number(b->text) ? "" : "- ");
+                snprintf(rest, sizeof rest, "%*s", 4 + 4 * in, "");
+                put_wrapped(&o, b->text, line_width, first, rest);
+            }
             if (i + 1 >= bl.count || bl.items[i + 1].type != 'L') sb_putc(&o, '\n');
             break;
         case 'T': {

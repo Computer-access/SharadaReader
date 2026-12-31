@@ -14,7 +14,7 @@ from ctypes import wintypes
 import wx
 
 from .document import (BOLD, HEADING, ITALIC, LIST_ITEM, MAX_GAP, NUMBERED, PARAGRAPH, TABLE,
-                       UNDERLINE, Block)
+                       UNDERLINE, Block, list_numbers, renumber)
 
 BULLET = "• "
 # list items are indented (tenths of a millimetre); a numbered item is told from a paragraph that
@@ -111,21 +111,24 @@ def block_display_text(b: Block, plain_lines: bool = False, number: int = 1) -> 
     return text
 
 
-def list_numbers(blocks: list[Block]) -> list[int]:
-    """The number of every block in its numbered list (1 for the others): a list goes on
-    while numbered items follow each other without a blank line."""
-    out, n = [], 0
-    for i, b in enumerate(blocks):
-        numbered = b.kind == LIST_ITEM and bool(b.flags & NUMBERED)
-        n = n + 1 if numbered and i and out and blocks[i - 1].kind == LIST_ITEM and \
-            blocks[i - 1].flags & NUMBERED and not b.gap else 1
-        out.append(n)
-    return out
+def display_texts(blocks: list[Block]) -> list[str]:
+    """What PageView.render writes for every block, with the blank lines before it: a place found
+    in this text (a match, a heading, a footnote) is the same place in the text control."""
+    return ["\n" * (b.gap if i and b.gap > 0 else 0) + block_display_text(b, number=n)
+            for i, (b, n) in enumerate(zip(blocks, list_numbers(blocks)))]
 
 
 def page_display_text(blocks: list[Block]) -> str:
-    numbers = list_numbers(blocks)
-    return "\n".join(block_display_text(b, number=n) for b, n in zip(blocks, numbers))
+    return "\n".join(display_texts(blocks))
+
+
+def display_offsets(blocks: list[Block]) -> list[int]:
+    """Where every block starts in page_display_text(blocks)."""
+    out, pos = [], 0
+    for i, (b, text) in enumerate(zip(blocks, display_texts(blocks))):
+        out.append(pos + (b.gap if i and b.gap > 0 else 0))
+        pos += len(text) + 1
+    return out
 
 
 class PageView:
@@ -193,6 +196,7 @@ class PageView:
 
     def apply_theme(self):
         fg, bg = self.colours()
+        changed = self.ctrl.IsModified()
         self.ctrl.SetBackgroundColour(bg)
         self.ctrl.SetForegroundColour(fg)
         # the desk around the sheet: a little darker (on a light sheet) or lighter (on a dark one)
@@ -204,10 +208,21 @@ class PageView:
                 child.SetBackgroundColour(desk)
                 child.SetForegroundColour(fg.ChangeLightness(140 if light else 75))
         self.parent.Refresh()
-        self.ctrl.SetDefaultStyle(self._attr(Block()))
+        self._plain_typing()
         if self.ctrl.GetLastPosition() > 0:
             self.ctrl.SetStyle(0, self.ctrl.GetLastPosition(), wx.TextAttr(fg, bg))
+        if not changed:                          # new colours are no change of the text to save
+            self.ctrl.DiscardEdits()
         self.ctrl.Refresh()
+
+    def _plain_typing(self):
+        """Text put in from now on is ordinary text. Only its letters: wx gives the default
+        style to the last paragraph of the control as well, and with an indent and an alignment
+        in it the last list item of every page became a paragraph ("4. text") and a centred last
+        line went to the left once the page was changed."""
+        fg, bg = self.colours()
+        self.ctrl.SetDefaultStyle(wx.TextAttr())         # forgets the block written last
+        self.ctrl.SetDefaultStyle(wx.TextAttr(fg, bg, self._font(self.base_size)))
 
     def _font(self, size: int, bold=False, italic=False, underline=False) -> wx.Font:
         info = wx.FontInfo(size).FaceName(self.config["view"].get("font_face", "Segoe UI"))
@@ -220,7 +235,12 @@ class PageView:
         return wx.Font(info)
 
     def heading_size(self, level: int) -> int:
-        return max(self.base_size + 1, round(self.base_size * HEADING_PCT.get(level, 106) / 100))
+        """Every level has a size of its own, also with small text: the size tells the level when a
+        changed page is read back (at 8 points levels 5 and 6 were the same)."""
+        size = self.base_size
+        for lv in range(6, max(1, min(6, level)) - 1, -1):
+            size = max(size + 1, round(self.base_size * HEADING_PCT[lv] / 100))
+        return size
 
     def _attr(self, b: Block) -> wx.TextAttr:
         fg, bg = self.colours()
@@ -231,7 +251,7 @@ class PageView:
                               bool(b.flags & UNDERLINE))
         attr = wx.TextAttr(fg, bg, font)
         attr.SetRightIndent(0)              # not a continuation line (see CONTINUATION_INDENT)
-        attr.SetLeftIndent(LIST_INDENT if b.kind == LIST_ITEM else 0)
+        attr.SetLeftIndent(LIST_INDENT * (1 + b.level) if b.kind == LIST_ITEM else 0)
         attr.SetLineSpacing(LINE_SPACING)
         attr.SetAlignment(ALIGN_TO_WX.get(b.align if b.kind != TABLE else "l",
                                           wx.TEXT_ALIGNMENT_LEFT))
@@ -260,6 +280,7 @@ class PageView:
             pos = 0
             continued: list[tuple[int, int]] = []     # lines that continue a paragraph
             inline: list[tuple[int, int, int]] = []    # (start, end, flags) of bold... words
+            tables: list[tuple[int, int]] = []         # first rows of tables below another table
             numbers = list_numbers(self.blocks)
             for i, b in enumerate(self.blocks):
                 text = block_display_text(b, self.plain_lines, numbers[i])
@@ -282,6 +303,8 @@ class PageView:
                         if flags != (b.flags & (BOLD | ITALIC | UNDERLINE)):
                             inline.append((at, at + n, flags))
                         at += n
+                if b.kind == TABLE and i and not b.gap and self.blocks[i - 1].kind == TABLE:
+                    tables.append((pos, pos + len(text.split("\n", 1)[0])))
                 if i < len(self.blocks) - 1:
                     text += "\n"
                 c.SetDefaultStyle(self._attr(b))
@@ -289,8 +312,13 @@ class PageView:
                 end = pos + len(text.rstrip("\n"))
                 self.spans.append((pos, end, i))
                 pos += len(text)
-            c.SetDefaultStyle(self._attr(Block()))
-            value = c.GetValue() if continued or inline else ""
+            self._plain_typing()
+            value = c.GetValue() if continued or inline or tables else ""
+            if tables:                       # a table right below another one is not its next row
+                mark = wx.TextAttr()
+                mark.SetRightIndent(CONTINUATION_INDENT)
+                for s0, e0 in tables:
+                    c.SetStyle(self.to_ctrl(s0, value), self.to_ctrl(e0, value), mark)
             if continued:
                 mark = wx.TextAttr()
                 mark.SetRightIndent(CONTINUATION_INDENT)
@@ -437,6 +465,8 @@ class PageView:
                 spans[-1] = (s0, start + len(line), bi)
                 continue
             if "\t" in line and not line.startswith(BULLET):
+                if rows and attr.HasRightIndent() and attr.GetRightIndent() > 0:
+                    flush_table(start - 1)           # the first row of another table
                 if not rows:
                     row_start, table_gap = start, gap
                 rows.append(line.split("\t"))
@@ -452,11 +482,12 @@ class PageView:
             number = NUMBER_PREFIX.match(text)
             if line.startswith(BULLET) or line.startswith("•"):
                 item = text.lstrip("•").lstrip()
-                blocks.append(Block(LIST_ITEM, item, 0, align))
+                blocks.append(Block(LIST_ITEM, item, self._list_level(attr), align))
                 self._set_runs(blocks[-1], self._runs(start + len(text) - len(item), item, value))
             elif number and attr.HasLeftIndent() and attr.GetLeftIndent() > 0:
                 item = text[number.end():]
-                blocks.append(Block(LIST_ITEM, item, 0, align, NUMBERED))
+                blocks.append(Block(LIST_ITEM, item, self._list_level(attr), align, NUMBERED,
+                                    number=int(number.group(1))))
                 self._set_runs(blocks[-1], self._runs(start + number.end(), item, value))
             elif size > self.base_size and bold:
                 blocks.append(Block(HEADING, text.strip(), self._level_for(size), align))
@@ -468,7 +499,14 @@ class PageView:
             blocks[-1].gap = gap
             spans.append((start, start + len(line), len(blocks) - 1))
         flush_table(len(value))
+        renumber(self.blocks, blocks)
         return blocks, spans
+
+    @staticmethod
+    def _list_level(attr: wx.TextAttr) -> int:
+        """How deep a list item is inside other items, from its indent."""
+        indent = attr.GetLeftIndent() if attr.HasLeftIndent() else 0
+        return max(0, min(8, round(indent / LIST_INDENT) - 1))
 
     @staticmethod
     def _set_runs(block: Block, runs: list[list]):
@@ -602,8 +640,7 @@ class PageView:
         if line.startswith("•"):
             if not line.lstrip("•").strip():              # empty item: end the list
                 self.ctrl.Replace(self.to_ctrl(s, value), self.to_ctrl(e, value), "")
-                self.ctrl.SetDefaultStyle(self._attr(Block()))
-                self.dirty = True
+                self._apply(s, s, self._list_attr(False))
                 return "List ended"
             if a > s + 1:
                 self.ctrl.WriteText("\n" + BULLET)
@@ -615,7 +652,6 @@ class PageView:
             if not line[number.end():].strip():           # empty item: end the list
                 self.ctrl.Replace(self.to_ctrl(s, value), self.to_ctrl(e, value), "")
                 self._apply(s, s, self._list_attr(False))
-                self.ctrl.SetDefaultStyle(self._attr(Block()))
                 return "List ended"
             if a >= s + number.end():
                 self.ctrl.WriteText(f"\n{int(number.group(1)) + 1}. ")
@@ -625,7 +661,6 @@ class PageView:
         if a == e and e > s and self._is_heading_at(s):
             self.ctrl.WriteText("\n")
             normal = self._attr(Block())
-            self.ctrl.SetDefaultStyle(normal)
             pos = self.ctrl.GetInsertionPoint()
             self.ctrl.SetStyle(pos, pos, normal)
             self.dirty = True

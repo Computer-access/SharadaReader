@@ -3255,6 +3255,527 @@ class BlankLineTests(unittest.TestCase):
         view.render(blocks)
         self.assertEqual(view.value(), "First paragraph.\n\n\nLine one\nline two\n\nLast paragraph.")
 
+    def test_last_line_keeps_what_it_is(self):
+        """The last list item of a page stayed no list item, and a centred last line not centred,
+        when the page was changed; two tables one below the other became one."""
+        view = self._view()
+        view.plain_lines = False
+        table = [["a", "b"], ["1", "2"]]
+        for want in ([Block(PARAGRAPH, "text"), Block(LIST_ITEM, "one", flags=8), Block(LIST_ITEM, "two", flags=8)],
+                     [Block(PARAGRAPH, "text"), Block(PARAGRAPH, "in the middle", align="c")],
+                     [Block(TABLE, rows=table), Block(TABLE, rows=table), Block(PARAGRAPH, "end")]):
+            for look in (None, "dark", "system"):
+                if look is None:
+                    view.render(want)
+                else:
+                    view.config["view"]["theme"] = look
+                    view.apply_theme()
+                view.ctrl.MarkDirty()
+                back, _ = view.to_blocks()
+                self.assertEqual([(b.kind, b.text, b.rows, b.align, b.flags) for b in back],
+                                 [(b.kind, b.text, b.rows, b.align, b.flags) for b in want])
+
+    def test_enter_in_a_list(self):
+        view = self._view()
+        view.plain_lines = False
+        view.render([Block(LIST_ITEM, "one", flags=8), Block(PARAGRAPH, "last", align="c")])
+        view.set_caret(len("1. one"))
+        self.assertEqual(view.handle_enter(), "bullet")
+        view.ctrl.WriteText("two")
+        self.assertEqual(view.handle_enter(), "bullet")
+        self.assertEqual(view.handle_enter(), "List ended")
+        back, _ = view.to_blocks()
+        self.assertEqual([(b.kind, b.text, b.align) for b in back],
+                         [(LIST_ITEM, "one", "l"), (LIST_ITEM, "two", "l"), (PARAGRAPH, "last", "c")])
+
+
+class MarkdownAndListTests(unittest.TestCase):
+    """What is in a Markdown, RTF or Word file is not changed by opening and saving it."""
+
+    MD = ("---\ntitle: A book\n---\n\nIntroduction\n\nA long paragraph follows the short line, which is "
+          "no heading of this file.\n\nCHAPTER\n\n- a\n    - b\n        - c\n- d\n\ntext\n\n1. one\n2. two\n"
+          "    - deep\n3. three\n\ntext **bold\nover lines** end\n\n---\n\nIn\n1986. A great year\n")
+
+    def setUp(self):
+        self.cfg = Config(TMP / "lists.json")
+        self.cfg["export"]["include_page_breaks"] = False
+
+    def test_markdown_stays_as_it_was(self):
+        path = TMP / "same.md"
+        path.write_text(self.MD, "utf-8")
+        doc = importers.load_document(str(path), self.cfg)
+        blocks = doc.pages[0].blocks
+        self.assertFalse([b.text for b in blocks if b.kind == HEADING], "nothing is guessed")
+        self.assertEqual([(b.text, b.level) for b in blocks if b.kind == LIST_ITEM],
+                         [("a", 0), ("b", 1), ("c", 2), ("d", 0), ("one", 0), ("two", 0), ("deep", 1), ("three", 0)])
+        out = TMP / "same-saved.md"
+        exporters.export([blocks], str(out), "src-md", "t", self.cfg, source={"newline": "\n"})
+        self.assertEqual(out.read_text("utf-8"), self.MD)
+
+    def test_underlined_headings(self):
+        got = importers.markdown_to_blocks("Title\n=====\n\nPart\n---\n\ntwo\nlines\n---\n")
+        self.assertEqual([(b.kind, b.text, b.level) for b in got], [
+            (HEADING, "Title", 1), (HEADING, "Part", 2), (PARAGRAPH, "two\nlines", 0), (PARAGRAPH, "---", 0)])
+
+    def test_rtf_keeps_numbered_lists(self):
+        blocks = [Block(HEADING, "Head", 1), Block(PARAGRAPH, "short bold", flags=BOLD),
+                  Block(LIST_ITEM, "one", flags=8), Block(LIST_ITEM, "two", flags=8), Block(LIST_ITEM, "dot"),
+                  Block(PARAGRAPH, "End of the text.")]
+        out = TMP / "numbers.rtf"
+        for fmt in ("rtf", "src-rtf"):
+            exporters.export([blocks], str(out), fmt, "t", self.cfg)
+            again = importers.load_document(str(out), self.cfg).pages[0].blocks
+            self.assertEqual([(b.kind, b.text, b.flags) for b in again], [(b.kind, b.text, b.flags) for b in blocks])
+        word = (r"{\rtf1\ansi{\listtext\pard\plain 2.\tab}\pard\plain \ls1\ilvl0 second\par"
+                r"{\listtext\pard\plain\f2 o\tab}\pard\plain \ls2\ilvl1 round\par"
+                r"{\listtext\pard\plain b)\tab}\pard\plain \ls3 letter\par}")
+        out.write_text(word, "ascii")
+        again = importers.load_document(str(out), self.cfg).pages[0].blocks
+        self.assertEqual([(b.kind, b.text, b.flags) for b in again],
+                         [(LIST_ITEM, "second", 8), (LIST_ITEM, "round", 0), (LIST_ITEM, "letter", 8)])
+
+    def _numbers(self, doc):
+        from sharadareader.document import list_numbers
+        blocks = [b for p in doc.pages for b in p.blocks]
+        return [(b.text, b.level, n if b.flags & 8 else 0) for b, n in zip(blocks, list_numbers(blocks))
+                if b.kind == LIST_ITEM]
+
+    def test_lists_go_on_after_a_paragraph(self):
+        """A question paper: "1. 2. (text) 3." is not "1. 2. (text) 1." in any format."""
+        text = "1. one\n2. two\n\nChoose one:\n\n3. three\n    - deep\n4. four\n\nText\n\n1. again\n"
+        want = [("one", 0, 1), ("two", 0, 2), ("three", 0, 3), ("deep", 1, 0), ("four", 0, 4), ("again", 0, 1)]
+        first = TMP / "paper.md"
+        first.write_text(text, "utf-8")
+        doc = importers.load_document(str(first), self.cfg)
+        self.assertEqual(self._numbers(doc), want)
+        pages = [p.blocks for p in doc.pages]
+        for fmt, name in (("src-md", "p.md"), ("docx", "p.docx"), ("html", "p.html"), ("rtf", "p.rtf")):
+            out = TMP / name
+            exporters.export(pages, str(out), fmt, "t", self.cfg, source={"newline": "\n"})
+            got = self._numbers(importers.load_document(str(out), self.cfg))
+            if fmt == "rtf":                                        # RTF is read without inner lists
+                got = [(t, 1 if t == "deep" else lv, n) for t, lv, n in got]
+            self.assertEqual(got, want, fmt)
+            if fmt == "src-md":
+                self.assertEqual(out.read_text("utf-8"), text)
+
+    def test_numbers_are_in_text_braille_and_speech(self):
+        from sharadareader import audiobook, braille
+        item = lambda t, n=0: Block(LIST_ITEM, t, flags=8, number=n)
+        blocks = [item("one"), item("two"), Block(PARAGRAPH, "text"), item("three", 3), Block(LIST_ITEM, "dot")]
+        out = TMP / "numbers.txt"
+        exporters.export([blocks], str(out), "txt", "t", self.cfg)
+        self.assertEqual([l for l in out.read_text("utf-8-sig").splitlines() if l],
+                         ["  1. one", "  2. two", "text", "  3. three", "  - dot"])
+        self.assertEqual([b.text for b in braille.braille_blocks([blocks], None, {})],
+                         ["1. one", "2. two", "text", "3. three", "dot"])
+        said = [u.text for u in audiobook.audio_units([blocks], ["1"], {}) if hasattr(u, "text")]
+        if said:
+            self.assertEqual(said, ["1. one", "2. two", "text", "3. three", "dot"])
+        self.assertEqual(blocks[0].text, "one", "the document itself is not changed")
+
+    def test_changed_lists_are_counted_again(self):
+        from copy import deepcopy
+        from sharadareader.document import list_numbers, renumber
+        item = lambda t, n=0, lv=0: Block(LIST_ITEM, t, lv, flags=8, number=n)
+        old = [item("one"), item("two"), Block(PARAGRAPH, "text"), item("three", 3), item("four"), item("five")]
+
+        def after(change):
+            new = deepcopy(old)
+            for b, n in zip(new, list_numbers(new)):
+                b.number = n if b.kind == LIST_ITEM else 0
+            change(new)
+            return [n for b, n in zip(new, list_numbers(renumber(old, new))) if b.kind == LIST_ITEM]
+
+        self.assertEqual(after(lambda b: None), [1, 2, 3, 4, 5])
+        self.assertEqual(after(lambda b: b.pop(0)), [1, 3, 4, 5])
+        self.assertEqual(after(lambda b: b.pop(3)), [1, 2, 3, 4])
+        self.assertEqual(after(lambda b: b.pop(4)), [1, 2, 3, 4])
+        self.assertEqual(after(lambda b: b.insert(4, item("new", 4))), [1, 2, 3, 4, 5, 6])
+        self.assertEqual(after(lambda b: b.insert(5, Block(PARAGRAPH, "x"))), [1, 2, 3, 4, 5])
+        self.assertEqual(after(lambda b: b.insert(0, item("new", 1))), [1, 2, 3, 3, 4, 5])
+        self.assertEqual(after(lambda b: b.pop(2)), [1, 2, 3, 4, 5])
+
+    def test_word_counts_as_word_does(self):
+        import docx
+        d = docx.Document()
+        para = lambda t, s=None: d.add_paragraph(t, style=s)
+        para("a", "List Number")
+        para("", "List Number")
+        para("words")
+        para("b", "List Number")
+        para("in b", "List Number 2")
+        para("c", "List Number")
+        path = TMP / "word-numbers.docx"
+        d.save(str(path))
+        got = [n for _t, _l, n in self._numbers(importers.load_document(str(path), self.cfg))]
+        self.assertEqual(got, [1, 3, 1, 4], "an empty item has a number too")
+
+    def test_web_lists(self):
+        blocks, _ = importers.html_to_blocks(
+            "<ol start=5><li><p>five</p><ul><li>dot</li></ul></li><li value=9>nine<p>more</p></li>"
+            "<li>ten</li></ol><p>x</p><ol><li>one</li></ol>")
+        self.assertEqual([(b.kind, b.text, b.level, b.number) for b in blocks],
+                         [(LIST_ITEM, "five", 0, 5), (LIST_ITEM, "dot", 1, 0), (LIST_ITEM, "nine", 0, 9),
+                          (PARAGRAPH, "more", 0, 0), (LIST_ITEM, "ten", 0, 10), (PARAGRAPH, "x", 0, 0),
+                          (LIST_ITEM, "one", 0, 0)])
+        from sharadareader.richhtml import blocks_to_html
+        self.assertEqual(blocks_to_html(blocks[:3]),
+                         '<ol start="5"><li>five<ul><li>dot</li></ul></li><li value="9">nine</li></ol>')
+
+    def test_word_lists_start_at_one(self):
+        import docx
+        from docx.oxml.ns import qn
+        item = lambda t, lv=0: Block(LIST_ITEM, t, lv, flags=8)
+        blocks = [item("a"), item("b"), item("b1", 1), item("c"), Block(PARAGRAPH, "between"), item("d"), item("e")]
+        out = TMP / "numbers.docx"
+        exporters.export([blocks], str(out), "docx", "t", self.cfg)
+        ids = [p._p.pPr.numPr.numId.val for p in docx.Document(str(out)).paragraphs if p._p.pPr is not None
+               and p._p.pPr.numPr is not None]
+        self.assertEqual(len(ids), 6)
+        self.assertEqual((ids[0], ids[4]), (ids[3], ids[5]))
+        self.assertNotEqual(ids[0], ids[4], "the second list starts at 1 again")
+        numbering = docx.Document(str(out)).part.numbering_part.element
+        starts = numbering.findall(".//" + qn("w:startOverride"))
+        self.assertEqual({s.get(qn("w:val")) for s in starts}, {"1"})
+        again = importers.load_document(str(out), self.cfg).pages[0].blocks
+        self.assertEqual([(b.kind, b.text, b.level, b.flags) for b in again],
+                         [(b.kind, b.text, b.level, b.flags) for b in blocks])
+
+
+class LongTextTests(unittest.TestCase):
+    """Texts with very long paragraphs open quickly: they are shown in pages of the usual size,
+    and saving puts everything back as it was."""
+
+    def setUp(self):
+        self.cfg = Config(TMP / "long.json")
+
+    def _round_trip(self, name, data, fmt):
+        path = TMP / name
+        path.write_bytes(data.encode("utf-8"))
+        doc = importers.load_document(str(path), self.cfg)
+        out = TMP / ("saved-" + name)
+        exporters.export([p.blocks for p in doc.pages], str(out), fmt, "t", self.cfg, source=doc.source)
+        return doc, out.read_bytes().decode("utf-8")
+
+    def test_no_blank_lines(self):
+        text = "\n".join(f"Line {i} of a log, {KANNADA} ends here" for i in range(3000)) + "\n"
+        doc, saved = self._round_trip("log.txt", text, "src-txt")
+        self.assertGreater(doc.page_count, 20)
+        self.assertLess(max(len(p.text()) for p in doc.pages), 6100)
+        self.assertTrue(all(p.cont for p in doc.pages[1:]), "no page breaks of the document")
+        self.assertEqual(saved, text)
+
+    def test_one_line(self):
+        text = " ".join(f"Sentence {i} is here." for i in range(4000)) + "\n"
+        doc, saved = self._round_trip("line.txt", text, "src-txt")
+        self.assertGreater(doc.page_count, 10)
+        self.assertEqual(saved, text)
+        self.assertTrue(all(p.text().endswith(".") for p in doc.pages), "cut after a sentence")
+        joined = "\u0c95\u0ccd\u0cb7\u0cbf" * 9000                     # no space at all
+        doc, saved = self._round_trip("letters.txt", joined + "\n", "src-txt")
+        self.assertEqual(saved.strip(), joined)
+        self.assertTrue(all(p.text().startswith("\u0c95") for p in doc.pages), "never inside a letter")
+
+    def test_long_markdown_list_and_numbers(self):
+        text = "\n".join(f"{i}. item number {i} with some more words in it" for i in range(1, 900)) + "\n"
+        doc, saved = self._round_trip("numbers.md", text, "src-md")
+        self.assertGreater(doc.page_count, 2)
+        self.assertEqual(saved, text)
+        for p in doc.pages[1:]:
+            want = int(p.blocks[0].text.split()[2])
+            self.assertEqual(p.blocks[0].number, -want, "the list goes on with its number")
+
+    def test_web_page_with_only_line_breaks(self):
+        import time
+        text = "<html><body>" + "<br>".join(f"line {i} <b>bold</b> {KANNADA}" for i in range(12000)) + "</body></html>"
+        path = TMP / "breaks.html"
+        path.write_text(text, "utf-8")
+        t = time.perf_counter()
+        doc = importers.load_document(str(path), self.cfg)
+        self.assertLess(time.perf_counter() - t, 5, "it took minutes")
+        self.assertGreater(doc.page_count, 40)
+        self.assertEqual(sum(p.text().count("bold") for p in doc.pages), 12000)
+        self.assertTrue(all(b.valid_runs() for p in doc.pages for b in p.blocks), "bold words stay bold")
+        self.cfg["export"]["include_page_breaks"] = False
+        out = TMP / "breaks-saved.html"
+        exporters.export([p.blocks for p in doc.pages], str(out), "html", "t", self.cfg)
+        again = importers.load_document(str(out), self.cfg)
+        self.assertEqual(sum(1 for p in again.pages for b in p.blocks if b.join is None), 1,
+                         "saved as the one paragraph it was")
+
+    def test_split_and_rejoin(self):
+        import random
+        from sharadareader.document import rejoin, split_block
+        rnd = random.Random(1)
+        for _ in range(300):
+            runs = [["".join(rnd.choice("ab \n.\u0964\u0ccd") for _ in range(rnd.randint(1, 30))),
+                     rnd.randint(0, 3)] for _ in range(12)]
+            text = "".join(t for t, _ in runs)
+            b = Block(PARAGRAPH, text, runs=runs, gap=2)
+            parts = split_block(b, 10)
+            self.assertTrue(all(p.valid_runs() or not p.text for p in parts))
+            whole, = rejoin(parts)
+            self.assertEqual((whole.text, whole.gap), (text, 2))
+
+    def test_places_in_the_shown_text(self):
+        """A match, heading or footnote is looked for in page_display_text: its places must be
+        those of the text control, blank lines and list numbers included."""
+        from sharadareader.editor import display_offsets, page_display_text
+        blocks = [Block(PARAGRAPH, "one"), Block(PARAGRAPH, "two", gap=3), Block(HEADING, "three", 1, gap=1)]
+        blocks += [Block(LIST_ITEM, f"n{i}", flags=8) for i in range(1, 12)] + [Block(PARAGRAPH, "last")]
+        text = page_display_text(blocks)
+        self.assertTrue(text.startswith("one\n\n\n\ntwo\n\nthree\n1. n1\n"), text)
+        for b, at in zip(blocks, display_offsets(blocks)):
+            want = b.text if b.kind != LIST_ITEM else f"{b.text[1:]}. {b.text}"
+            self.assertTrue(text.startswith(want, at), (b, at))
+
+
+class OpenInWindowTests(unittest.TestCase):
+    """Opening, finding and changing a document in the real window."""
+
+    def setUp(self):
+        import wx
+        from sharadareader import app as appmod
+        self.wx, self.appmod = wx, appmod
+        self.app = wx.App(False)
+        self.cfg = Config(TMP / "openwin.json")
+        self.cfg["speech"]["use_screen_reader"] = False
+        self.cfg["general"]["auto_ocr_empty_pages"] = False
+        self.cfg["general"]["page_chars"] = 200
+        self.frame = appmod.MainFrame(self.cfg)
+        self.said = []
+        self.frame.speaker.announce = lambda msg, interrupt=True: self.said.append(msg)
+        self.box, wx.MessageBox = wx.MessageBox, lambda msg, *a, **k: self.said.append(msg) or wx.NO
+
+    def tearDown(self):
+        wx = self.wx
+        if self.frame.doc:
+            self.frame.view.mark_clean()
+            self.frame.doc.modified = False
+        self.frame.close_document()
+        wx.MessageBox = self.box
+        self.frame.Destroy()
+        for _ in range(5):
+            wx.Yield()
+        self.app.Destroy()
+
+    def _pump(self, done, seconds=20):
+        import time
+        end = time.monotonic() + seconds
+        while not done() and time.monotonic() < end:
+            self.wx.Yield()
+            time.sleep(0.01)
+        return done()
+
+    def _text(self):
+        path = TMP / "places.txt"
+        body = "\n\n\n".join(f"Paragraph {i} is here,\nwith a second line of words." for i in range(1, 41))
+        path.write_text(body + "\n", "utf-8")
+        return path
+
+    def test_find_lands_on_the_word(self):
+        f = self.frame
+        f.open_path(str(self._text()))
+        self.assertGreater(f.doc.page_count, 5)
+        for n in (12, 30, 3):
+            f.find_state.text, f.find_state.all_pages = f"Paragraph {n} ", True
+            f.find_next(False)
+            a, b = f.view.selection()
+            self.assertEqual(f.view.value()[a:b], f"Paragraph {n} ")
+
+    def test_changing_a_page_keeps_the_blank_lines_before_it(self):
+        path = self._text()
+        before = path.read_text("utf-8")
+        f = self.frame
+        f.open_path(str(path))
+        f.go_to_page(2, announce=False)
+        f.view.set_caret(0)
+        f.view.ctrl.WriteText("X")
+        self.assertTrue(f.save())
+        now = path.read_text("utf-8")
+        self.assertEqual(now.replace("X", "", 1), before)
+
+    def test_text_size_keeps_bold_text_and_headings(self):
+        import docx
+        d = docx.Document()
+        d.add_heading("A heading", 6)
+        d.add_paragraph().add_run("All bold").bold = True
+        path = TMP / "bold.docx"
+        d.save(str(path))
+        f = self.frame
+        f.open_path(str(path))
+        kinds = [(b.kind, b.text, b.flags & BOLD) for b in f.doc.pages[0].blocks]
+        for delta in (-4, 4, 4):
+            f.view.ctrl.MarkDirty()
+            f.zoom(delta)
+            self.assertEqual([(b.kind, b.text, b.flags & BOLD) for b in f.doc.pages[0].blocks], kinds)
+
+    def test_numbers_of_a_list_while_editing(self):
+        text = "1. one\n2. two\n\nChoose one:\n\n3. three\n4. four\n5. five\n"
+        path = TMP / "paper-edit.md"
+        path.write_text(text, "utf-8")
+        f = self.frame
+        lines = lambda: [l for l in f.view.value().split("\n") if l]
+
+        def remove(line):
+            at = f.view.value().index(line)
+            f.view.select(at, at + len(line) + 1)
+            f.view.ctrl.WriteText("")
+            f.sync_page()
+            f.render_current(0)
+
+        f.open_path(str(path))
+        self.assertEqual(lines(), ["1. one", "2. two", "Choose one:", "3. three", "4. four", "5. five"])
+        remove("3. three")
+        self.assertEqual(lines()[3:], ["3. four", "4. five"], "counted again")
+        remove("1. one")
+        self.assertEqual(lines(), ["1. two", "Choose one:", "3. four", "4. five"])
+        remove("Choose one:")
+        self.assertEqual(lines(), ["1. two", "3. four", "4. five"], "a number that was given stays")
+        f.save()
+        self.assertEqual(path.read_text("utf-8"), "1. two\n3. four\n4. five\n")
+
+    def test_theme_is_not_a_change(self):
+        f = self.frame
+        f.open_path(str(self._text()))
+        f.set_theme("dark")
+        f.set_theme("system")
+        self.assertFalse(f.view.is_modified() or f.doc.modified)
+
+    def test_protected_pdf(self):
+        import pymupdf
+        path = TMP / "locked.pdf"
+        pdf = pymupdf.open()
+        pdf.new_page().insert_text((72, 72), "Secret text of the page")
+        pdf.save(str(path), encryption=pymupdf.PDF_ENCRYPT_AES_256, user_pw="right", owner_pw="own")
+        pdf.close()
+        f, asked = self.frame, []
+        answers = ["wrong", "right"]
+        f._password = lambda wrong=False: asked.append(wrong) or answers.pop(0)
+        f.open_path(str(path))
+        self.assertEqual(asked, [False, True])
+        self.assertIn("Secret text", f.view.value())
+        f._password = lambda wrong=False: None
+        f.open_path(str(path))
+        self.assertIsNone(f.doc)
+        self.assertIn("Opening cancelled", self.said[-1:] + [f.GetStatusBar().GetStatusText(0)])
+
+    def test_closing_does_not_wait_for_ocr(self):
+        import threading
+        import time
+        from PIL import Image
+        img = TMP / "slow.png"
+        Image.new("RGB", (300, 200), "white").save(img)
+        release, mod = threading.Event(), self.appmod
+        old = mod.create_engine, mod.recognize_page
+        mod.create_engine = lambda cfg, key=None: type("E", (), {
+            "key": "fake", "check": lambda s: (True, ""), "cancel": None})()
+        mod.recognize_page = lambda doc, i, cfg, eng: release.wait(30) and [Block(PARAGRAPH, "late")]
+        try:
+            f = self.frame
+            f.open_path(str(img))
+            f.ocr_pages([0], auto=True)
+            time.sleep(0.2)
+            t = time.monotonic()
+            self.wx.MessageBox = lambda *a, **k: self.wx.YES        # stop OCR and close
+            f.open_path(str(self._text()))
+            self.assertLess(time.monotonic() - t, 5, "the window waited for the page being recognised")
+            self.assertIn("Paragraph 1", f.view.value())
+            self.assertFalse(f.ocr_thread)
+            release.set()
+            self._pump(lambda: False, 0.5)
+            self.assertNotIn("late", f.view.value())
+            self.assertFalse(f.doc.modified)
+        finally:
+            release.set()
+            mod.create_engine, mod.recognize_page = old
+
+    def test_next_page_of_a_pdf_is_read_in_advance(self):
+        import pymupdf
+        path = TMP / "ahead.pdf"
+        pdf = pymupdf.open()
+        for i in range(4):
+            pdf.new_page().insert_text((72, 72), f"Text of page number {i + 1} is long enough to be read")
+        pdf.save(str(path))
+        pdf.close()
+        f = self.frame
+        f.open_path(str(path))
+        self.assertIsNotNone(f.doc.pages[0].blocks)
+        self.assertTrue(self._pump(lambda: f.doc.pages[1].blocks is not None))
+        self.assertIsNone(f.doc.pages[2].blocks)
+
+
+class PdfSpeedTests(unittest.TestCase):
+    def test_page_labels(self):
+        rules = [{"startpage": 0, "prefix": "", "style": "r", "firstpagenum": 1},
+                 {"startpage": 4, "prefix": "", "style": "D", "firstpagenum": 1},
+                 {"startpage": 7, "prefix": "A-", "style": "D", "firstpagenum": 5},
+                 {"startpage": 9, "prefix": "", "style": "A", "firstpagenum": 26},
+                 {"startpage": 11, "prefix": "Cover", "style": "", "firstpagenum": 1}]
+        self.assertEqual(importers._page_labels(rules, 12), [
+            "i", "ii", "iii", "iv", "1", "2", "3", "A-5", "A-6", "Z", "AA", "Cover"])
+        self.assertEqual(importers._page_labels([], 2), ["", ""])
+
+    def test_labels_are_those_of_the_pages(self):
+        import pymupdf
+        path = TMP / "labels.pdf"
+        pdf = pymupdf.open()
+        for _ in range(40):
+            pdf.new_page()
+        pdf.set_page_labels([{"startpage": 0, "prefix": "", "style": "R", "firstpagenum": 2},
+                             {"startpage": 6, "prefix": "B", "style": "D", "firstpagenum": 1},
+                             {"startpage": 19, "prefix": "", "style": "a", "firstpagenum": 3}])
+        pdf.save(str(path))
+        want = [p.get_label() for p in pdf]
+        pdf.close()
+        doc = importers.load_document(str(path), Config(TMP / "labels.json"))
+        self.assertEqual([p.label for p in doc.pages], want)
+        doc.close()
+
+    def test_table_among_thousands_of_drawings(self):
+        """Letters drawn as outlines and maps made a page take many seconds; a table on such a
+        page is still found."""
+        import random
+        import time
+        import pymupdf
+        rnd = random.Random(2)
+        pdf = pymupdf.open()
+        page = pdf.new_page()
+        shape = page.new_shape()
+        for k in range(3000):                    # small letters
+            x, y = 40 + k % 60 * 9, 40 + k // 60 * 7
+            shape.draw_curve((x, y), (x + 1, y - 3), (x + 3, y))
+            shape.draw_line((x + 3, y), (x + 3, y + 2))
+            shape.finish(fill=(0, 0, 0), width=0.1)
+        for r in range(4):                       # a table below them
+            for c in range(3):
+                rect = pymupdf.Rect(60 + c * 100, 500 + r * 30, 160 + c * 100, 530 + r * 30)
+                shape.draw_rect(rect)
+                shape.finish(width=0.5)
+        shape.commit()
+        for r in range(4):
+            for c in range(3):
+                page.insert_text((70 + c * 100, 520 + r * 30), f"r{r}c{c}")
+        plan = pdf.new_page()
+        shape = plan.new_shape()
+        for _ in range(3000):
+            x, y = rnd.uniform(40, 500), rnd.uniform(60, 780)
+            shape.draw_line((x, y), (x + 10, y) if rnd.random() < .5 else (x, y + 10))
+            shape.finish(width=0.3)
+        shape.commit()
+        plan.insert_text((72, 40), "The map of the town")
+        path = TMP / "drawings.pdf"
+        pdf.save(str(path))
+        pdf.close()
+        doc = importers.load_document(str(path), Config(TMP / "drawings.json"))
+        t = time.perf_counter()
+        tables = [b for b in doc.ensure_page(0).blocks if b.kind == TABLE]
+        self.assertEqual([b.rows for b in tables], [[[f"r{r}c{c}" for c in range(3)] for r in range(4)]])
+        self.assertEqual([b.text for b in doc.ensure_page(1).blocks], ["The map of the town"])
+        self.assertLess(time.perf_counter() - t, 6)
+        doc.close()
+
 
 class OcrPauseTests(unittest.TestCase):
     """OCR of a scanned PDF can be stopped and continued later, also after the book is closed:

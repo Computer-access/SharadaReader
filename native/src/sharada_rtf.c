@@ -19,6 +19,7 @@ typedef struct {
     int bold, italic, underline;
     int fs;          /* half points */
     int uc;
+    int label;       /* inside \\pntext or \\listtext: the bullet or number of a list item */
 } rtf_state;
 
 typedef struct {
@@ -27,6 +28,8 @@ typedef struct {
     char   align;
     int    outline;  /* -1 = none */
     int    is_list;
+    int    numbered; /* its label is a number or a letter, not a bullet */
+    int    number;   /* that number, 0 when it is a letter */
     size_t chars;
     size_t bold_chars, italic_chars;
     double fs_sum;
@@ -42,6 +45,8 @@ typedef struct {
     int  p_intbl;
     int  p_outline;
     int  p_list;
+    int  p_num, p_number;
+    uint32_t label_prev;
 
     /* current paragraph text + statistics */
     sb_t   text;
@@ -79,11 +84,25 @@ static void reset_text(rtf_ctx *c)
     sb_free(&c->text);
     c->chars = c->bold_chars = c->italic_chars = 0;
     c->fs_sum = 0;
+    c->p_num = c->p_number = 0;
+    c->label_prev = 0;
 }
 
 static void add_cp(rtf_ctx *c, uint32_t cp)
 {
-    if (c->st.skip) return;
+    if (c->st.skip) {
+        if (c->st.label) {                 /* "1." "a)" "iv." number an item; "o" is a bullet */
+            uint32_t v = c->label_prev;
+            if ((cp >= '0' && cp <= '9') || ((cp == '.' || cp == ')') &&
+                ((v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z')))) c->p_num = 1;
+            if (cp >= '0' && cp <= '9') {  /* the last number of "2.1." */
+                int more = v >= '0' && v <= '9' && c->p_number < 100000;
+                c->p_number = (more ? c->p_number * 10 : 0) + (int)(cp - '0');
+            }
+            c->label_prev = cp;
+        }
+        return;
+    }
     if (c->uc_skip > 0) { c->uc_skip--; return; }
     if (cp == 0) return;
     sb_put_cp(&c->text, cp);
@@ -144,6 +163,8 @@ static void end_paragraph(rtf_ctx *c)
         p.align = c->p_align;
         p.outline = c->p_outline;
         p.is_list = c->p_list;
+        p.numbered = c->p_num;
+        p.number = c->p_number;
         p.chars = c->chars;
         p.bold_chars = c->bold_chars;
         p.italic_chars = c->italic_chars;
@@ -244,7 +265,10 @@ static void handle_word(rtf_ctx *c, const char *w, int has_param, long param,
     if (!strcmp(w, "row")) { if (!s->skip) end_row(c); return; }
     if (!strcmp(w, "outlinelevel")) { if (has_param && param >= 0 && param < 9) c->p_outline = (int)param; return; }
     if (!strcmp(w, "ls") || !strcmp(w, "ilvl")) { c->p_list = 1; return; }
-    if (!strcmp(w, "pntext") || !strcmp(w, "listtext")) { c->p_list = 1; s->skip = 1; return; }
+    if (!strcmp(w, "pntext") || !strcmp(w, "listtext")) {
+        c->p_list = 1; s->skip = 1; s->label = 1;
+        return;
+    }
     if (!strcmp(w, "uc")) { if (has_param && param >= 0 && param < 10) s->uc = (int)param; return; }
     if (!strcmp(w, "u")) {
         long v = param;
@@ -293,7 +317,7 @@ static int starts_with_bullet(const char *t, size_t *skip)
     if (cp == 0x2022 || cp == 0xB7 || cp == 0x25AA || cp == 0x25E6 || cp == 0x2023 ||
         cp == 0xF0B7 || cp == '-' || cp == 'o') {
         int plain = (cp == '-' || cp == 'o');
-        if (*p == '\t' || (*p == ' ' && !plain)) {
+        if (*p == '\t' || ((*p == ' ' || !*p) && !plain)) {     /* !*p: an item without text */
             while (*p == '\t' || *p == ' ') p++;
             *skip = (size_t)(p - t);
             return 1;
@@ -382,6 +406,10 @@ SHARADA_API char *sharada_import_rtf(const char *data, size_t len)
     for (int i = 1; i < 400; i++)
         if (c->fs_hist[i] > best) { best = c->fs_hist[i]; body_fs = i; }
 
+    /* in a file that marks its own headings, short bold text of the usual size is bold text */
+    int marked = 0;
+    for (size_t i = 0; i < c->npara; i++) marked |= c->paras[i].kind == 'P' && c->paras[i].outline >= 0;
+
     sb_t out;
     sb_init(&out);
     for (size_t i = 0; i < c->npara; i++) {
@@ -399,12 +427,15 @@ SHARADA_API char *sharada_import_rtf(const char *data, size_t len)
         if (pp->outline >= 0) {
             blocks_emit(&out, 'H', pp->outline + 1, pp->align, 0, pp->text, tl);
         } else if (pp->is_list || starts_with_bullet(pp->text, &skip)) {
-            blocks_emit(&out, 'L', 0, pp->align, 0, pp->text + skip, tl - skip);
+            /* the level of a numbered item is its number */
+            int numbered = pp->is_list && pp->numbered;
+            blocks_emit(&out, 'L', numbered ? pp->number : 0, pp->align,
+                        numbered ? SHARADA_FLAG_NUMBERED : 0, pp->text + skip, tl - skip);
         } else if (pp->chars <= 150 && avg_fs >= body_fs * 1.15 && !ends_period) {
             double r = avg_fs / body_fs;
             int lv = r >= 1.6 ? 1 : (r >= 1.3 ? 2 : 3);
             blocks_emit(&out, 'H', lv, pp->align, 0, pp->text, tl);
-        } else if (all_bold && pp->chars <= 80 && !ends_period && pp->chars > 0 &&
+        } else if (!marked && all_bold && pp->chars <= 80 && !ends_period && pp->chars > 0 &&
                    i + 1 < c->npara) {
             blocks_emit(&out, 'H', 3, pp->align, 0, pp->text, tl);
         } else {

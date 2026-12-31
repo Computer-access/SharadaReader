@@ -12,7 +12,7 @@ from typing import Callable, Optional
 
 from . import native
 from .ocr.indic import looks_garbled
-from .document import blank_lines_to_gaps, text_gaps  # noqa: E402  (blank lines of txt / rtf)
+from .document import blank_lines_to_gaps, list_starts, text_gaps  # noqa: E402  (blank lines of txt / rtf)
 from .document import (BOLD, FS, GS, HEADING, ITALIC, LIST_ITEM, MAX_GAP, NUMBERED,
                        PAGE_BREAK, PARAGRAPH, TABLE, UNDERLINE, US, RS, Block, Document, Page,
                        clean, make_pages, make_runs, parse, roman)
@@ -91,6 +91,19 @@ class OpenCancelled(Exception):
     pass
 
 
+class PasswordNeeded(DocumentError):
+    """A protected PDF: open it again with its password (wrong: the one given did not fit)."""
+
+    def __init__(self, wrong: bool = False):
+        super().__init__("This PDF is protected.")
+        self.wrong = wrong
+
+
+# MuPDF must not be used by two threads at the same time, not even for two different files: every
+# PDF has this one lock (Document.lock)
+_PDF_LOCK = threading.RLock()
+
+
 def _pymupdf():
     import pymupdf
     return pymupdf
@@ -98,10 +111,12 @@ def _pymupdf():
 
 def load_document(path: str, config, password_cb: Optional[Callable[[], Optional[str]]] = None,
                   progress: Optional[Callable[..., None]] = None,
-                  cancel: Optional["threading.Event"] = None) -> Document:
+                  cancel: Optional["threading.Event"] = None,
+                  password: Optional[str] = None) -> Document:
     """Read a document. progress(done, total) and cancel (a threading.Event: OpenCancelled
     is raised once it is set) are used by the Word reader, the one that can take long; the
-    other formats are read at once."""
+    other formats are read at once. A protected PDF needs password_cb (asked for the password)
+    or password; without them PasswordNeeded is raised."""
     p = Path(path)
     if not p.exists():
         raise DocumentError(f"File not found: {path}")
@@ -110,7 +125,7 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
     page_chars = int(config["general"].get("page_chars", 4000))
     try:
         if ext in PDF_EXT:
-            doc = _load_pdf(p, config, password_cb)
+            doc = _load_pdf(p, config, password_cb, password)
         elif ext in WORD_EXT:
             blocks, title, notes = _docx_blocks(p, progress, cancel)
             doc = _from_blocks(p, "docx", blocks, title, page_chars)
@@ -118,6 +133,10 @@ def load_document(path: str, config, password_cb: Optional[Callable[[], Optional
             doc.source = {"blank_lines": True}     # saving as Word keeps its empty paragraphs
         elif ext in RTF_EXT:
             blocks = blank_lines_to_gaps(parse(native.lib().import_rtf(p.read_bytes())))
+            for b in blocks:                  # the level of a numbered item is its number here
+                if b.kind == LIST_ITEM and b.flags & NUMBERED:
+                    b.number, b.level = b.level, 0
+            list_starts(blocks)
             doc = _from_blocks(p, "rtf", blocks, "", page_chars)
         elif ext in HTML_EXT:
             text = native.lib().decode_text(p.read_bytes())
@@ -187,26 +206,59 @@ def text_page_blocks(text: str) -> list[Block]:
 # ----------------------------------------------------------------------
 # PDF
 # ----------------------------------------------------------------------
-def _load_pdf(p: Path, config, password_cb) -> Document:
+def _load_pdf(p: Path, config, password_cb, password: Optional[str] = None) -> Document:
+    with _PDF_LOCK:
+        return _open_pdf(p, config, password_cb, password)
+
+
+def _page_labels(rules, count: int) -> list[str]:
+    """The printed number of every page ("iv", "12", "A-3") from the PDF's page label rules
+    (pymupdf Document.get_page_labels()). Asking every page for its label loads the page and
+    reads the rules again each time, which made a book of thousands of pages slow to open."""
+    out = [""] * count
+    rules = sorted((r for r in rules or [] if isinstance(r, dict)),
+                   key=lambda r: int(r.get("startpage", 0)))
+    for k, rule in enumerate(rules):
+        start = max(0, int(rule.get("startpage", 0)))
+        end = min(count, int(rules[k + 1].get("startpage", 0)) if k + 1 < len(rules) else count)
+        prefix, style = str(rule.get("prefix") or ""), str(rule.get("style") or "")
+        first = int(rule.get("firstpagenum") or 1)
+        for i in range(start, end):
+            n = first + i - start
+            if style == "D":
+                number = str(n)
+            elif style in ("r", "R"):
+                number = roman(n) if style == "r" else roman(n).upper()
+            elif style in ("a", "A") and n > 0:            # a..z, then aa, bb, cc (PDF 12.4.2)
+                number = chr(ord(style) + (n - 1) % 26) * ((n - 1) // 26 + 1)
+            else:
+                number = ""
+            out[i] = prefix + number
+    return out
+
+
+def _open_pdf(p: Path, config, password_cb, password) -> Document:
     pymupdf = _pymupdf()
     pdf = pymupdf.open(str(p))
-    if pdf.needs_pass:
+    if pdf.needs_pass and not (password is not None and pdf.authenticate(password)):
         while True:
-            pw = password_cb() if password_cb else None
+            if password_cb is None:
+                pdf.close()
+                raise PasswordNeeded(wrong=password is not None)
+            pw = password_cb()
             if pw is None:
                 pdf.close()
                 raise OpenCancelled()
             if pdf.authenticate(pw):
                 break
     detect_tables = bool(config["general"].get("detect_pdf_tables", True))
-    pages = []
-    for i in range(pdf.page_count):
-        label = ""
-        try:
-            label = pdf[i].get_label() or ""
-        except Exception:
-            pass
-        pages.append(Page(blocks=None, has_image=True, label=label))
+    count = pdf.page_count
+    try:
+        labels = _page_labels(pdf.get_page_labels(), count)
+    except Exception:  # noqa: BLE001 - a damaged label list: no labels
+        log.debug("page labels not read", exc_info=True)
+        labels = [""] * count
+    pages = [Page(blocks=None, has_image=True, label=label) for label in labels]
 
     def loader(index: int) -> list[Block]:
         fonts: set[str] = set()
@@ -238,7 +290,8 @@ def _load_pdf(p: Path, config, password_cb) -> Document:
     meta["pages"] = pdf.page_count
     meta["encrypted"] = bool(pdf.is_encrypted)
     return Document(path=str(p), kind="pdf", title=meta.get("title", "") or p.stem, pages=pages,
-                    metadata=meta, loader=loader, image_renderer=renderer, closer=pdf.close)
+                    metadata=meta, loader=loader, image_renderer=renderer, closer=pdf.close,
+                    lock=_PDF_LOCK)
 
 
 def _scan_with_little_text(page, text: str) -> bool:
@@ -330,6 +383,57 @@ def _pdf_footnotes(recs, body: float, page_h: float):
     return refs, out, note_recs
 
 
+MANY_DRAWINGS = 400      # a page with more vector graphics than this: only what can be a table's lines
+MANY_LINES = 600         # more lines than this that do not line up are a map or a chart
+
+
+def _table_line(drawing: dict) -> bool:
+    """Can this drawing be a line or a box of a table? Not a letter drawn as an outline, a dot, a
+    slanted line or a curve of a picture."""
+    r = drawing["rect"]
+    if max(r.width, r.height) < 8:
+        return False
+    for item in drawing["items"]:
+        if item[0] in ("re", "qu"):
+            return True
+        if item[0] == "l":
+            dx, dy = abs(item[1].x - item[2].x), abs(item[1].y - item[2].y)
+            if min(dx, dy) <= 1 and max(dx, dy) >= 8:
+                return True
+    return False
+
+
+def _lined_up(drawings) -> bool:
+    """The lines of a table share a few columns and rows; those of a map start anywhere."""
+    if len(drawings) <= MANY_LINES:
+        return True
+    xs = {round(d["rect"].x0) for d in drawings}
+    ys = {round(d["rect"].y0) for d in drawings}
+    return min(len(xs), len(ys)) <= 100
+
+
+def _page_tables(page) -> list:
+    """The tables of a PDF page, found by their lines. MuPDF compares every drawing of the page
+    with every other one, so a page with thousands of them (letters drawn as outlines, maps,
+    charts) took it many seconds, and it reads all the letters of a page with no line at all."""
+    drawings = page.get_drawings()
+    if not drawings:
+        return []
+    if len(drawings) > MANY_DRAWINGS:
+        drawings = [d for d in drawings if _table_line(d)]
+        if len(drawings) < 2 or not _lined_up(drawings):
+            log.debug("page %d: no table looked for (%d lines)", page.number + 1, len(drawings))
+            return []
+    if page.rotation:                    # MuPDF turns the page first: these would not fit any more
+        found = page.find_tables()
+    else:
+        try:
+            found = page.find_tables(paths=drawings)
+        except TypeError:                # an older PyMuPDF
+            found = page.find_tables()
+    return found.tables if found else []
+
+
 def pdf_page_blocks(pdf, index: int, detect_tables: bool = True,
                     fonts_out: Optional[set] = None,
                     notes_out: Optional[dict] = None) -> list[Block]:
@@ -338,7 +442,7 @@ def pdf_page_blocks(pdf, index: int, detect_tables: bool = True,
     tables = []
     if detect_tables and hasattr(page, "find_tables"):
         try:
-            for t in page.find_tables().tables:
+            for t in _page_tables(page):
                 rows = [[(c or "").replace("\n", " ").strip() for c in r] for r in t.extract()]
                 rows = [r for r in rows if any(r)]
                 if len(rows) >= 2 and max(len(r) for r in rows) >= 2:
@@ -433,6 +537,26 @@ def _xp(el, path: str) -> list:
         from lxml import etree
         fn = _XPATHS[path] = etree.XPath(path, namespaces={"w": W_NS, "mc": MC_NS})
     return fn(el)
+
+
+def _quick_docx_xpath():
+    """python-docx's own lookups (the runs of a paragraph, the text of a run) compile their XPath
+    on every call as well, which was a third of the time a Word file took: they keep it now."""
+    from docx.oxml.ns import nsmap
+    from docx.oxml.xmlchemy import BaseOxmlElement
+    from lxml import etree
+    if getattr(BaseOxmlElement.xpath, "kept", False):
+        return
+    kept: dict[str, object] = {}
+
+    def xpath(self, xpath_str: str):
+        fn = kept.get(xpath_str)
+        if fn is None:
+            fn = kept[xpath_str] = etree.XPath(xpath_str, namespaces=nsmap)
+        return fn(self)
+
+    xpath.kept = True
+    BaseOxmlElement.xpath = xpath
 
 
 def _docx_unwrap(body):
@@ -563,6 +687,9 @@ class _DocxStyles:
             log.debug("styles not read", exc_info=True)
         self._align: dict[str, object] = {}
         self._numbered: dict[tuple[str, str], bool] = {}
+        self._starts: dict[tuple[str, int], tuple] = {}
+        self._counts: dict[str, dict[int, int]] = {}         # abstract numbering -> level -> number
+        self._used: set[tuple[str, int]] = set()
 
     def style(self, para):
         ids = _xp(para._p, "./w:pPr/w:pStyle/@w:val")
@@ -600,6 +727,49 @@ class _DocxStyles:
             self._numbered[key] = ok
         return self._numbered[key]
 
+    def list_of(self, para) -> tuple[str, int]:
+        """(numbering id, level) of a list paragraph, from itself or its style."""
+        num = _xp(para._p, "./w:pPr/w:numPr/w:numId/@w:val")
+        ilvl = _xp(para._p, "./w:pPr/w:numPr/w:ilvl/@w:val")
+        st, hops = self.style(para), 0
+        while not num and st is not None and hops < 10:
+            num = _xp(st.element, "./w:pPr/w:numPr/w:numId/@w:val")
+            ilvl = ilvl or _xp(st.element, "./w:pPr/w:numPr/w:ilvl/@w:val")
+            st, hops = getattr(st, "base_style", None), hops + 1
+        return (num[0] if num else "0"), (int(ilvl[0]) if ilvl and ilvl[0].isdigit() else 0)
+
+    def count(self, para) -> int:
+        """The number Word shows for this item of a numbered list (0: not known). A list goes on
+        over paragraphs and tables; it starts again where the file says so."""
+        try:
+            num_id, lvl = self.list_of(para)
+            if num_id == "0":
+                return 0
+            key = (num_id, lvl)
+            if key not in self._starts:
+                numbering = self.d.part.numbering_part.element
+                num = f'./w:num[@w:numId="{num_id}"]'
+                again = numbering.xpath(f'{num}/w:lvlOverride[@w:ilvl="{lvl}"]/w:startOverride/@w:val')
+                own = numbering.xpath(f'{num}/w:lvlOverride[@w:ilvl="{lvl}"]/w:lvl/w:start/@w:val')
+                abstract = (numbering.xpath(f"{num}/w:abstractNumId/@w:val") or [num_id])[0]
+                start = own or numbering.xpath(f'./w:abstractNum[@w:abstractNumId="{abstract}"]'
+                                               f'/w:lvl[@w:ilvl="{lvl}"]/w:start/@w:val') or ["1"]
+                self._starts[key] = (abstract, int(again[0]) if again else None, int(start[0]))
+            abstract, again, start = self._starts[key]
+            counts = self._counts.setdefault(abstract, {})
+            for deeper in [k for k in counts if k > lvl]:
+                del counts[deeper]
+            if again is not None and key not in self._used:
+                counts[lvl] = again
+            else:
+                counts[lvl] = counts[lvl] + 1 if lvl in counts else \
+                    start if again is None else again
+            self._used.add(key)
+            return counts[lvl]
+        except Exception:  # noqa: BLE001 - numbering is optional information
+            log.debug("list number not read", exc_info=True)
+            return 0
+
 
 def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
                  cancel: Optional["threading.Event"] = None) -> tuple[list[Block], str, dict]:
@@ -607,6 +777,7 @@ def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
     from docx.table import Table
     from docx.text.paragraph import Paragraph
 
+    _quick_docx_xpath()
     d = docx.Document(str(p))
     styles = _DocxStyles(d)
     try:
@@ -687,6 +858,8 @@ def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
                 add(_docx_paragraph(para, text, d, styles))
             elif not hard and not _xp(child, ".//w:drawing|.//w:pict|.//w:object"):
                 blank += 1        # an empty paragraph: a blank line, as Word shows it
+                if _xp(child, "./w:pPr/w:numPr|./w:pPr/w:pStyle") and _docx_numbered(para, d, styles):
+                    styles.count(para)                    # an empty item has a number too
         add_text_boxes(child)
         if hard and blocks and blocks[-1].kind != PAGE_BREAK:
             blocks.append(Block(PAGE_BREAK))
@@ -703,7 +876,7 @@ def _docx_blocks(p: Path, progress: Optional[Callable[..., None]] = None,
                 blocks.append(Block(PAGE_BREAK))
                 blank = 0
     title = d.core_properties.title or ""
-    return blocks, title, notes
+    return list_starts(blocks), title, notes
 
 
 def _run_flags(run) -> int:
@@ -813,7 +986,12 @@ def _docx_paragraph(para, text: str, d=None, styles: "_DocxStyles | None" = None
     if numbered or ("list" in sl and sl != "list paragraph" and num_id != ["0"]):
         if d is not None and _docx_numbered(para, d, styles):
             flags |= NUMBERED
-        b = Block(LIST_ITEM, text, 0, align, flags)
+        ilvl = _xp(para._p, "./w:pPr/w:numPr/w:ilvl/@w:val")
+        deep = int(ilvl[0]) if ilvl and ilvl[0].isdigit() else \
+            int(sl[-1]) - 1 if sl[-2:] in (" 2", " 3", " 4", " 5") else 0
+        b = Block(LIST_ITEM, text, min(8, deep), align, flags)
+        if flags & NUMBERED and styles is not None:
+            b.number = styles.count(para)
     else:
         b = Block(PARAGRAPH, text, 0, align, flags)
     b.runs = _docx_runs(para, text)
@@ -823,7 +1001,50 @@ def _docx_paragraph(para, text: str, d=None, styles: "_DocxStyles | None" = None
 # ----------------------------------------------------------------------
 # Markdown and HTML
 # ----------------------------------------------------------------------
-_MD_INLINE = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1|(?<![\*\w])\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\*)")
+_MD_INLINE = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1|(?<![\*\w])\*(?=\S)([^*]+?)(?<=\S)\*(?!\*)",
+                        re.S)
+_MD_ITEM = re.compile(r"([ \t]*)(?:([-*+\u2022])|(\d{1,9})[.)])[ \t]+(?=\S)")
+
+
+def _markdown_text(lines: list[str]) -> list[Block]:
+    """Paragraphs and lists of Markdown between its headings, tables and program text. Not the
+    reader of plain text: that one takes a short line or one in capitals for a heading, and
+    saving the file then wrote "##" before it."""
+    out: list[Block] = []
+    indents: list[int] = []                      # of the items the present one is in
+    item = None                                  # the item that the next line can continue
+    para: list[str] = []
+
+    def flush():
+        if para:
+            out.append(Block(PARAGRAPH, "\n".join(para) if native.keep_lines else " ".join(para)))
+            para.clear()
+
+    for line in lines:
+        text = line.strip()
+        if not text:
+            flush()
+            item = None
+            continue
+        indent = len(line.expandtabs(4)) - len(line.expandtabs(4).lstrip())
+        m = _MD_ITEM.match(line)
+        if m and not (para and m.group(3) not in (None, "1")):    # "1986. A year" inside a text
+            flush()
+            while indents and indent < indents[-1] + 2:
+                indents.pop()
+            item = Block(LIST_ITEM, line[m.end():].strip(), min(8, len(indents)),
+                         flags=NUMBERED if m.group(3) else 0, number=int(m.group(3) or 0))
+            indents.append(indent)
+            out.append(item)
+        elif item is not None and indent >= 2:
+            item.text += " " + text
+        else:
+            item = None
+            if indent < 2:
+                indents.clear()
+            para.append(text)
+    flush()
+    return list_starts(out, first_only=True)
 
 
 def _markdown_inline(b: Block):
@@ -902,17 +1123,19 @@ def markdown_to_blocks(text: str, notes: dict | None = None) -> list[Block]:
             blocks.append(Block(TABLE, rows=table))
             table = []
         if pending:
-            for b in text_to_blocks("\n".join(pending)):
-                if b.kind == LIST_ITEM:
-                    m = re.match(r"^\s*\d+[.)]\s+", b.text)
-                    if m:                                    # "1. item": a numbered list
-                        b.text, b.flags = b.text[m.end():], b.flags | NUMBERED
+            for b in _markdown_text(pending):
                 if b.kind in (PARAGRAPH, LIST_ITEM, HEADING):
                     _markdown_inline(b)
                 blocks.append(b)
             pending = []
 
-    lines = iter(text.splitlines())
+    source = text.splitlines()
+    if source and source[0].rstrip() == "---":          # the facts about the file at its top
+        end = next((i for i, l in enumerate(source[1:], 1) if l.rstrip() in ("---", "...")), 0)
+        if end:
+            blocks.append(Block(PARAGRAPH, "\n".join(source[:end + 1])))
+            source = source[end + 1:]
+    lines = iter(source)
     for line in lines:
         s = line.strip()
         fence = re.match(r"(`{3,}|~{3,})[^`]*$", s)
@@ -937,8 +1160,14 @@ def markdown_to_blocks(text: str, notes: dict | None = None) -> list[Block]:
             if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
                 continue
             table.append(cells)
-        elif re.fullmatch(r"(-{3,}|\*{3,}|_{3,})", s):
+        elif re.fullmatch(r"=+|-+", s) and pending and pending[-1].strip() and \
+                (len(pending) < 2 or not pending[-2].strip()) and not _MD_ITEM.match(pending[-1]):
+            title = pending.pop().strip()                    # a heading underlined with === or ---
             flush()
+            blocks.append(Block(HEADING, title, 1 if s[0] == "=" else 2))
+        elif re.fullmatch(r"(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,}", s):
+            flush()
+            blocks.append(Block(PARAGRAPH, s))               # a line across the page
         else:
             if table:
                 blocks.append(Block(TABLE, rows=table))
@@ -970,6 +1199,8 @@ class _HTMLBlocks(html.parser.HTMLParser):
         self.buf: list[tuple[str, int]] = []     # (text, inline flags)
         self.inline: list[tuple[str, int]] = []  # open inline elements: (tag, flags)
         self.lists: list[bool] = []              # open lists: True = numbered (<ol>)
+        self.counts: list[int] = []              # the number of the last item of each open list
+        self.new_item = False                    # an <li> whose text has not come yet
         self.kind, self.level = PARAGRAPH, 0
         self.skip = 0
         self.title, self.in_title = "", False
@@ -1062,10 +1293,15 @@ class _HTMLBlocks(html.parser.HTMLParser):
         text, runs, whole = make_runs(self.buf)
         if text:
             flags = whole if self.kind != HEADING else whole & ~BOLD
-            if self.kind == LIST_ITEM and self.lists and self.lists[-1]:
-                flags |= NUMBERED
-            b = Block(self.kind, text, self.level, self.align, flags)
+            level, number = self.level, 0
+            if self.kind == LIST_ITEM and self.lists:
+                level = min(8, len(self.lists) - 1)
+                if self.lists[-1]:
+                    flags |= NUMBERED
+                    number = max(0, self.counts[-1])
+            b = Block(self.kind, text, level, self.align, flags, number=number)
             b.runs = runs
+            self.new_item = False
             self.blocks.append(b)
         self.buf = []
         self.kind, self.level, self.align = PARAGRAPH, 0, "l"
@@ -1133,7 +1369,10 @@ class _HTMLBlocks(html.parser.HTMLParser):
             return
         if tag in ("ul", "ol"):
             self._flush()
+            self.new_item = False
             self.lists.append(tag == "ol")
+            start = a.get("start") or ""
+            self.counts.append(int(start) - 1 if re.fullmatch(r"\d{1,9}", start) else 0)
             return
         align = a.get("align", "")
         al = "l"
@@ -1148,9 +1387,15 @@ class _HTMLBlocks(html.parser.HTMLParser):
             self.kind, self.level, self.align = HEADING, int(tag[1]), al
         elif tag == "li":
             self._flush()
-            self.kind = LIST_ITEM
+            self.kind, self.new_item = LIST_ITEM, True
+            self.align = al
+            if self.lists:
+                value = a.get("value") or ""
+                self.counts[-1] = int(value) if re.fullmatch(r"\d{1,9}", value) else self.counts[-1] + 1
         elif tag in self.BLOCK:
             self._flush()
+            if self.new_item and self.lists:     # <li><p>words</p></li>: a list item all the same
+                self.kind = LIST_ITEM
             self.align = al
             self.pre += tag == "pre"
         elif tag == "br":
@@ -1222,6 +1467,7 @@ class _HTMLBlocks(html.parser.HTMLParser):
             self._flush()
             if self.lists:
                 self.lists.pop()
+                self.counts.pop()
             return
         if tag in ("td", "th"):
             self._end_cell()
@@ -1237,6 +1483,10 @@ class _HTMLBlocks(html.parser.HTMLParser):
                 self.cell.append(" ")
         elif re.fullmatch(r"h[1-6]", tag) or tag == "li" or tag in self.BLOCK:
             self._flush()
+            if tag == "li":
+                self.new_item = False
+            elif self.new_item and self.lists:
+                self.kind = LIST_ITEM
             if tag == "pre":
                 self.pre = max(0, self.pre - 1)
 
@@ -1272,7 +1522,7 @@ def html_to_blocks(text: str) -> tuple[list[Block], str]:
     p.feed(text)
     p.close()
     p._flush()
-    return p.blocks, html.unescape(p.title.strip())
+    return list_starts(p.blocks), html.unescape(p.title.strip())
 
 
 # ----------------------------------------------------------------------
