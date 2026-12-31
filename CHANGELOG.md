@@ -3,29 +3,165 @@
 All notable changes to Sharada Reader (formerly Odu Reader and Pathaka).
 Versions follow [semantic versioning](https://semver.org); dates are release builds.
 
-## 4.6.0 - 2026-12-11
+## 5.3.0 - unreleased
 
 ### Added
-- **Convert file with Pandoc** (Tools menu, Ctrl+Shift+X): turns a Word, OpenDocument, RTF, text,
-  Markdown, HTML, LaTeX, EPUB or reStructuredText file into another of these formats (for example
-  DOCX to TXT, TXT to DOCX, DOCX to RTF, TEX to RTF, TEX to DOCX). Choose the file, the format and the
-  folder; the new file is never written over an old one, and it can be opened in Sharada Reader at once.
-  Pandoc must be installed; Sharada Reader finds it by itself, or you choose pandoc.exe, and
-  "Get Pandoc" opens Pandoc's download page.
-- **Convert with Sharada Reader in the Explorer menu**: the setup adds it (an option in the setup's
-  list) for .docx, .odt, .rtf, .txt, .md, .html, .tex, .epub and .rst files. It has the common formats
-  straight away and "Other formats and options..." for the full dialog. On Windows 11 it is under
-  "Show more options" (Shift+F10).
-- **Transliterate** (Tools menu, Ctrl+Shift+J): writes text in another script. Devanagari, Bengali,
-  Gurmukhi, Gujarati, Odia, Tamil, Telugu, Kannada and Malayalam, and the Roman schemes ISO 15919,
-  IAST, Harvard-Kyoto and ITRANS, in any direction; the source script can be found by itself. It works on
-  the selected text or the whole document; the result can be copied, saved, or opened as a document.
-  Numbers can be written with 0-9.
+- **Configure API key** (Voice tab of Save text to audio and Save as DAISY book, one Tab after the
+  Synthesizer list): the key, region or address and model of an online voice in a window of its own.
+  OK tests the key with the service, loads its voices and saves the key encrypted, also when the audio
+  dialog is cancelled afterwards.
+- A service without a key says so in the Synthesizer list itself ("ElevenLabs (online), API key not
+  configured"), so every screen reader reads it as soon as the focus comes to it. OK and Listen to a
+  sample offer to configure the key.
+- **IBM Watson Text to Speech** voices (free Lite plan, 10,000 characters a month, with an API key;
+  English and other languages, no Indian language).
+- **The Applications key (and Shift+F10 or a right click) opens a full menu in the document text**:
+  undo, cut, copy, paste, search the web, define, translate, transliterate, read aloud, footnote,
+  bookmark, where am I, page image, recognise, correct, and the Format and Navigate commands, with
+  their shortcut keys. On a page without text it offers to recognise it; with nothing open, to open
+  or scan. The menu opens at the cursor.
+- The lists have such a menu too: find results, bookmarks, footnotes and the elements list (go to,
+  delete, copy the line or all lines), the files to convert, the lists of boxes to tick, the lists to
+  choose from, the text windows and the page image.
+
+### Changed
+- **The free voices that need no API key come first** in the Synthesizer list: Microsoft Windows
+  voices (OneCore and SAPI 5) and eSpeak NG; then the online services, those with a free allowance
+  first. Keys and choices made in 5.2.0 stay as they are.
+- The voices of an online service are remembered; they need not be loaded again every time.
 
 ### Fixed
-- When you came back to Sharada Reader from another program while one of its dialogs was open, the
-  main window could stay disabled with the dialog hidden behind it. Now the open dialog is brought to
-  the front and gets the focus.
+- The Applications key and Shift+F10 in the document text opened only the small menu of the text box
+  (copy, paste); the menu of Sharada Reader came with the mouse alone.
+- **An online voice that stopped half way lost everything it had read** (no internet, or the free
+  requests of the day used up), so a long DAISY book could never be finished on a free tier. What was
+  read is now kept for 7 days, and the next try goes on from there.
+- Listen to a sample froze the window while an online voice answered; it now runs in the background
+  and can be stopped.
+- A paragraph with only signs ("* * *") stopped the whole book with online voices; it is now a short
+  silence.
+- An empty folder, or a hidden temporary one, stayed behind when the voice could not be started.
+- Fields without a spoken name on the Voice and Files tabs now have one.
+- The Kannada and Hindi texts of the online voices were missing from `tools/make_locales.py`, so the
+  next run would have deleted them; a test now checks this.
+- README, privacy policy and Store texts describe the program as it is now.
+
+## 5.2.0 - 2026-12-22
+
+5.0.0 and 5.1.0 were not released on their own; their changes are part of this release
+(5.0.0 is listed below).
+
+### Added
+- **Google Gemini voices (Google AI Studio)** for Save text to audio and Save as DAISY book: 30
+  voices that find the language of the text by themselves (Kannada, Hindi, Tamil ...). They need a
+  Gemini API key from Google AI Studio (the key of Gemini OCR is used when none is typed); on the
+  Gemini API free tier they cost nothing, with limits on requests a minute and a day.
+- Online voices wait as long as a busy service asks (for example "retry in 20 s" on the Gemini free
+  tier) and stop asking when the limit for the day is used up; Stop also ends such a wait.
+- **Online voices for Save text to audio and Save as DAISY book:** ElevenLabs, Google Cloud
+  Text-to-Speech, Microsoft Azure Speech and Sarvam AI Bulbul, each with your own API key (typed on
+  the Voice tab, stored encrypted; Sarvam AI also takes the key of Sarvam AI OCR). *Load the voices of
+  this key* lists the voices the key may use; with Automatic, each paragraph is read in its own
+  language (Kannada, Hindi, Tamil ...). The offline synthesizers work as before.
+- **The page image beside the text** (View, Page image beside the text, Ctrl+Alt+I, or the Page
+  image button on the toolbar): the page of a PDF or image file is shown on the left and its text on
+  the right, so a sighted user who corrects what OCR read can look at the page and fix the text right
+  there. The picture follows the page turns, + and - change its size, 0 fits it to the width, Ctrl
+  and the mouse wheel zoom, and Escape goes back to the text. It can be hidden and shown again at
+  any time with the same command, and Sharada Reader remembers the choice. The picture is made in
+  the background, so a page turn never waits for it; the screen reader stays in the text.
+- **Continue button on the toolbar** for OCR that was stopped (OCR, Continue recognition,
+  Ctrl+Alt+Shift+O), next to the Stop button.
+- **Correct beside the page** (OCR, Correct beside the page, Ctrl+Alt+K): the page image is shown
+  beside the text and scrolls along with the cursor, so the printed line is near the line being
+  corrected. Ctrl+Alt+Enter marks a page as corrected and opens the next one (recognising it when it
+  has no text yet); the page header says whether the page is corrected.
+- **Stop correcting and go on later:** Ctrl+Alt+K again stops at any moment. The page reached, the
+  pages marked as corrected and the corrections themselves are kept with the book's recognised
+  pages, also when the book is not saved as a file. When the book is opened again Sharada Reader
+  says where correcting stopped, and Ctrl+Alt+K goes on there.
+
+### Changed
+- Corrections to a page read with OCR are kept with its recognised text on the computer (before,
+  closing the book without saving brought back the uncorrected OCR text next time).
+
+## 5.0.0 - 2026-12-22
+
+### Changed
+- **One editor for every document.** The document view (Edge WebView2) is gone: Word, RTF, HTML,
+  Markdown, text, PDF and image files all open in the same editor, a Windows rich edit box like
+  WordPad that every screen reader reads as ordinary text, page by page (Ctrl+Page Down /
+  Ctrl+Page Up). Ctrl+Shift+E and the setting "Open Word, RTF, HTML and Markdown files in the
+  document view" are gone with it.
+- **A new look:** the page is a sheet in the middle of the window, with the document's name and
+  "Page N of M" above it, a little more space between the lines, and list items indented.
+
+### Added
+- **Bold, italic and underlined words** inside a paragraph are shown in the editor and kept when
+  the page is edited and saved (before, a page edited in the page view lost them).
+- **Numbered lists in the editor** (Format, Numbered list, Ctrl+Alt+N); Enter continues the
+  numbering, Enter on an empty item ends the list.
+- **Table navigation in the editor:** Ctrl+Alt+Right / Left go to the next and previous cell of the
+  row and say the column's header with the text; Ctrl+Alt+Down / Up go to the cell below and above.
+- **Braille: "No space before a danda (। and ॥)"** (Braille options, Layout; on at first): the space
+  before a danda or double danda is left out, so "रामः । सीता ॥ १ ॥" becomes "रामः। सीता॥ १॥".
+- **Convert files with pandoc** (File, Convert files, Ctrl+Shift+M): Word, OpenDocument, RTF, plain
+  text, Markdown, HTML, LaTeX, EPUB, reStructuredText, Org, Typst, CSV and more into Word, plain text,
+  RTF, OpenDocument, HTML, Markdown, LaTeX, EPUB, reStructuredText, Org, AsciiDoc, Typst, DocBook or
+  MediaWiki, one file or many at once, next to the originals or into a folder. PDF files are read by
+  Sharada Reader itself. The text can be transliterated into another script on the way. When pandoc
+  is not on the computer, Sharada Reader offers to download the official build from GitHub (checked
+  with its SHA-256); a pandoc.exe of your own can be chosen too. The setup can bundle pandoc when
+  `build.cmd` finds it. RTF files with text in an Indian script use the font for Indian scripts
+  (Nirmala UI), and a converted text file gets no title made from its file name.
+- **Convert with Sharada Reader in the File Explorer right-click menu** (a setup option): convert a
+  file straight into Word, plain text, RTF, HTML, Markdown, OpenDocument, LaTeX or EPUB, or choose
+  the format and options. From the command line: `SharadaReader.exe --convert-to docx FILE` and
+  `SharadaReader.exe --convert FILE`.
+- **Transliterate** (Tools, Ctrl+Shift+Y): the selected text, the page, the whole document or typed
+  text in Devanagari, Kannada, Telugu, Tamil, Malayalam, Bengali, Gujarati, Gurmukhi, Odia, IAST, ISO
+  15919, Harvard-Kyoto, ITRANS or SLP1, with a live preview; copy it, replace the text in the document
+  (bold, italic, headings, lists and tables kept) or save it as a new file.
+
+### Fixed
+- **Sharada Reader brings its own liblouis** (the braille translator): `build.cmd` downloads the
+  official 64-bit release 3.40.0 (checked with SHA-256) into `data\liblouis`, the setup always
+  installs it, and the liblouis inside NVDA is never used, so braille no longer changes with NVDA's
+  version.
+- **Lines, paragraphs, section breaks and page breaks can be told apart in braille.** Every new line
+  of the text starts a new braille line: in a text with one paragraph per line each line is a
+  paragraph (cell 3, runover cell 1), short lines together are a verse (cell 1, runover cell 3).
+  More blank lines than usual and Word section breaks give a blank braille line, and a line such as
+  "* * *" is centred. A form feed in a text file is a page break, Word "next page" sections start a
+  new page, and the parts a long text is cut into no longer get print page change lines. A new
+  braille page at every print page can be chosen (Braille options, Page numbers).
+- **Kannada braille with vowel signs typed in two parts.** Text where ಕೇ, ಕೊ, ಕೋ, ಕೈ or ಕೀ is
+  typed as the short vowel sign plus a length mark (as some keyboards and converters write it) gave
+  wrong braille; the text is now put into its usual Unicode form (NFC) first. Telugu, Malayalam,
+  Tamil, Bengali and Odia gain the same.
+- **Braille keeps the spaces between words.** With a braille table that has no rule for a space,
+  every word of a BRF ran into the next. Such text is now translated word by word with a blank
+  cell between words, and tabs, no-break spaces and other Unicode spaces count as spaces. Braille
+  with "no braille pages" (page height 0) no longer overruns a buffer while writing a line.
+- **Windows of Sharada Reader and of the programs it opens stay usable** when another program is
+  opened: the document view no longer stops drawing itself while another window covers it, the window
+  is laid out again and gets the focus back after being minimised and restored, and a program Sharada
+  Reader opens (a browser, Word, File Explorer, the e-mail program) comes to the front instead of
+  opening behind it.
+- A translated message that holds a file name with "&" in it keeps the "&".
+- **The window no longer locks up after you switch to other programs.** Two causes are fixed:
+  - A message Sharada Reader showed by itself (a new version, an OCR problem, a document view that
+    could not open) while another program was in front never got the keyboard. It still blocked the
+    main window, so the window took no keys and could not be closed. Such messages now wait until
+    you come back. A dialog that is already waiting is brought to the front when you return with
+    Alt+Tab or the taskbar.
+  - In the document view, a command that arrived while the page was still answering an earlier one
+    waited forever, and the whole window froze. It now runs right after that answer, and no wait for
+    the page lasts more than a minute.
+  - Closing works even when the document view stops answering: Sharada Reader asks whether to close
+    anyway.
+  - If the window ever stops answering for more than 10 seconds, the log says where it was stuck
+    (Help, Save log).
 
 ## 4.5.0 - 2026-12-11
 

@@ -254,7 +254,7 @@ static int script_of(uint32_t c)
 }
 
 enum { NUM_NONE, NUM_TOP, NUM_BOTTOM };
-enum { PRINT_LINE = 1, PRINT_TOP = 2 };
+enum { PRINT_LINE = 1, PRINT_TOP = 2, PRINT_PAGE = 4 };
 enum { HEAD_BANA, HEAD_CENTRED, HEAD_SOURCE };
 
 typedef struct {
@@ -317,6 +317,7 @@ static void parse_options(const char *opts, bopts_t *o)
                  opt_is(opts, "page_numbers", "top") ? NUM_TOP : NUM_BOTTOM;
     o->print = opt_is(opts, "print_pages", "none") ? 0 :
                opt_is(opts, "print_pages", "line") ? PRINT_LINE :
+               opt_is(opts, "print_pages", "page") ? PRINT_PAGE | PRINT_TOP :
                opt_is(opts, "print_pages", "top") ? PRINT_TOP : PRINT_LINE | PRINT_TOP;
     o->first_page = opt_int(opts, "first_page", 1, 1, 99999);
     o->headings = opt_is(opts, "headings", "centred") ? HEAD_CENTRED :
@@ -332,6 +333,7 @@ static void parse_options(const char *opts, bopts_t *o)
     o->formfeed = opt_int(opts, "formfeed", 1, 0, 1);
     opt_get(opts, "print_first", o->print_first, sizeof o->print_first);
     if (!o->height) o->numbers = NUM_NONE;
+    if (!o->height && (o->print & PRINT_PAGE)) o->print = PRINT_LINE;   /* one long page */
     if (!o->height) o->print &= ~PRINT_TOP;
 }
 
@@ -341,12 +343,50 @@ static const char *table_for(const bopts_t *o, int script)
     return o->table;
 }
 
+/* translate text[0..n) and make sure the spaces between words stay blank cells.
+ * Some tables (or liblouis builds) have no rule for a space, and with noUndefined the
+ * space is then dropped, so every word runs into the next. When far fewer blank cells
+ * come out than there are gaps between words, the text is translated again word by
+ * word, with one blank cell for every space. */
+static int translate_spaced(const char *tables, const uint32_t *text, size_t n, int emphasis,
+                            sb_t *out)
+{
+    size_t gaps = 0;
+    for (size_t k = 0; k < n; k++)
+        if (text[k] == ' ' && (k == 0 || text[k - 1] != ' ')) gaps++;
+    size_t start = out->len;
+    if (!translate_cells(tables, text, n, emphasis, out)) return 0;
+    if (!gaps) return 1;
+    size_t blanks = 0;
+    for (size_t k = start; k < out->len; k++)
+        if (out->data[k] == 0) blanks++;
+    if (blanks * 2 >= gaps) return 1;
+    out->len = start;                                   /* spaces were lost: word by word */
+    size_t i = 0;
+    while (i < n) {
+        if (text[i] == ' ') {
+            sb_putc(out, 0);
+            i++;
+            continue;
+        }
+        size_t j = i;
+        while (j < n && text[j] != ' ') j++;
+        if (!translate_cells(tables, text + i, j - i, emphasis, out)) return 0;
+        i = j;
+    }
+    return !out->failed;
+}
+
 /* translate a UTF-8 piece; every script goes through its own table */
 static int translate_utf8(const bopts_t *o, const char *s, size_t len, int emphasis, sb_t *cells)
 {
     uint32_t *t;
     size_t n = utf8_to_u32(s, len, &t);
     if (!t) return 0;
+    /* a tab, a no-break space or any other space between words is an ordinary space:
+       not every table knows them all, and an unknown one would be dropped */
+    for (size_t k = 0; k < n; k++)
+        if (t[k] != '\n' && is_space_cp(t[k])) t[k] = ' ';
     int ok = 1;
     size_t i = 0;
     while (ok && i < n) {
@@ -364,7 +404,7 @@ static int translate_utf8(const bopts_t *o, const char *s, size_t len, int empha
             if (s2 >= 0 && strcmp(table_for(o, s2), tab) != 0) break;
             j++;
         }
-        ok = translate_cells(tab, t + i, j - i, emphasis, cells);
+        ok = translate_spaced(tab, t + i, j - i, emphasis, cells);
         i = j;
     }
     free(t);
@@ -501,8 +541,8 @@ static void put_row(lay_t *L, const unsigned char *c, int n, int pad)
 {
     const bopts_t *o = L->o;
     if (o->height && L->line >= o->height) flush_page(L);
-    unsigned char tmp[MAX_WIDTH];
-    row_t *r = o->height ? &L->rows[L->line] : (row_t *)tmp;
+    row_t tmp;
+    row_t *r = o->height ? &L->rows[L->line] : &tmp;
     int k = 0;
     for (int i = 0; i < pad && k < o->width; i++) r->c[k++] = 0;
     for (int i = 0; i < n && k < o->width; i++) r->c[k++] = c[i];
@@ -714,6 +754,10 @@ static void lay_print_page(lay_t *L, const char *label)
     L->print_no++;
     if (label && *label) snprintf(L->print_label, sizeof L->print_label, "%s", label);
     else snprintf(L->print_label, sizeof L->print_label, "%d", L->print_no);
+    if ((o->print & PRINT_PAGE) && o->height && !L->at_top) {   /* a new braille page */
+        while (L->line < o->height) L->line++;
+        flush_page(L);
+    }
     if (o->height && L->at_top) {
         snprintf(L->page_label, sizeof L->page_label, "%s", L->print_label);
         if (o->print & PRINT_TOP) return;    /* shown at the top: no change line needed */
@@ -732,7 +776,27 @@ static void lay_print_page(lay_t *L, const char *label)
     L->want_blank = 0;
 }
 
-/* blocks -> BRF (or Unicode braille). options: "key=value" lines, see parse_options */
+/* 'S' block: a break in the text (a section break, or the blank lines between verses). Empty:
+ * a blank line before the next text, as print shows it. With text (a line such as "* * *" that
+ * separates sections in print): that line, centred. */
+static int lay_section(lay_t *L, const sharada_block *b)
+{
+    if (!b->text[0]) {
+        L->want_blank = 1;
+        return 1;
+    }
+    sb_t cells;
+    sb_init(&cells);
+    for (char *p = b->text; *p; p++) if (*p == '\n') *p = ' ';
+    int ok = translate_utf8(L->o, b->text, strlen(b->text), 0, &cells);
+    if (ok) put_text(L, (unsigned char *)cells.data, (int)cells.len, 0, 0, 'c');
+    sb_free(&cells);
+    return ok;
+}
+
+/* blocks -> BRF (or Unicode braille). options: "key=value" lines, see parse_options.
+ * Block types: H heading, P paragraph, L list item, T table, B print page break (text = the
+ * print page number), S break in the text (see lay_section). */
 SHARADA_API char *sharada_export_brf(const char *blocks, const char *options)
 {
     bopts_t o;
@@ -757,6 +821,7 @@ SHARADA_API char *sharada_export_brf(const char *blocks, const char *options)
         case 'H': ok = lay_heading(&L, b); break;
         case 'T': ok = lay_table(&L, b); break;
         case 'B': lay_print_page(&L, b->text); break;
+        case 'S': ok = lay_section(&L, b); break;
         case 'L': {
             int first = i == 0 || bl.items[i - 1].type != 'L';
             int last = i + 1 >= bl.count || bl.items[i + 1].type != 'L';

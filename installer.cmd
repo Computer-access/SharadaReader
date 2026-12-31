@@ -62,8 +62,9 @@ call "%~dp0sign.cmd" dist\SharadaReader\SharadaReader.exe
 if errorlevel 1 goto :fail
 
 if not exist data\liblouis\liblouis.dll (
-    echo [WARNING] data\liblouis is missing: the setup will not contain the braille translator.
-    echo           Install NVDA and run build.cmd again ^(it copies liblouis^).
+    echo [ERROR] data\liblouis is missing: the setup must contain the braille translator.
+    echo         Run build.cmd while connected to the internet ^(it downloads liblouis^).
+    goto :fail
 )
 
 rem ---------- 5. setup.exe ----------

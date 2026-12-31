@@ -6,7 +6,8 @@ DAISY book needs to show the text that is being read. MP3 files are made from th
 LAME (the lameenc package).
 
 Synthesizers (SYNTHS): Windows voices (SAPI 5), Windows OneCore voices (the voices of Narrator, used
-through onecore_tts.ps1) and eSpeak NG (when espeak-ng.exe is installed).
+through onecore_tts.ps1) and eSpeak NG (when espeak-ng.exe is installed); and the online services
+of online_tts.py (IBM Watson, Google Gemini, Google Cloud, Microsoft Azure, Sarvam AI, ElevenLabs), each with the user's own key.
 
 DAISY 2.02 book layout (one folder):
     ncc.html        navigation: headings (sections) and the print pages
@@ -52,12 +53,22 @@ ProgressFn = Callable[..., None]
 NO_WINDOW = 0x08000000 if sys.platform == "win32" else 0
 ONECORE_SCRIPT = Path(__file__).with_name("onecore_tts.ps1")
 
-# the synthesizers that can speak into files (key: shown name)
+# the synthesizers that can speak into files (key: shown name), in the order of the Synthesizer list:
+# first those that cost nothing and need no API key, then the online services (those with a free
+# allowance first)
 SYNTHS = {
-    "sapi": "Windows voices (SAPI 5)",
-    "onecore": "Windows OneCore voices (Narrator)",
-    "espeak": "eSpeak NG",
+    "onecore": "Microsoft Windows voices, OneCore (free, no API key)",
+    "sapi": "Microsoft Windows voices, SAPI 5 (free, no API key)",
+    "espeak": "eSpeak NG (free, no API key)",
+    # online services (online_tts.PROVIDERS): the text is sent with the user's own API key
+    "ibm_tts": "IBM Watson Text to Speech (online, free plan, no Indian languages)",
+    "gemini_tts": "Google Gemini voices, AI Studio (online, free tier)",
+    "google_tts": "Google Cloud Text-to-Speech (online)",
+    "azure_tts": "Microsoft Azure Speech (online)",
+    "sarvam_tts": "Sarvam AI Bulbul (online, Indian languages)",
+    "elevenlabs": "ElevenLabs (online)",
 }
+ONLINE_SYNTHS = ("ibm_tts", "gemini_tts", "google_tts", "azure_tts", "sarvam_tts", "elevenlabs")
 AUDIO_FORMATS = {"wav": "WAV (best quality, large files)", "mp3": "MP3 (small files)"}
 MP3_BITRATES = [32, 48, 64, 96, 128]            # kbit/s; 64 is clear speech at about 0.5 MB a minute
 # how a DAISY book is cut into sections (each section: an entry in the player's navigation and its
@@ -471,7 +482,10 @@ def sapi_voices() -> list[Voice]:
 
 
 def list_voices(synth: str, speech_cfg: Optional[dict] = None) -> list[Voice]:
-    """The voices of a synthesizer (an empty list when it is not there)."""
+    """The voices of a synthesizer (an empty list when it is not there). The voices of an online
+    service are asked with its key (online_tts.list_voices), not here."""
+    if synth in ONLINE_SYNTHS:
+        return []
     if synth == "onecore":
         return onecore_voices()
     if synth == "espeak":
@@ -482,18 +496,32 @@ def list_voices(synth: str, speech_cfg: Optional[dict] = None) -> list[Voice]:
 
 def available_synths(speech_cfg: Optional[dict] = None) -> list[str]:
     """The synthesizers this computer has, in the order of SYNTHS. OneCore is offered on every
-    Windows (its voices are asked for only when it is chosen)."""
+    Windows (its voices are asked for only when it is chosen); the online services always (they
+    need a key, which the Configure API key button of the Voice tab asks for)."""
     out = []
     if sys.platform == "win32":
-        out += ["sapi", "onecore"]
+        out += ["onecore", "sapi"]
     if espeak_exe((speech_cfg or {}).get("espeak_path", "")):
         out.append("espeak")
-    return out
+    return out + list(ONLINE_SYNTHS)
+
+
+def _start(synth, cancel: Optional[threading.Event]):
+    """Gets a synthesizer ready for a whole book. Online voices: Stop also ends a wait for a busy
+    service, and what is read is kept until the book is finished (online_tts._OnlineSynth.keep)."""
+    if hasattr(synth, "cancel"):
+        synth.cancel = cancel
+    if hasattr(synth, "keep"):
+        synth.keep = True
+    return synth
 
 
 def make_synth(speech_cfg: dict):
     """The synthesizer named by speech_cfg["synth"] (sapi when it is not set)."""
     kind = speech_cfg.get("synth") or "sapi"
+    if kind in ONLINE_SYNTHS:
+        from . import online_tts
+        return online_tts.make_synth(speech_cfg)
     if kind == "onecore":
         return OneCoreSynth(speech_cfg)
     if kind == "espeak":
@@ -1051,15 +1079,20 @@ def save_text_audio(pages: list[list[Block]], labels: Optional[list[str]], folde
     dest = Path(folder)
     if o["own_folder"] and (dynamic or len(parts) > 1):
         dest = dest / book
-    dest.mkdir(parents=True, exist_ok=True)
+    # the voice first: when it cannot be used (no key, no internet) no folder is left behind
+    synth = _start(synth_factory(speech_cfg), cancel)
+    try:
+        dest.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix=".sharada-audio-", dir=dest))
+    except OSError:
+        _close(synth)
+        raise
     report["folder"] = dest
     ext = ".mp3" if mp3 else ".wav"
     total = sum(len(p.units) for p in parts)
     pause, hpause = float(o["pause"]), float(o["heading_pause"])
     done_units = [0]
     finished: list[AudioFile] = []
-    work = Path(tempfile.mkdtemp(prefix=".sharada-audio-", dir=dest))
-    synth = synth_factory(speech_cfg)
 
     def tick():
         done_units[0] += 1
@@ -1138,9 +1171,12 @@ def save_text_audio(pages: list[list[Block]], labels: Optional[list[str]], folde
             exc.files = place_all() if finished else []   # type: ignore[attr-defined]
         except Exception:  # noqa: BLE001
             log.exception("keeping the finished files failed")
+        _say_kept(synth, exc)
         raise
     else:
-        return place_all()
+        out = place_all()
+        _forget(synth)
+        return out
     finally:
         _close(synth)
         _say_missing(synth, report)
@@ -1179,6 +1215,21 @@ def _close(synth):
             close()
         except Exception:  # noqa: BLE001
             log.debug("closing the voice failed", exc_info=True)
+
+
+def _forget(synth):
+    """The book is finished: the pieces an online voice kept for it are not needed any more."""
+    forget = getattr(synth, "forget", None)
+    if forget:
+        forget()
+
+
+def _say_kept(synth, exc: BaseException):
+    """exc.pieces: how many pieces an online voice has read and kept for the next try."""
+    try:
+        exc.pieces = len(getattr(synth, "used", ()) or ())   # type: ignore[attr-defined]
+    except AttributeError:
+        pass
 
 
 def _say_missing(synth, report: Optional[dict]):
@@ -1386,11 +1437,16 @@ def export_daisy(pages: list[list[Block]], folder: str, title: str, speech_cfg: 
     out = Path(folder)
     if out.exists() and any(out.iterdir()):
         raise AudioError(f"The folder {out} is not empty. Choose a new or empty folder for the book.")
-    created = not out.exists()
-    out.mkdir(parents=True, exist_ok=True)
     labels = page_labels or [str(i + 1) for i in range(len(pages))]
     total_items = sum(len(s.items) for s in secs)
-    synth = synth_factory(speech_cfg)
+    # the voice first: when it cannot be used (no key, no internet) no folder is left behind
+    synth = _start(synth_factory(speech_cfg), cancel)
+    created = not out.exists()
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        _close(synth)
+        raise
     done = [0]
 
     def tick():
@@ -1434,12 +1490,15 @@ def export_daisy(pages: list[list[Block]], folder: str, title: str, speech_cfg: 
         (out / "ncc.html").write_text(_ncc(title, lang, secs, smil_of, elapsed, files,
                                            getattr(synth, "name", "Windows voice"), generator,
                                            labels, page_first, meta), "utf-8")
-    except BaseException:
+    except BaseException as exc:
         for p in out.iterdir():                          # never leave half a book
             p.unlink(missing_ok=True)
         if created:
             out.rmdir()
+        _say_kept(synth, exc)
         raise
+    else:
+        _forget(synth)
     finally:
         _close(synth)
     _say_missing(synth, report)

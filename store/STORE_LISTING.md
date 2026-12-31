@@ -45,7 +45,7 @@ Screen reader friendly PDF reader · OCR Kannada · Sanskrit OCR · Braille BRF 
 - Reads scanned pages and photos with OCR, including Sanskrit, Hindi, Kannada, Telugu, Tamil, Malayalam and other Indian scripts.
 - Scan printed pages with a webcam or a phone camera; spoken guidance tells you when the whole page is in the picture.
 - Braille: turns any document into a Braille Ready File (BRF) for Duxbury DBT and embossers, with Bharati braille and UEB.
-- Document view like Word: headings, lists, tables, bold and italic, navigable with the screen reader.
+- One editor for every document: headings, lists, tables, bold and italic, read by the screen reader as ordinary text.
 - Footnotes are announced, read with F8 and kept when saving.
 - Move by heading, table, list, paragraph, page or bookmark; read aloud with highlighting.
 - Save as Word, RTF, HTML, text, Markdown or braille.
@@ -65,7 +65,7 @@ It opens PDF, Word, RTF, text, Markdown, HTML and image files and shows their te
 READING
 - Page by page, with headings, lists and tables recovered from the document.
 - Move by heading, table, list, paragraph, page or bookmark; page turns are announced ("Page 5 of 20").
-- Document view like Word for Word, RTF, HTML and Markdown files: real headings, lists, tables, bold and italic words that the screen reader reads and navigates.
+- One editor for every document: headings, lists, tables, bold and italic words that the screen reader reads and navigates.
 - Footnotes of Word, HTML, Markdown and PDF files: announced, read with F8, listed with Ctrl+F8, kept when saving.
 - Read aloud with highlighting, colour themes and zoom for low-vision readers.
 
@@ -81,13 +81,13 @@ BRAILLE
 Any document becomes a Braille Ready File (.brf) for Duxbury DBT, braille embossers, notetakers and displays. liblouis translation with about 250 tables: Kannada and other Bharati braille, Sanskrit and Hindi braille, Unified English Braille. Mixed-language pages get the right code for every part automatically. Braille page numbers and print page numbers follow the usual braille formats.
 
 PRIVACY
-Everything works on your computer unless you choose an online OCR engine; then only the page images you recognise are sent to the service you chose, with your own key.
+Everything works on your computer unless you choose an online OCR engine or an online voice; then only the page images you recognise, or the text you turn into audio, are sent to the service you chose, with your own key.
 
 Interface in English, Kannada and Hindi. Free and open-source software under the GNU General Public License v3. Source code: https://github.com/Computer-access/SharadaReader
 
 ## Additional system requirements
 
-Windows 10 or Windows 11, 64-bit. Microsoft Edge WebView2 Runtime (included in Windows 11). An internet connection only to download OCR languages or to use online OCR engines. A camera only for Scan with camera.
+Windows 10 or Windows 11, 64-bit. An internet connection only to download OCR languages or to use online OCR engines or voices. A camera only for Scan with camera.
 
 ## What's new in this version
 

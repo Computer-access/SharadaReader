@@ -38,6 +38,9 @@ class Block:
     runs: Optional[list[list]] = None
     # Blank lines before this block in a plain text or RTF file, shown as real empty lines.
     gap: int = 0
+    # A new section of the document starts with this block (a Word section break); braille
+    # shows it with a blank line. Kept in memory only.
+    section: bool = False
 
     def set_text(self, text: str):
         if text != self.text:
@@ -75,6 +78,12 @@ class Page:
     label: str = ""
     garbled: bool = False                     # text layer in an old non-Unicode font
     notes: dict = field(default_factory=dict)  # footnotes of this page (PDF): label -> text
+    # A part of a long text cut only to keep pages small (paginate): it continues the page before
+    # it, so no print page break is between them (braille has no page change line there).
+    cont: bool = False
+    # The text was read with OCR (also when corrected since): corrections are kept on disk with
+    # the recognised pages (ocrstore), so correcting can stop and go on later.
+    recognised: bool = False
 
     def text(self) -> str:
         return "\n".join(b.plain() for b in (self.blocks or []))
@@ -98,6 +107,7 @@ class Document:
     # Footnotes and endnotes of the whole document (Word, HTML, Markdown): label -> text.
     # In the text a reference is written "[label]", e.g. "[1]", "[*]", "[iv]".
     footnotes: dict = field(default_factory=dict)
+    closed: bool = False                   # close() was called
 
     def notes_for(self, index: int) -> dict:
         """Notes that a reference on page `index` can point to."""
@@ -149,15 +159,19 @@ class Document:
         if not self.image_renderer:
             return None
         with self.lock:
+            if self.closed:                  # a picture asked for in the background, too late
+                return None
             return self.image_renderer(index, dpi)
 
     def close(self):
-        if self.closer:
-            try:
-                self.closer()
-            except Exception:
-                pass
-            self.closer = None
+        with self.lock:                      # waits for a page image being made in the background
+            self.closed = True
+            if self.closer:
+                try:
+                    self.closer()
+                except Exception:
+                    pass
+                self.closer = None
 
 
 # ----------------------------------------------------------------------
@@ -330,18 +344,30 @@ def split_pages(blocks: list[Block]) -> list[list[Block]]:
     return pages
 
 
-def paginate(blocks: list[Block], max_chars: int = 4000) -> list[list[Block]]:
-    """Split explicit page breaks first, then long runs into virtual pages."""
-    result: list[list[Block]] = []
+def paginate_marked(blocks: list[Block], max_chars: int = 4000) -> list[tuple[list[Block], bool]]:
+    """paginate(), with each page marked True when it only continues the page before it (a
+    virtual page: no page break of the document is between them)."""
+    result: list[tuple[list[Block], bool]] = []
     for page in split_pages(blocks):
         cur: list[Block] = []
+        cont = False
         size = 0
         for b in page:
             n = len(b.plain())
             if cur and max_chars > 0 and size + n > max_chars and b.kind != LIST_ITEM:
-                result.append(cur)
-                cur, size = [], 0
+                result.append((cur, cont))
+                cur, size, cont = [], 0, True
             cur.append(b)
             size += n
-        result.append(cur)
-    return result or [[]]
+        result.append((cur, cont))
+    return result or [([], False)]
+
+
+def paginate(blocks: list[Block], max_chars: int = 4000) -> list[list[Block]]:
+    """Split explicit page breaks first, then long runs into virtual pages."""
+    return [page for page, _ in paginate_marked(blocks, max_chars)]
+
+
+def make_pages(blocks: list[Block], max_chars: int, source: str) -> list["Page"]:
+    """Pages of a text without page images: real pages at the page breaks, long ones cut."""
+    return [Page(blocks=b, source=source, cont=cont) for b, cont in paginate_marked(blocks, max_chars)]

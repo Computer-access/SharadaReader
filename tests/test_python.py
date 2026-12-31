@@ -570,6 +570,7 @@ class TranslationTests(unittest.TestCase):
             self.assertEqual(i18n.tr("Page 5 of 20"), "ಪುಟ 5 / 20")       # pattern
             self.assertEqual(i18n.tr("O&CR"), "O&CR")                      # same in Kannada
             self.assertEqual(i18n.tr("Not in the catalog"), "Not in the catalog")
+            self.assertEqual(i18n.tr("Saved C:\\a & b.docx"), "ಉಳಿಸಲಾಗಿದೆ: C:\\a & b.docx")
             self.assertTrue(i18n.load("hi"))
             self.assertEqual(i18n.tr("&Help"), "सहायता (&H)")
             import json
@@ -579,6 +580,139 @@ class TranslationTests(unittest.TestCase):
         finally:
             i18n.load("en")
         self.assertEqual(i18n.tr("&File"), "&File")
+
+    def test_locale_files_are_made_from_the_table(self):
+        """A text added to the JSON files only would be lost the next time make_locales.py runs."""
+        import importlib.util
+        root = Path(__file__).resolve().parent.parent
+        spec = importlib.util.spec_from_file_location("make_locales", root / "tools" / "make_locales.py")
+        ml = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ml)
+        for i, lang in ((1, "kn"), (2, "hi")):
+            data = json.loads((root / "sharadareader" / "locale" / f"{lang}.json").read_text("utf-8"))
+            self.assertEqual(data["texts"], {row[0]: row[i] for row in ml.T if row[i]}, lang)
+            self.assertEqual(data["patterns"], [list(p) for p in ml.PATTERNS[lang]], lang)
+
+    def test_online_voice_texts_are_translated(self):
+        from sharadareader import audiobook, online_tts
+        root = Path(__file__).resolve().parent.parent
+        for lang in ("kn", "hi"):
+            texts = json.loads((root / "sharadareader" / "locale" / f"{lang}.json").read_text("utf-8"))["texts"]
+            for t in audiobook.SYNTHS.values():
+                self.assertIn(t, texts)
+            for p in online_tts.PROVIDERS.values():
+                for t in (p.info, p.region_label.replace("&", ""), p.region_missing):
+                    if t:
+                        self.assertIn(t, texts)
+
+
+class TranslitTests(unittest.TestCase):
+    def test_scripts(self):
+        from sharadareader.translit import transliterate as t
+        self.assertEqual(t("ಕನ್ನಡ", "devanagari"), "कन्नड")
+        self.assertEqual(t("कन्नड", "kannada"), "ಕನ್ನಡ")
+        self.assertEqual(t("संस्कृतम्", "iast"), "saṃskṛtam")
+        self.assertEqual(t("संस्कृतम्", "hk"), "saMskRtam")
+        self.assertEqual(t("saṃskṛtam", "devanagari", "iast"), "संस्कृतम्")
+        self.assertEqual(t("rAmAyaNa", "kannada", "hk"), "ರಾಮಾಯಣ")
+        self.assertEqual(t("kShatriya GYAna", "devanagari", "itrans"), "क्षत्रिय ज्ञान")
+        self.assertEqual(t("Hello ಕನ್ನಡ 123 ೧೨೩", "telugu"), "Hello కన్నడ 123 ౧౨౩")
+        self.assertEqual(t("123", "kannada", digits=True), "೧೨೩")
+        self.assertEqual(t("ಎರಡು", "devanagari"), "ऎरडु")           # short e kept
+        self.assertEqual(t("ಎರಡು", "tamil"), "எரடு")
+        with self.assertRaises(ValueError):
+            t("x", "klingon")
+
+    def test_round_trips(self):
+        from sharadareader.translit import SCRIPTS, transliterate as t
+        text = "भारत देश महान् है। कृष्ण ज्ञान श्री"
+        for key in ("kannada", "telugu", "gujarati", "iast", "hk", "itrans", "slp1", "iso"):
+            there = t(text, key)
+            back = t(there, "devanagari", "auto" if key in SCRIPTS else key)
+            self.assertEqual(back, text, key)
+
+    def test_blocks_keep_formatting(self):
+        from sharadareader.translit import transliterate_blocks
+        b = [Block(PARAGRAPH, "ಕನ್ನಡ ನಾಡು", runs=[["ಕನ್ನಡ ", BOLD], ["ನಾಡು", 0]]),
+             Block(TABLE, rows=[["ಒಂದು", "2"]])]
+        out = transliterate_blocks(b, "devanagari")
+        self.assertEqual(out[0].runs, [["कन्नड ", BOLD], ["नाडु", 0]])
+        self.assertEqual(out[1].rows, [["ऒंदु", "2"]])
+        self.assertEqual(b[0].text, "ಕನ್ನಡ ನಾಡು")                    # the original stays
+
+
+class ConvertTests(unittest.TestCase):
+    def setUp(self):
+        from sharadareader import convert
+        self.convert = convert
+        self.exe = convert.find_pandoc()
+        if not self.exe:
+            self.skipTest("pandoc is not installed")
+        self.dir = TMP / "convert"
+        self.dir.mkdir(exist_ok=True)
+
+    def test_formats(self):
+        c = self.convert
+        tex = self.dir / "paper.tex"
+        tex.write_text("\\documentclass{article}\\begin{document}\\section{Intro}\n"
+                       "Hello \\textbf{world}.\n\\end{document}\n", "utf-8")
+        docx, _ = c.convert(str(tex), "docx")
+        self.assertEqual(docx.name, "paper.docx")
+        rtf, _ = c.convert(str(tex), "rtf")
+        self.assertTrue(rtf.read_text("latin-1").startswith("{\\rtf1"))
+        txt, _ = c.convert(str(docx), "txt")
+        self.assertIn("Hello world.", txt.read_text("utf-8"))
+        rtf2, _ = c.convert(str(docx), "rtf")
+        self.assertEqual(rtf2.name, "paper (2).rtf")                   # never over a file
+        back, _ = c.convert(str(txt), "docx", str(self.dir / "from text.docx"))
+        doc = importers.load_document(str(back), Config(TMP / "cv.json"))
+        self.assertIn("Hello world.", doc.ensure_page(0).text())
+
+    def test_text_and_transliteration(self):
+        c = self.convert
+        src = self.dir / "kannada.txt"
+        src.write_bytes("ಕನ್ನಡ ನಾಡು\nಎರಡನೇ ಸಾಲು\n\n<b> & co\n".encode("utf-8"))
+        out, _ = c.convert(str(src), "txt", str(self.dir / "deva.txt"),
+                           translit_to="devanagari")
+        self.assertEqual(out.read_bytes().decode("utf-8").split("\r\n")[:4],
+                         ["कन्नड नाडु", "ऎरडने सालु", "", "<b> & co"])
+        html, _ = c.convert(str(src), "html")
+        self.assertIn("ಕನ್ನಡ", html.read_text("utf-8"))
+        rtf, _ = c.convert(str(src), "rtf")                 # a font with Indian letters
+        data = rtf.read_text("latin-1")
+        self.assertIn("Nirmala UI;", data)
+        self.assertNotIn("\\b \\fs36 kannada", data)       # the file name is no title
+
+    def test_errors(self):
+        c = self.convert
+        with self.assertRaises(c.ConvertError):
+            c.convert(str(self.dir / "missing.docx"), "txt")
+        bad = self.dir / "bad.xyz"
+        bad.write_text("x")
+        with self.assertRaises(c.ConvertError):
+            c.convert(str(bad), "txt")
+        with self.assertRaises(c.ConvertError):
+            c.convert(str(bad), "nope")
+
+
+class PandocReleaseTests(unittest.TestCase):
+    def test_parse(self):
+        from sharadareader import convert
+        rel = convert.parse_pandoc_release({"tag_name": "3.6", "assets": [
+            {"name": "pandoc-3.6-arm64-macOS.zip", "browser_download_url": "https://github.com/a"},
+            {"name": "pandoc-3.6-windows-x86_64.msi", "browser_download_url": "https://github.com/b"},
+            {"name": "pandoc-3.6-windows-x86_64.zip", "browser_download_url": "https://github.com/c",
+             "size": 5, "digest": "sha256:ABC"}]})
+        self.assertEqual((rel.url, rel.size, rel.sha256), ("https://github.com/c", 5, "abc"))
+        with self.assertRaises(convert.ConvertError):
+            convert.parse_pandoc_release({"tag_name": "3.6", "assets": []})
+
+    def test_find(self):
+        from sharadareader import convert
+        exe = TMP / "fake" / convert.EXE
+        exe.parent.mkdir(exist_ok=True)
+        exe.write_text("")
+        self.assertEqual(convert.find_pandoc(str(exe.parent)), exe)      # the chosen one first
 
 
 class UpdateTests(unittest.TestCase):
@@ -1593,7 +1727,7 @@ def _liblouis():
         return None
 
 
-@unittest.skipUnless(_liblouis(), "liblouis not found (build.cmd copies it to data\\liblouis)")
+@unittest.skipUnless(_liblouis(), "liblouis not found (build.cmd downloads it to data\\liblouis)")
 class BrailleTests(unittest.TestCase):
     def setUp(self):
         self.cfg = Config(TMP / "braille.json")
@@ -1639,6 +1773,91 @@ class BrailleTests(unittest.TestCase):
         # Sanskrit Devanagari is chosen from the text ("auto")
         sa = braille.resolve_tables(dict(self.cfg["braille"]), "रामः वनं गच्छति इति")
         self.assertEqual(sa["table.Devanagari"], "sa.tbl")
+
+    def test_spaces_between_words_kept(self):
+        """Words stay apart even with a table that has no rule for a space (IPA.utb), and
+        tabs and no-break spaces are spaces too."""
+        from sharadareader import braille
+        if not (braille.tables_dir() / "IPA.utb").is_file():
+            self.skipTest("IPA.utb not in this liblouis")
+        cfg = dict(self.cfg["braille"], mode="single", single_table="IPA.utb", height=0)
+        cfg.pop("main", None)
+        out = braille.convert([[Block(PARAGRAPH, "abc def\tghi jkl")]], cfg).decode("ascii")
+        self.assertEqual(out.split(), ["ABC", "DEF", "GHI", "JKL"])
+        std = dict(self.cfg["braille"], height=0)
+        out = braille.convert([[Block(PARAGRAPH, "ಎಲ್ಲ ಪದಗಳು\tಬೇರೆ ಬೇರೆ")]], std).decode("ascii")
+        self.assertEqual(len(out.split()), 4)
+
+    def test_no_space_before_danda(self):
+        """Braille setting "No space before a danda": the space before । and ॥ is left out
+        (on by default); off, the text is translated as it is."""
+        from sharadareader import braille
+        text = "रामः । सीता ॥ १ ॥"
+        self.assertEqual(braille._prepare(text, True), "रामः। सीता॥ १॥")
+        self.assertEqual(braille._prepare(text, False), text)
+        self.assertEqual(braille._prepare("ಕನ್ನಡ\n।", True), "ಕನ್ನಡ\n।")   # a line break stays
+        self.assertTrue(self.cfg["braille"]["no_space_before_danda"])
+        on = dict(self.cfg["braille"], height=0)
+        off = dict(on, no_space_before_danda=False)
+        self.assertEqual(braille.translate(text, on), braille.translate("रामः। सीता॥ १॥", off))
+        self.assertNotEqual(braille.translate(text, on), braille.translate(text, off))
+
+    def test_breaks_shown_in_braille(self):
+        """A new line, a new paragraph, a section break and a page break can be told apart."""
+        from sharadareader import braille
+        from sharadareader.document import PAGE_BREAK
+        cfg = dict(self.cfg["braille"], main="eng1", height=0)
+        long1 = "First paragraph that is long enough to need two braille lines here."
+        long2 = "Second paragraph on the next line, also longer than one braille line."
+        page1 = [Block(PARAGRAPH, long1 + "\n" + long2),
+                 Block(PARAGRAPH, "After one blank line."),
+                 Block(PARAGRAPH, "After two blank lines.\n* * *\nAfter the stars.")]
+        page1[1].gap, page1[2].gap = 1, 2
+        verse = Block(PARAGRAPH, "Short line one\nShort line two")
+        out = braille.convert([page1, [verse]], cfg, ["1", "2"]).decode("ascii").split("\r\n")
+        starts = [ln for ln in out if ln.startswith("  ,")]
+        self.assertEqual(len(starts), 5)              # every prose line is its own paragraph
+        self.assertTrue(starts[1].startswith("  ,SECOND"))
+        i = out.index(next(ln for ln in out if "TWO BLANK" in ln))
+        self.assertEqual(out[i - 1], "")              # more blank lines than usual: a section
+        stars = next(ln for ln in out if '"9' in ln)
+        self.assertTrue(stars.startswith(" " * 10))   # the separator line is centred
+        self.assertNotIn("", out[:out.index(next(ln for ln in out if "ONE BLANK" in ln))])
+        self.assertTrue(any(ln.startswith("-" * 20) for ln in out))     # print page change
+        self.assertIn(",SHORT LINE ONE", out)         # verse: each line in cell 1
+        # parts of a long text (virtual pages) are not print pages
+        blocks = braille.braille_blocks([page1, [verse]], ["1", None], cfg)
+        self.assertNotIn(PAGE_BREAK, [b.kind for b in blocks])
+        # a new braille page at each print page, when chosen
+        cfg = dict(self.cfg["braille"], main="eng1", print_pages="page")
+        data = braille.convert([[Block(PARAGRAPH, "One")], [Block(PARAGRAPH, "Two")]], cfg,
+                               ["1", "2"])
+        self.assertEqual(data.count(b"\f"), 2)
+        self.assertNotIn(b"---", data)
+
+    def test_print_labels(self):
+        from sharadareader import braille
+        from sharadareader.document import Page
+        pages = [Page(blocks=[]), Page(blocks=[], cont=True), Page(blocks=[]), Page(blocks=[], label="iv")]
+        self.assertEqual(braille.print_labels(pages, [0, 1, 2, 3]), ["1", None, "2", "iv"])
+        self.assertEqual(braille.print_labels(pages, [1]), ["1"])
+
+    def test_kannada_vowel_signs_in_two_parts(self):
+        """ಕೇ typed as ಕ + ೆ + length mark gives the same braille as the one-character sign."""
+        import unicodedata
+        from sharadareader import braille
+        cfg = dict(self.cfg["braille"], main="kan", height=0, output="unicode")
+        word = "ಕೇಳಿ ಕೊಡು ಕೋಟೆ ಕೈ ಕೀರ್ತಿ"
+        two_parts = unicodedata.normalize("NFD", word)
+        self.assertNotEqual(two_parts, word)
+        self.assertEqual(braille.convert([[Block(PARAGRAPH, two_parts)]], cfg),
+                         braille.convert([[Block(PARAGRAPH, word)]], cfg))
+        self.assertEqual(braille.translate(two_parts, cfg), braille.translate(word, cfg))
+
+    def test_own_liblouis_only(self):
+        """liblouis comes with Sharada Reader; NVDA's copy is never used."""
+        from sharadareader import braille
+        self.assertFalse(any("NVDA" in str(dll) for dll, _ in braille.candidates()))
 
     def test_quick_braille(self):
         from sharadareader import braille
@@ -1815,18 +2034,28 @@ class FootnoteTests(unittest.TestCase):
         doc.close()
 
 
-class DocumentViewTests(unittest.TestCase):
-    def test_document_view_and_every_command(self):
-        """The document view (Edge WebView2) and every menu command in every state, in a
-        process of its own: tests/docview_check.py."""
-        from sharadareader.docview import DocView
-        if not DocView.available():
-            self.skipTest("Microsoft Edge WebView2 is not installed")
+class EditorTests(unittest.TestCase):
+    def test_editor_and_every_command(self):
+        """The editor (Word files, tables, numbering, pages) and every menu command in every
+        state, in a process of its own: tests/editor_check.py."""
         import subprocess
-        r = subprocess.run([sys.executable, "-u", str(Path(__file__).with_name("docview_check.py"))],
+        r = subprocess.run([sys.executable, "-u", str(Path(__file__).with_name("editor_check.py"))],
                            capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=900, stdin=subprocess.DEVNULL)
         self.assertIn("ALL OK", r.stdout, r.stdout[-4000:] + r.stderr[-2000:])
+
+
+@unittest.skipUnless(os.environ.get("GITHUB_ACTIONS") or os.environ.get("MENU_TESTS"),
+                     "presses real keys: set MENU_TESTS=1 to run it, and touch nothing meanwhile")
+class ContextMenuTests(unittest.TestCase):
+    def test_menus_of_the_applications_key(self):
+        """Every menu opened with real keys and clicks: tests/context_menu_check.py."""
+        import subprocess
+        r = subprocess.run([sys.executable, "-u", str(Path(__file__).with_name("context_menu_check.py"))],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=300, stdin=subprocess.DEVNULL)
+        print(r.stdout)
+        self.assertIn("ALL OK", r.stdout, r.stdout[-6000:] + r.stderr[-2000:])
 
 
 class GuiSmokeTest(unittest.TestCase):
@@ -2048,17 +2277,235 @@ class GuiSmokeTest(unittest.TestCase):
             self.assertIn("02 - Two.wav", audio.preview.GetValue())
             self.assertFalse(audio.every_pages.IsEnabled(), "only the fields of the split are on")
             self.assertTrue(audio._valid(audio._collect()))
+            # the voices that need no key come first; a service without a key says so in the list
+            from sharadareader import online_tts
+            online = [online_tts.is_online(k) for k in audio._synths]
+            self.assertEqual(online, sorted(online), "voices without a key first")
+            self.assertEqual(audio._synths[0], "onecore")
+            audio.notebook.SetSelection(1)
+            audio.synth.SetSelection(audio._synths.index("elevenlabs"))
+            audio._fill_voices()
+            self.assertEqual(audio.synth.GetStringSelection(), "ElevenLabs (online), API key not configured")
+            self.assertTrue(audio.configure.IsEnabled())
+            # one Tab from the list lands on the Configure button
+            after = audio.synth.GetNextSibling()
+            while not (after.IsEnabled() and after.AcceptsFocusFromKeyboard()):
+                after = after.GetNextSibling()
+            self.assertIs(after, audio.configure)
+            self.assertEqual(after.GetLabelText(), "Configure API key...")
+            # the window: the key field first; Enter (OK) tests, saves encrypted, loads the voices
+            asked = []
+
+            def check_key(provider, key, region="", model="", cancel=None):
+                asked.append((provider, key, region, model))
+                if key == "bad":
+                    raise online_tts.OnlineTtsError("ElevenLabs error 401: Invalid API key")
+                return [online_tts.OnlineVoice("v1", "Asha (female)", "kn")]
+
+            real_check, online_tts.check_key = online_tts.check_key, check_key
+            shown, box = [], wx.MessageBox
+            wx.MessageBox = lambda msg, *a, **k: shown.append(msg) or wx.NO
+            real_modal = dialogs.VoiceServiceDialog.ShowModal
+            try:
+                win = dialogs.VoiceServiceDialog(audio, cfg, "elevenlabs")
+                self.assertEqual(win.GetTitle(), "Configure ElevenLabs")
+                fields = [w for w in win.GetChildren() if w.AcceptsFocusFromKeyboard()]
+                self.assertIs(fields[0], win.api_key)
+                self.assertIsNone(win.region, "the address is for Azure and IBM only")
+                self.assertIsInstance(win.api_key.GetPrevSibling(), wx.StaticText, "the field has a name")
+                win.EndModal = lambda code: win.SetReturnCode(code)
+                win.api_key.SetValue("bad")
+                win.on_ok(None)
+                self.assertIn("Invalid API key", shown[-1])
+                self.assertNotIn("bad", shown[-1])
+                self.assertEqual(online_tts.get_key(cfg, "elevenlabs"), "", "a refused key is not saved")
+                win.Destroy()
+
+                def modal(win):                     # what a user does: paste the key, Enter
+                    win.EndModal = lambda code: win.SetReturnCode(code)
+                    win.api_key.SetValue("test-key-1")
+                    win.on_ok(None)
+                    return win.GetReturnCode()
+                dialogs.VoiceServiceDialog.ShowModal = modal
+                self.assertTrue(audio._configure())
+                self.assertEqual(asked[-1], ("elevenlabs", "test-key-1", "", ""))
+                self.assertEqual(audio.synth.GetStringSelection(), "ElevenLabs (online)")
+                self.assertIn("Asha (female)", audio.voice.GetStrings())
+                self.assertNotIn("test-key-1", (TMP / "gui.json").read_text("utf-8"))
+                # OK without a key: asks, and No goes back to the Configure button
+                audio.synth.SetSelection(audio._synths.index("azure_tts"))
+                audio._fill_voices()
+                self.assertFalse(audio._valid(audio._collect()))
+                self.assertIn("Microsoft Azure Speech: API key not configured. Configure it now?", shown[-1])
+                azure = dialogs.VoiceServiceDialog(audio, cfg, "azure_tts")
+                self.assertIsNotNone(azure.region)
+                self.assertIsNone(azure.model)
+                azure.api_key.SetValue("k")
+                self.assertFalse(azure._complete())
+                self.assertIn("region of the Azure", shown[-1])
+                azure.Destroy()
+            finally:
+                online_tts.check_key, wx.MessageBox = real_check, box
+                dialogs.VoiceServiceDialog.ShowModal = real_modal
+            audio.synth.SetSelection(audio._synths.index("elevenlabs"))
+            audio._fill_voices()
+            sp = audio._speech()
+            self.assertEqual(sp["synth"], "elevenlabs")
+            self.assertNotIn("test-key-1", json.dumps(sp))
+            self.assertEqual(online_tts.unprotect(sp["api_key"]), "test-key-1")
+            audio.synth.SetSelection(audio._synths.index("sarvam_tts"))
+            audio._fill_voices()
+            self.assertIn("Kavya", audio.voice.GetStrings(), "Sarvam AI's voices are known without a key")
+            audio.synth.SetSelection(audio._synths.index("gemini_tts"))
+            audio._fill_voices()
+            self.assertIn("Kore", audio.voice.GetStrings(), "Gemini's voices are known without a key")
+            offline = [i for i, k in enumerate(audio._synths) if not online_tts.is_online(k)]
+            if offline:
+                audio.synth.SetSelection(offline[0])
+                audio._fill_voices()
+                self.assertFalse(audio.configure.IsEnabled(), "offline voices need no key")
+                self.assertIn("free, no API key", audio.synth.GetStringSelection())
             audio.Destroy()
             daisy = dialogs.SpeechFileDialog(frame, cfg, True, pages=book, labels=["1", "2"],
                                              book="Book - DAISY", folder=str(TMP), title="Book", lang="kn")
             o = daisy._collect()
             self.assertEqual((o["title"], o["lang"], o["book_folder"]), ("Book", "kn", "Book - DAISY"))
             daisy.Destroy()
+            # File, Convert files and Tools, Transliterate
+            from sharadareader import convertdlg
+            conv = convertdlg.ConvertDialog(frame, cfg, [str(path)])
+            self.assertEqual(conv.paths, [str(path)])
+            conv.Destroy()
+            tdlg = convertdlg.TransliterateDialog(frame, cfg, {"selection": "ಕನ್ನಡ",
+                                                               "document": "ಕನ್ನಡ ನಾಡು"})
+            tdlg.target.SetSelection([k for k, _ in tdlg.targets].index("devanagari"))
+            tdlg._update()
+            self.assertEqual(tdlg.result.GetValue(), "कन्नड")
+            self.assertEqual([k for k, _ in tdlg.scopes], ["selection", "document", "typed"])
+            tdlg.Destroy()
+            self.assertNotEqual(frame.GetMenuBar().FindMenuItem("Tools", "Transliterate..."),
+                                wx.NOT_FOUND)
+            self.assertNotEqual(frame.GetMenuBar().FindMenuItem("File", "Convert files (pandoc)..."),
+                                wx.NOT_FOUND)
             self.assertIn("{query}", dialogs.SEARCH_ENGINES["Google"])
             self.assertIn("q=odu+reader", dialogs.search_url(cfg, "odu reader"))
         finally:
             frame.Destroy()
             for _ in range(5):              # let wx really delete the windows before exit
+                wx.Yield()
+            app.Destroy()
+
+
+class PageImageMathTests(unittest.TestCase):
+    """The size rules of the page image beside the text (no window needed)."""
+
+    def test_fit_and_zoom(self):
+        from sharadareader import pageimage as pi
+        self.assertAlmostEqual(pi.fit_scale(1000, 500), 0.5)
+        self.assertEqual(pi.fit_scale(0, 500), 1.0)                # no picture
+        self.assertEqual(pi.fit_scale(10, 100000), pi.MAX_SCALE)   # never bigger than the limit
+        self.assertEqual(pi.fit_scale(100000, 1), pi.MIN_SCALE)
+        self.assertAlmostEqual(pi.zoom_step(1.0, True), 1.25)
+        self.assertAlmostEqual(pi.zoom_step(1.0, False), 0.8)
+        self.assertEqual(pi.zoom_step(pi.MAX_SCALE, True), pi.MAX_SCALE)
+        self.assertEqual(pi.zoom_step(pi.MIN_SCALE, False), pi.MIN_SCALE)
+
+    def test_closed_document_makes_no_image(self):
+        from sharadareader.document import Document
+        calls = []
+        doc = Document(path="x.pdf", kind="pdf", title="x", pages=[],
+                       image_renderer=lambda i, dpi: calls.append(i) or "image",
+                       closer=lambda: calls.append("closed"))
+        self.assertEqual(doc.render_image(0, 72), "image")
+        doc.close()
+        self.assertIsNone(doc.render_image(0, 72))                 # asked for too late
+        self.assertEqual(calls, [0, "closed"])
+
+
+@unittest.skipIf(os.environ.get("SHARADA_SKIP_GUI"), "GUI test disabled")
+class PageImagePaneTests(unittest.TestCase):
+    """View, Page image beside the text: the page of a PDF next to its text, following the
+    page turns, hidden and shown again, remembered."""
+
+    def _pdf(self):
+        import pymupdf
+        path = TMP / "pane.pdf"
+        pdf = pymupdf.open()
+        for i in range(3):
+            page = pdf.new_page()
+            page.insert_text((72, 80), f"Page number {i + 1}", fontsize=20)
+        pdf.save(str(path))
+        pdf.close()
+        return path
+
+    def _wait(self, pane, wx):
+        import time
+        end = time.monotonic() + 20
+        while pane.loading and time.monotonic() < end:
+            wx.Yield()
+            time.sleep(0.02)
+        wx.Yield()
+
+    def test_pane(self):
+        import wx
+        from sharadareader.app import MainFrame
+        app = wx.App(False)
+        cfg = Config(TMP / "pane.json")
+        cfg["general"]["auto_ocr_empty_pages"] = False
+        cfg["speech"]["use_screen_reader"] = False
+        frame = MainFrame(cfg)
+        try:
+            pane = frame.page_image
+            self.assertFalse(pane.IsShown())                    # hidden until asked for
+            frame.open_path(str(self._pdf()))
+            self.assertFalse(pane.IsShown())
+            frame.Show()
+            frame.show_page_image_pane(True, announce=False)
+            self.assertTrue(pane.IsShown())
+            self.assertTrue(frame._items["Page image beside the text"].IsChecked())
+            self.assertTrue(cfg["view"]["page_image_beside_text"])
+            self._wait(pane, wx)
+            self.assertEqual(pane.index, 0)
+            self.assertIsNotNone(pane.image)
+            self.assertIsNotNone(pane.bitmap)
+            self.assertGreater(pane.image.width, 500)            # A4 at 150 dpi: about 1240
+            # the text keeps its place and stays editable beside the picture
+            self.assertIn("Page number 1", frame.view.value())
+            self.assertTrue(frame.view.ctrl.IsShown())
+            # page turns move the picture with the text
+            frame.go_to_page(2, announce=False)
+            self._wait(pane, wx)
+            self.assertEqual(pane.index, 2)
+            self.assertIsNotNone(pane.image)
+            first = pane._cache.get(0)
+            frame.go_to_page(0, announce=False)               # kept: no waiting
+            self.assertFalse(pane.loading)
+            self.assertIs(pane.image, first)
+            # size: + makes it bigger, 0 fits the width again
+            fit = pane.scale()
+            pane.set_zoom(2 * fit)
+            self.assertAlmostEqual(pane.scale(), 2 * fit)
+            pane.set_zoom(0)
+            self.assertAlmostEqual(pane.scale(), fit, places=3)
+            # hidden and shown again
+            frame.show_page_image_pane(False, announce=False)
+            self.assertFalse(pane.IsShown())
+            self.assertIsNone(pane.image)                      # nothing kept while hidden
+            self.assertFalse(cfg["view"]["page_image_beside_text"])
+            frame.show_page_image_pane(True, announce=False)
+            self._wait(pane, wx)
+            self.assertIsNotNone(pane.image)
+            # a text file has no page images: the pane says so
+            txt = TMP / "pane.txt"
+            txt.write_text("Only text here.", "utf-8")
+            frame.open_path(str(txt))
+            self.assertIsNone(pane.image)
+            self.assertIn("no page images", pane.message)
+            frame.close_document()
+            self.assertIsNone(pane.doc)
+        finally:
+            frame.Destroy()
+            for _ in range(5):
                 wx.Yield()
             app.Destroy()
 
@@ -2417,6 +2864,36 @@ class AudioBookTests(unittest.TestCase):
             self.assertGreater(w.getnframes(), 22050 // 4, "about a second of speech")
 
 
+class TextPageBreakTests(unittest.TestCase):
+    def test_form_feed_is_a_page_break(self):
+        p = TMP / "ff.txt"
+        p.write_text("Page one text.\n\fPage two text.\n", "utf-8")
+        doc = importers.load_document(str(p), Config(TMP / "ff.json"))
+        self.assertEqual([[b.text for b in pg.blocks] for pg in doc.pages],
+                         [["Page one text."], ["Page two text."]])
+        self.assertFalse(doc.pages[1].cont)
+
+    def test_long_text_parts_continue(self):
+        from sharadareader.document import paginate_marked
+        blocks = [Block(PARAGRAPH, "x" * 30) for _ in range(5)]
+        self.assertEqual([c for _, c in paginate_marked(blocks, 70)], [False, True, True])
+
+    def test_word_section_breaks(self):
+        import docx
+        from docx.enum.section import WD_SECTION
+        d = docx.Document()
+        d.add_paragraph("One")
+        d.add_section(WD_SECTION.CONTINUOUS)
+        d.add_paragraph("Two")
+        d.add_section(WD_SECTION.NEW_PAGE)
+        d.add_paragraph("Three")
+        p = TMP / "sections.docx"
+        d.save(str(p))
+        doc = importers.load_document(str(p), Config(TMP / "sec.json"))
+        pages = [[(b.text, b.section) for b in pg.blocks] for pg in doc.pages]
+        self.assertEqual(pages, [[("One", False), ("Two", True)], [("Three", True)]])
+
+
 class BlankLineTests(unittest.TestCase):
     """Text and RTF files: blank lines are shown as real empty lines (not read as "vertical tab"),
     lines stay lines, and saving the file back keeps them."""
@@ -2588,6 +3065,30 @@ class OcrPauseTests(unittest.TestCase):
         again.forget()
         self.assertEqual(ocrstore.BookStore(str(path), 4, root).pages(), {})
 
+    def test_correcting_kept(self):
+        """Correcting beside the page can stop and go on later: the corrected text, the pages
+        marked as corrected and the page reached are kept with the recognised pages."""
+        from sharadareader import ocrstore
+        path = self._scan("correct.pdf")
+        root = TMP / "correct-root"
+        store = ocrstore.BookStore(str(path), 4, root)
+        store.pause([2, 3])
+        store.save_page(0, [Block(PARAGRAPH, "ತಪ್ಪು")])
+        store.save_page(0, [Block(PARAGRAPH, "ಸರಿ")])      # the correction replaces the OCR text
+        store.set_checked(0)
+        store.set_correcting_at(1)
+        again = ocrstore.BookStore(str(path), 4, root)
+        self.assertEqual(again.pages()[0][0].text, "ಸರಿ")
+        self.assertEqual(again.checked(), {0})
+        self.assertEqual(again.correcting_at(), 1)
+        self.assertEqual(again.paused(), [2, 3], "a stopped recognition is kept too")
+        again.touch()
+        again.clear_pause()
+        self.assertEqual((again.checked(), again.correcting_at()), ({0}, 1))
+        again.set_checked(0, False)
+        again.set_correcting_at(None)
+        self.assertEqual((again.checked(), again.correcting_at()), (set(), None))
+
     @unittest.skipIf(os.environ.get("SHARADA_SKIP_GUI"), "GUI test disabled")
     def test_stop_and_continue_after_reopening(self):
         import time as _t
@@ -2600,7 +3101,6 @@ class OcrPauseTests(unittest.TestCase):
         cfg["ocr"]["ocr_next_page"] = False
         cfg["ocr"]["background"] = True
         cfg["speech"]["use_screen_reader"] = False
-        cfg["general"]["document_view"] = False
         state = {"stop_at": 2}
 
         class FakeEngine:
@@ -2916,6 +3416,42 @@ class BumpVersionTests(unittest.TestCase):
         text = "# Changelog\n\n## 4.5.0 - 2026-12-11\n\n- Old.\n"
         self.assertEqual(self.bv.changelog(text, "4.6.0", "2030-01-02"),
                          "# Changelog\n\n## 4.6.0 - 2030-01-02\n\n## 4.5.0 - 2026-12-11\n\n- Old.\n")
+
+
+class FreezeTests(unittest.TestCase):
+    """The window must never stay locked: a waiting dialog is found, and a stuck window is
+    written to the log with where it was stuck."""
+
+    def test_blocking_dialog_is_found(self):
+        from sharadareader.winfocus import pick_blocking_window
+        owners = {11: 1, 12: 11, 13: 0, 14: 1}         # 12 belongs to a dialog of the window
+        get_owner = owners.get
+        wins = [(13, True, True), (12, True, True), (11, True, False), (1, True, False)]
+        self.assertEqual(pick_blocking_window(wins, 1, get_owner), 12)
+        # hidden or disabled windows, and windows of other owners, are not it
+        self.assertIsNone(pick_blocking_window([(13, True, True), (14, False, True), (11, True, False)],
+                                               1, get_owner))
+        self.assertIsNone(pick_blocking_window([], 1, get_owner))
+
+    def test_freeze_watch_logs_once_and_when_back(self):
+        from sharadareader.watchdog import FreezeWatch
+        now = [100.0]
+        w = FreezeWatch(limit=10, clock=lambda: now[0])
+        w.beat()
+        now[0] = 105
+        self.assertIsNone(w.check())
+        now[0] = 112
+        with self.assertLogs("sharadareader.watchdog", "WARNING") as logs:
+            self.assertEqual(w.check(), "stuck")
+        self.assertIn("has not answered for 12 seconds", logs.output[0])
+        self.assertIn("test_freeze_watch_logs_once_and_when_back", logs.output[0])   # where
+        now[0] = 130
+        self.assertIsNone(w.check())                     # said once, not every check
+        w.beat()
+        with self.assertLogs("sharadareader.watchdog", "WARNING") as logs:
+            self.assertEqual(w.check(), "back")
+        self.assertIn("answers again after 30 seconds", logs.output[0])
+        self.assertIsNone(w.check())
 
 
 if __name__ == "__main__":

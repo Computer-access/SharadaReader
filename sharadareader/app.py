@@ -8,22 +8,22 @@ import re
 import shutil
 import threading
 import time
-import webbrowser
 from pathlib import Path
 
 import wx
 
-from . import exporters, native, updates
+from . import ctxmenu, exporters, native, updates, winfocus
 from .config import (APP_NAME, APP_TAGLINE, APP_VERSION, LOG_FILE_NAME, PROGRAM_DIR, explorer_path,
-                     is_packaged, log_dir)
+                     is_packaged, log_dir, open_file, open_url)
 from .dialogs import (FIND_ALL, FIND_NEXT, REPLACE, REPLACE_ALL, BrailleDialog, ChoiceListDialog,
                       ProgressWindow, TrainingLinesDialog,
                       ElementsDialog, FeedbackDialog, FindDialog, FindState, OcrConfigDialog,
                       OcrPagesDialog, PageImageFrame, PreferencesDialog, SpeechFileDialog, TextInfoDialog,
                       UpdateDialog,
-                      WebSearchDialog, run_with_progress, search_url, show_engine_status)
-from .document import (HEADING, LIST_ITEM, PARAGRAPH, TABLE, Block, Page, note_refs,
-                       paginate)
+                      WebSearchDialog, run_with_progress, search_url, show_engine_status,
+                      to_clipboard)
+from .document import (HEADING, LIST_ITEM, PARAGRAPH, TABLE, Block, make_pages,
+                       note_refs)
 from .docview import NATIVE_KEYS, DocView, canonical_key, theme_css
 from .editor import THEMES, PageView, block_display_text, page_display_text
 from .importers import (IMAGE_EXT, PDF_EXT, DocumentError, OpenCancelled, group_label, group_of,
@@ -32,7 +32,9 @@ from .ocr import (ENGINE_TITLES, OcrCancelled, create_engine, job_config, recogn
                   reset_book_memory)
 from .ocr.indic import INDIC, SCRIPT_DEFAULT_LANG, dominant_script
 from .i18n import tr
+from .pageimage import PageImagePane
 from .speech import Speaker
+from .watchdog import FreezeWatch
 
 log = logging.getLogger(__name__)
 MANUAL = PROGRAM_DIR / "docs" / "user_manual.html"
@@ -159,6 +161,7 @@ class MainFrame(wx.Frame):
     def __init__(self, config, files=()):
         super().__init__(None, title=APP_NAME, size=(1100, 780))
         self.config = config
+        self._on_return: list = []       # work that waits until the user is back in the program
         self.lib = native.lib()
         native.keep_lines = bool(config["general"].get("keep_line_breaks", True))
         self.speaker = Speaker(config)
@@ -182,12 +185,33 @@ class MainFrame(wx.Frame):
         self._ocr_store = None           # ocrstore.BookStore: recognised pages kept on disk
         self._wheel_edge = None          # (down, time, ticks) at the end of a page
         self._image_frames: list = []
+        self.correcting = False          # correcting the OCR text beside the page image
+        self._checked: set[int] = set()  # pages marked as corrected (kept in the OCR store too)
+        self._correct_at = None          # page where correcting stopped (no OCR store: this run)
         self._apply_performance()
 
-        self.view = PageView(self, config)
+        # the page: a sheet of text in the middle of a "desk", with the page and the document's
+        # name above it (only for the eye: the screen reader hears these in the title and status)
+        self.desk = wx.Panel(self, name="Page")
+        self.page_header = wx.StaticText(self.desk, style=wx.ALIGN_CENTRE_HORIZONTAL |
+                                         wx.ST_NO_AUTORESIZE | wx.ST_ELLIPSIZE_END)
+        self.view = PageView(self.desk, config)
         self.view.on_created = self._bind_editor
+        # the page of the PDF or image beside the text, to check and correct what OCR read
+        # (View, Page image beside the text); hidden until asked for
+        self.page_image = PageImagePane(self.desk, back_to_text=lambda: self.view.ctrl.SetFocus())
+        desk_sizer = wx.BoxSizer(wx.VERTICAL)
+        desk_sizer.Add(self.page_header, 0, wx.EXPAND | wx.TOP | wx.BOTTOM, self.FromDIP(6))
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        row.Add(self.page_image, 1, wx.EXPAND | wx.LEFT | wx.BOTTOM, self.FromDIP(12))
+        row.Add(self.view.ctrl, 1, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, self.FromDIP(12))
+        row.Show(self.page_image, False)
+        desk_sizer.Add(row, 1, wx.EXPAND)
+        self.desk.SetSizer(desk_sizer)
+        self.desk.Bind(wx.EVT_SIZE, self._on_desk_size)
+        self.view.apply_theme()
         sizer = wx.BoxSizer(wx.VERTICAL)
-        sizer.Add(self.view.ctrl, 1, wx.EXPAND)
+        sizer.Add(self.desk, 1, wx.EXPAND)
         self.SetSizer(sizer)
 
         self.doc_mode = False            # the document view (like Word) is shown
@@ -203,6 +227,17 @@ class MainFrame(wx.Frame):
         self.reader = ReadAloud(self)
         self.Bind(wx.EVT_CLOSE, self.on_close)
         self.Bind(wx.EVT_ACTIVATE, self._on_activate)
+        app = wx.GetApp()
+        if app:
+            app.Bind(wx.EVT_ACTIVATE_APP, self._on_activate_app)
+        # a note in the log when the window stops answering, with where it is stuck
+        self._freeze_watch = FreezeWatch()
+        self._beat = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, lambda e: self._freeze_watch.beat(), self._beat)
+        self._beat.Start(1000)
+        self._freeze_watch.start()
+        self.Bind(wx.EVT_WINDOW_DESTROY, self._on_destroy)
+        self.Bind(wx.EVT_ICONIZE, self._on_iconize)
         self.SetDropTarget(_Drop(self))
         self.show_welcome()
         if files:
@@ -271,6 +306,10 @@ class MainFrame(wx.Frame):
              "Make a DAISY 2.02 talking book: the text with its audio in MP3 or WAV, split by headings or "
              "pages, with its title, author and language"),
             None,
+            ("Con&vert files (pandoc)...\tCtrl+Shift+M", self.on_convert,
+             "Convert Word, text, RTF, LaTeX, HTML, Markdown, EPUB and other files into another "
+             "format with pandoc, also writing their text in another script"),
+            None,
             ("Proper&ties\tAlt+Enter", self.on_properties, "Information about the document"),
             None,
             ("E&xit", lambda e: self.Close(), "Close Sharada Reader"),
@@ -309,7 +348,7 @@ class MainFrame(wx.Frame):
             ("&Normal text\tCtrl+0", lambda e: self._heading(0), "Remove heading style"),
             ("Bulleted li&st\tCtrl+Shift+L", self.on_bullet, "Add or remove bullets"),
             ("Nu&mbered list\tCtrl+Alt+N", self.on_numbered,
-             "Add or remove numbering (document view)"),
+             "Add or remove numbering"),
             None,
             ("Align &left\tCtrl+L", lambda e: self._align("l"), "Align left"),
             ("Align &centre\tCtrl+E", lambda e: self._align("c"), "Centre"),
@@ -341,11 +380,13 @@ class MainFrame(wx.Frame):
                 not self.IsFullScreen(), wx.FULLSCREEN_NOBORDER | wx.FULLSCREEN_NOCAPTION),
              "Full screen"),
             None,
-            ("&Document view (like Word)\tCtrl+Shift+E", self.on_doc_view,
-             "Headings, lists and tables as in Word, for Word, RTF, HTML and Markdown files",
-             wx.ITEM_CHECK, "keep"),
             ("Page ima&ge\tCtrl+Shift+I", self.on_page_image, "Show the original page image"),
+            ("Page image &beside the text\tCtrl+Alt+I", self.on_page_image_pane,
+             "Show the page of the PDF or image next to the text, to check and correct it",
+             wx.ITEM_CHECK, "keep"),
         ]), "&View")
+        self._items["Page image beside the text"].Check(
+            bool(self.config["view"].get("page_image_beside_text", False)))
         self._items["Wrap long lines"].Check(bool(self.config["view"].get("word_wrap", True)))
         self._items["Status bar"].Check(bool(self.config["view"].get("show_status_bar", True)))
         self._items["Toolbar"].Check(bool(self.config["view"].get("show_toolbar", True)))
@@ -364,6 +405,14 @@ class MainFrame(wx.Frame):
             ("Next heading level &3\tCtrl+Alt+3", lambda e: self.next_element(HEADING, level=3), ""),
             ("Next &table\tCtrl+Alt+T", lambda e: self.next_element(TABLE), "Next table"),
             ("Previous table\tCtrl+Alt+Shift+T", lambda e: self.next_element(TABLE, True), ""),
+            ("Next cell in the row\tCtrl+Alt+Right", lambda e: self.table_move(0, 1),
+             "In a table: the cell to the right"),
+            ("Previous cell in the row\tCtrl+Alt+Left", lambda e: self.table_move(0, -1),
+             "In a table: the cell to the left"),
+            ("Cell below\tCtrl+Alt+Down", lambda e: self.table_move(1, 0),
+             "In a table: the cell in the next row"),
+            ("Cell above\tCtrl+Alt+Up", lambda e: self.table_move(-1, 0),
+             "In a table: the cell in the row before"),
             ("Next l&ist\tCtrl+Alt+L", lambda e: self.next_element(LIST_ITEM, list_start=True), "Next list"),
             ("Previous list\tCtrl+Alt+Shift+L", lambda e: self.next_element(LIST_ITEM, True, list_start=True), ""),
             ("Next p&aragraph\tCtrl+Alt+P", lambda e: self.next_element(PARAGRAPH), "Next paragraph"),
@@ -417,6 +466,12 @@ class MainFrame(wx.Frame):
              "Recognise the pages left when recognition was stopped, also after the book was "
              "closed and opened again"),
             None,
+            ("Co&rrect beside the page (start or stop)\tCtrl+Alt+K", self.on_correct,
+             "Correct the recognised text with the printed page beside it; stop when you like "
+             "and go on later from the same page", wx.ITEM_CHECK, "keep"),
+            ("Page corrected, next page\tCtrl+Alt+Enter", lambda e: self.page_corrected(),
+             "Mark this page as corrected and go to the next page"),
+            None,
             ("&Correct lines for training...", self.on_training_lines,
              "Correct what OCR read on this page, line by line, to teach Tesseract"),
             ("Tr&ain OCR...", self.on_train, "Teach Tesseract from your corrected lines"),
@@ -432,10 +487,9 @@ class MainFrame(wx.Frame):
             ("Read &aloud / pause\tF5", lambda e: self.reader.toggle(), "Read from the cursor"),
             ("St&op reading\tShift+F5", lambda e: self.reader.stop(), "Stop reading aloud"),
             None,
-            ("Con&vert file with Pandoc...\tCtrl+Shift+X", self.on_convert_file,
-             "Convert a Word, text, RTF, LaTeX, Markdown or HTML file to another format"),
-            ("Trans&literate...\tCtrl+Shift+J", self.on_transliterate,
-             "Write the selection or the page in another script or in Roman letters"),
+            ("Trans&literate...\tCtrl+Shift+Y", self.on_transliterate,
+             "Write the selected text, this page, the whole document or text you type in another "
+             "script: Kannada, Devanagari, Telugu, Tamil, Malayalam and more, or Roman letters"),
             None,
             ("Statist&ics\tCtrl+Shift+Q", self.on_statistics, "Words, sentences and reading time"),
             ("&Preferences...\tCtrl+,", self.on_preferences,
@@ -447,12 +501,13 @@ class MainFrame(wx.Frame):
             None,
             ("Send &feedback...", self.on_feedback, "Report a problem or an idea"),
             ("Save &log...", self.on_save_log, "Save the log file for support"),
-            ("&Open log folder", lambda e: os.startfile(str(explorer_path(log_dir()))), "Folder with the log files"),
+            ("&Open log folder", lambda e: open_file(str(explorer_path(log_dir()))), "Folder with the log files"),
             None,
             ("Check for &updates...", self.on_check_updates, "Look for a newer version on GitHub"),
             ("&About Sharada Reader", self.on_about, "Version information"),
         ]), "&Help")
         self.SetMenuBar(mb)
+        self._guard_menus()
         self._items["Use trained models"].Check(bool(self.config["ocr"].get("use_trained_models", True)))
 
     # ==================================================================
@@ -483,6 +538,11 @@ class MainFrame(wx.Frame):
             ("OCR all", wx.ART_FIND_AND_REPLACE, "Recognise all pages without text",
              self.on_ocr_all),
             ("Stop", wx.ART_CROSS_MARK, "Stop recognition (Escape)", lambda e: self.stop_ocr()),
+            ("Continue", wx.ART_REDO, "Continue recognition (Ctrl+Alt+Shift+O)",
+             lambda e: self.continue_ocr()),
+            ("Page image", wx.ART_REPORT_VIEW, "Page image beside the text, on or off (Ctrl+Alt+I)",
+             lambda e: self.show_page_image_pane(
+                 not self.config["view"].get("page_image_beside_text", False))),
             None,
             ("Braille", wx.ART_PRINT, "Quick braille (Ctrl+Alt+B)", self.on_quick_braille),
             ("Read aloud", wx.ART_TIP, "Read aloud or pause (F5)", lambda e: self.reader.toggle()),
@@ -589,7 +649,7 @@ class MainFrame(wx.Frame):
         ctrl.Bind(wx.EVT_KEY_DOWN, self._on_editor_key)
         ctrl.Bind(wx.EVT_MOUSEWHEEL, self._on_wheel)
         ctrl.Bind(wx.EVT_LEFT_UP, lambda e: (wx.CallAfter(self.update_status), e.Skip()))
-        ctrl.Bind(wx.EVT_CONTEXT_MENU, self.on_context_menu)
+        ctxmenu.bind(ctrl, self.context_menu, run=self._when_view_free)
         ctrl.SetEditable(self.doc is not None and not self.view.placeholder)
         ctrl.SetFocus()
 
@@ -667,7 +727,37 @@ class MainFrame(wx.Frame):
         self.set_message(msg)
         self.speaker.announce(msg, interrupt)
 
+    def _on_desk_size(self, evt):
+        """The sheet is as wide as about 90 characters of the text, in the middle of the
+        window; in a narrow window it fills the width."""
+        evt.Skip()
+        sizer = self.view.ctrl.GetContainingSizer()
+        item = sizer.GetItem(self.view.ctrl) if sizer else None
+        if not item:
+            return
+        if self.page_image.IsShown():              # the page image and the text side by side
+            item.SetBorder(self.FromDIP(12))
+            return
+        width = self.desk.GetClientSize().width
+        sheet = int(self.FromDIP(640) * self.view.base_size / 14)
+        item.SetBorder(max(self.FromDIP(12), (width - sheet) // 2))
+
+    def _update_page_header(self):
+        self._sync_page_image()
+        if not self.doc:
+            text = APP_NAME
+        elif self.doc_mode:
+            text = self.doc.title
+        else:
+            text = f"{self.doc.title}  ·  {self.page_name()}"
+            if self.correcting:
+                text += "  ·  " + tr("Corrected" if self.page_index in self._checked
+                                     else "Not corrected yet")
+        if self.page_header.GetLabel() != text:
+            self.page_header.SetLabel(text.replace("&", "&&"))
+
     def update_title(self):
+        self._update_page_header()
         if not self.doc:
             self.SetTitle(APP_NAME)
             return
@@ -707,6 +797,9 @@ class MainFrame(wx.Frame):
             extra = "OCR running... " + extra
         elif self.doc.pages[self.page_index].source == "ocr":
             extra += " (OCR text)"
+        if self.correcting:
+            extra = (tr(f"Correcting: {len(self._checked)} of {self.doc.page_count} pages "
+                        "corrected") + ". " + extra)
         self.SetStatusText(extra, 3)
         self.update_title()
 
@@ -731,10 +824,6 @@ class MainFrame(wx.Frame):
     # document view (like Word)
     # ==================================================================
     DOC_VIEW_KINDS = ("docx", "rtf", "html", "md")
-
-    def _doc_view_wanted(self, doc) -> bool:
-        return (doc.kind in self.DOC_VIEW_KINDS and not doc.image_renderer and
-                bool(self.config["general"].get("document_view", True)) and DocView.available())
 
     def _doc_css(self) -> str:
         v = self.config["view"]
@@ -802,8 +891,9 @@ class MainFrame(wx.Frame):
         else:
             err = "the document did not load in time"
         if not ready:
-            wx.MessageBox(f"The document view could not be shown ({err}). The page view is used.",
-                          APP_NAME, wx.ICON_WARNING, self)
+            self._when_back(wx.MessageBox,
+                            f"The document view could not be shown ({err}). The page view is used.",
+                            APP_NAME, wx.ICON_WARNING, self)
             self.docview.show(False)
             item and item.Check(False)
             return False
@@ -830,30 +920,90 @@ class MainFrame(wx.Frame):
         the window looked locked: keys went nowhere and the screen reader said nothing."""
         evt.Skip()
         if evt.GetActive():
-            if not self.IsEnabled():
-                # a dialog of ours is open (it disables this window): put it in front, or the
-                # window looks locked behind the dialog after coming back from another program
-                wx.CallAfter(self._front_dialog)
-            else:
-                wx.CallAfter(self._restore_focus)
+            wx.CallAfter(self._back_in_program)
 
-    def _front_dialog(self):
-        """Bring the open dialog (the newest modal one, else any shown dialog) to the front and
-        give it the keyboard."""
+    def _on_activate_app(self, evt):
+        evt.Skip()
+        if evt.GetActive() and self:
+            wx.CallAfter(self._back_in_program)
+
+    def _back_in_program(self):
+        """The user is back in Sharada Reader. A dialog that opened while another program was in
+        front never got the focus, yet it blocks the main window: the window then took no keys
+        and could not even be closed. Bring that dialog to the front; otherwise run what waited
+        for the user (see _when_back) and give the keyboard back to the document."""
         if not self:
             return
-        shown = [w for w in wx.GetTopLevelWindows()
-                 if w is not self and isinstance(w, wx.Dialog) and w.IsShown()]
-        if not shown:
+        if winfocus.bring_forward_blocking_window(self.GetHandle()):
             return
-        modal = [w for w in shown if w.IsModal()]
-        dlg = (modal or shown)[-1]
-        if dlg.IsIconized():
-            dlg.Iconize(False)
-        dlg.Raise()
-        focus = wx.Window.FindFocus()
-        if focus is None or wx.GetTopLevelParent(focus) is not dlg:
-            dlg.SetFocus()
+        if self._on_return and self.IsActive():
+            jobs, self._on_return = self._on_return, []
+            for fn, args in jobs:
+                wx.CallLater(400, fn, *args)
+        self._restore_focus()
+
+    def _when_back(self, fn, *args, attention: bool = True):
+        """Run fn now when the user is in this window, otherwise when they come back to it.
+        A dialog opened while another program is in front cannot take the focus and locks the
+        main window, so messages the program shows by itself wait for the user."""
+        app = wx.GetApp()
+        if self.IsActive() and (app is None or app.IsActive()):
+            fn(*args)
+            return
+        self._on_return.append((fn, args))
+        if attention:
+            try:
+                self.RequestUserAttention()            # the taskbar button flashes
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _when_view_free(self, fn, *args, tries: int = 0):
+        """Run fn once no call to the document view is waiting for its answer."""
+        if not self:
+            return
+        if self.docview.busy and tries < 1200:
+            wx.CallLater(50, self._when_view_free, fn, *args, tries=tries + 1)
+            return
+        fn(*args)
+
+    def _guard_menus(self):
+        """Bound last, so it is asked first (wx asks the latest binding first)."""
+        self.Unbind(wx.EVT_MENU, handler=self._menu_guard)
+        self.Bind(wx.EVT_MENU, self._menu_guard)
+
+    def _menu_guard(self, evt):
+        """A command that arrives while a call to the document view waits for its answer runs
+        right after that answer. Run at once, its own call to the page could never be answered
+        and the window froze for good."""
+        if self.docview.busy:
+            again = wx.CommandEvent(evt.GetEventType(), evt.GetId())
+            again.SetInt(evt.GetInt())
+            again.SetEventObject(self)
+            wx.CallLater(50, self._when_view_free, wx.PostEvent, self.GetEventHandler(), again)
+            return
+        evt.Skip()
+
+    def _on_destroy(self, evt):
+        evt.Skip()
+        if evt.GetEventObject() is self:
+            self._freeze_watch.stop()
+            if self._beat.IsRunning():
+                self._beat.Stop()
+
+    def _on_iconize(self, evt):
+        """Restored from the taskbar: lay the window out again, redraw the document view (Edge
+        may have stopped drawing it while the window was minimised) and give back the focus."""
+        evt.Skip()
+        if not evt.IsIconized():
+            wx.CallAfter(self._after_restore)
+
+    def _after_restore(self):
+        if not self or self.IsIconized():
+            return
+        self.Layout()
+        if self.doc_mode and self.docview.wv:
+            self.docview.wv.Refresh()
+        self._restore_focus()
 
     def _restore_focus(self):
         if not self or not self.IsActive() or wx.GetActiveWindow() not in (None, self):
@@ -938,7 +1088,7 @@ class MainFrame(wx.Frame):
         elif t == "menu":
             wx.CallAfter(self._open_menu, msg.get("k", ""))
         elif t == "ctx":
-            wx.CallAfter(self.on_context_menu, None)
+            wx.CallAfter(self._when_view_free, self._open_doc_menu)
         elif t == "say":
             self.announce(msg.get("text", ""))
         elif t == "caret":
@@ -947,7 +1097,7 @@ class MainFrame(wx.Frame):
         elif t == "dirty":
             self.update_title()
         elif t == "open":
-            wx.CallAfter(self.open_path, msg.get("path", ""))
+            wx.CallAfter(self._when_view_free, self.open_path, msg.get("path", ""))
 
     def _open_menu(self, key: str):
         """Alt, F10 or Alt+letter pressed in the document view: open the menu bar (the Edge
@@ -1044,7 +1194,13 @@ class MainFrame(wx.Frame):
             self.set_message("")
             return
         self.doc = doc
+        self.correcting, self._checked, self._correct_at = False, set(), None
+        self._check_correct_item()
         remembered, left = self._open_ocr_store(doc)
+        correct_at = None
+        if self._ocr_store:
+            self._checked = self._ocr_store.checked()
+            correct_at = self._ocr_store.correcting_at()
         if doc.kind in exporters.SOURCE_FORMATS:      # Ctrl+S saves into the file itself
             doc.save_path, doc.save_format = doc.path, exporters.SOURCE_FORMATS[doc.kind]
         self._auto_ocr_warned = False
@@ -1060,10 +1216,7 @@ class MainFrame(wx.Frame):
         n = len(doc.footnotes)
         notes = (f" {n} footnote{'s' if n != 1 else ''}: F8 reads the one at the cursor, "
                  "Ctrl+F8 lists them." if n else "")
-        self.page_index = page                  # the document view opens at this page too
-        if self._doc_view_wanted(doc) and self.enter_doc_mode(announce=False):
-            self.announce(f"Opened {doc.title}. Document view." + notes)
-            return
+        self.page_index = page
         self.go_to_page(page, caret, announce=False)
         p = doc.pages[self.page_index]
         msg = f"Opened {doc.title}. {doc.page_count} page{'s' if doc.page_count != 1 else ''}."
@@ -1077,6 +1230,10 @@ class MainFrame(wx.Frame):
                           "Ctrl+Alt+Shift+O to continue it.", interrupt=False)
         elif remembered:
             self.announce(f"{remembered} page(s) recognised earlier are ready.", interrupt=False)
+        if correct_at is not None:
+            self.announce(f"Correcting was stopped at page {correct_at + 1}, {len(self._checked)} "
+                          f"of {doc.page_count} pages corrected. Press Ctrl+Alt+K to go on.",
+                          interrupt=False)
 
     def _open_ocr_store(self, doc) -> tuple[int, int]:
         """A scanned book opened again: the pages OCR read before (kept on disk) are there at
@@ -1099,6 +1256,7 @@ class MainFrame(wx.Frame):
         for i, blocks in saved.items():
             page = doc.pages[i]
             page.blocks, page.source, page.needs_ocr, page.garbled = blocks, "ocr", False, False
+            page.recognised = True
         store.touch()
         left = [i for i in store.paused() if i not in saved]
         return len(saved), len(left)
@@ -1137,7 +1295,14 @@ class MainFrame(wx.Frame):
             self._ocr_pending = None
             self.ocr_cancel.set()
             self.ocr_thread.join(30)
-        self.sync_page()
+        try:
+            self.sync_page()
+        except RuntimeError:
+            log.warning("closing: the document view did not give its text", exc_info=True)
+            if wx.MessageBox("The document view does not answer, so its latest changes cannot be "
+                             "read. Close the document anyway?", APP_NAME,
+                             wx.YES_NO | wx.ICON_WARNING, self) != wx.YES:
+                return False
         if self.doc.modified:
             ocr = any(p.source == "ocr" for p in self.doc.pages)
             what = "the recognised text of" if ocr else "the changes to"
@@ -1147,6 +1312,10 @@ class MainFrame(wx.Frame):
                 return False
             if ans == wx.YES and not self.save():
                 return False
+        if self.correcting:                    # the corrections are kept: go on later there
+            self._remember_correcting_place()
+            self.correcting = False
+            self._check_correct_item()
         if not self.doc_mode:
             self.config["general"]["positions"][self.doc.path] = [self.page_index,
                                                                   self.view.caret()]
@@ -1157,6 +1326,7 @@ class MainFrame(wx.Frame):
         self.doc.close()
         self.doc = None
         self.page_index = 0
+        self._checked, self._correct_at = set(), None
         if self.doc_mode:
             self.leave_doc_mode(render=False)
         self.docview.close()
@@ -1165,7 +1335,12 @@ class MainFrame(wx.Frame):
         return True
 
     def on_close(self, evt):
-
+        if self.docview.busy and evt.CanVeto():
+            # a call to the document view waits for its answer (at most a minute, and the
+            # window keeps working meanwhile): close as soon as it has it
+            evt.Veto()
+            wx.CallLater(150, self._when_view_free, self.Close)
+            return
         if not self.close_document() and evt.CanVeto():
             evt.Veto()
             return
@@ -1188,7 +1363,7 @@ class MainFrame(wx.Frame):
             if self.docview.is_modified():
                 blocks = self.docview.blocks()
                 size = int(self.config["general"].get("page_chars", 4000))
-                self.doc.pages = [Page(blocks=b, source="edited") for b in paginate(blocks, size)]
+                self.doc.pages = make_pages(blocks, size, "edited")
                 self.page_index = 0
                 self.doc.modified = True
                 self.docview.mark_clean()
@@ -1203,6 +1378,10 @@ class MainFrame(wx.Frame):
             self.view.blocks, self.view.spans = blocks, spans
             self.doc.modified = True
             self.view.mark_clean()
+            if page.recognised and self._ocr_store:
+                # a corrected OCR page is kept with the recognised pages: correcting can stop
+                # here and go on after the book is closed, even when it is not saved as a file
+                self._ocr_store.save_page(self.page_index, blocks)
 
     def render_current(self, caret: int = 0):
         page = self.doc.ensure_page(self.page_index)
@@ -1277,7 +1456,8 @@ class MainFrame(wx.Frame):
             if line:                                   # then the line, as NVDA would read it
                 self.speaker.announce(line, False)
         wheel_ocr = by_wheel and self.config["ocr"].get("ocr_on_scroll", True)
-        if page.needs_ocr and page.has_image and (self._auto_ocr_on() or wheel_ocr):
+        if page.needs_ocr and page.has_image and (self._auto_ocr_on() or wheel_ocr or
+                                                  self.correcting):
             if not (self.ocr_thread and self.ocr_thread.is_alive()):
                 wx.CallAfter(self.ocr_pages, [index], True)
         elif not page.needs_ocr:
@@ -1405,6 +1585,31 @@ class MainFrame(wx.Frame):
         what = names.get(kind, "element") + (f" at level {level}" if level else "")
         self.announce(f"No {'previous' if backward else 'next'} {what}")
         wx.Bell()
+
+    def table_move(self, rows: int, cols: int):
+        """Ctrl+Alt+arrows in a table: go to the next cell and say it, with the column's header
+        (the first row) when moving along a row."""
+        if not self.doc or self.doc_mode:
+            return
+        self.view.refresh_structure()
+        cell = self.view.table_cell()
+        if not cell:
+            self.announce("Not in a table")
+            return
+        block, row, col, _rows, _cols = cell
+        row, col = row + rows, col + cols
+        if not self.view.go_to_cell(block, row, col):
+            self.announce("Edge of the table")
+            wx.Bell()
+            return
+        text = self.view.cell_text(block, row, col) or "blank"
+        if cols:
+            header = self.view.cell_text(block, 0, col) if row else ""
+            self.announce(f"{header}, column {col + 1}: {text}" if header
+                          else f"Column {col + 1}: {text}")
+        else:
+            self.announce(f"Row {row + 1}: {text}")
+        self.update_status()
 
     def _land(self, page: int, offset: int, block: Block, new_page: bool = False):
         self.view.set_caret(offset)
@@ -2000,7 +2205,8 @@ class MainFrame(wx.Frame):
                 wx.TheClipboard.SetData(wx.TextDataObject(text.replace("\v", "\n")))
             finally:
                 wx.TheClipboard.Close()
-            self.announce(f"{what} copied, {len(text.split())} words")
+            self.announce(tr("{what} copied, {count} words").format(
+                what=tr(what), count=len(text.split())))
 
     def on_copy_page(self, evt):
         if self.doc and self.doc_mode:
@@ -2063,33 +2269,75 @@ class MainFrame(wx.Frame):
     def on_numbered(self, evt):
         if not self._editable():
             return
-        if not self.doc_mode:
-            self.announce("Numbered lists can be made in the document view (Ctrl+Shift+E).")
-            return
-        added = bool(self.docview.call("fmt", "numbers"))
+        if self.doc_mode:
+            added = bool(self.docview.call("fmt", "numbers"))
+        else:
+            added = self.view.toggle_numbered()
+            self.view.refresh_structure()
         self.announce("Numbering added" if added else "Numbering removed")
         self.update_title()
 
-    def on_context_menu(self, evt):
-        menu = wx.Menu()
-        for label, fn in (("Cu&t", lambda e: self._edit("cut")),
-                          ("&Copy", lambda e: self._edit("copy")),
-                          ("&Paste", self.on_paste),
-                          ("Select &all", lambda e: self._edit("selectall")),
-                          (None, None),
-                          ("&Search the web", lambda e: self.web_search("search")),
-                          ("&Define word", lambda e: self.web_search("define")),
-                          ("&Translate", lambda e: self.web_search("translate")),
-                          (None, None),
-                          ("&Read aloud from here", lambda e: self.reader.start()),
-                          ("Toggle &bookmark", self.on_toggle_bookmark)):
-            if label is None:
-                menu.AppendSeparator()
-                continue
-            it = menu.Append(wx.ID_ANY, label)
-            self.Bind(wx.EVT_MENU, fn, it)
-        self.PopupMenu(menu)
-        menu.Destroy()
+    def _open_doc_menu(self):
+        """The same menu in the document view, which asks for it with a message."""
+        if self.doc_mode and self.docview.wv:
+            ctxmenu.popup(self.docview.wv, wx.DefaultPosition, self.context_menu,
+                          self._when_view_free)
+
+    def context_menu(self) -> list:
+        """The menu of the Applications key in the document text: what is done most with the
+        text at the cursor. The commands are those of the menu bar."""
+        if not self.doc:
+            return [("&Open...\tCtrl+O", lambda: self.on_open(None)),
+                    ("Scan with ca&mera...\tCtrl+Shift+K", lambda: self.on_camera_scan()),
+                    ("Con&vert files (pandoc)...\tCtrl+Shift+M", lambda: self.on_convert(None))]
+        page = not self.doc_mode                 # the page view; the document view is asked nothing
+        image = [("&Recognise page\tCtrl+Shift+O", lambda: self.ocr_pages([self.page_index])),
+                 ("Recognise &pages...\tCtrl+Alt+O", lambda: self.on_ocr_pages(None)),
+                 ("Page ima&ge\tCtrl+Shift+I", lambda: self.on_page_image(None)),
+                 ("Correct beside the page (start or stop)\tCtrl+Alt+K",
+                  lambda: self.on_correct(None))] if page and self.doc.image_renderer else []
+        where = ("&Where am I\tCtrl+Shift+W", lambda: self.on_where_am_i(None))
+        goto = ("&Go to page...\tCtrl+Shift+G", lambda: self.on_goto_page(None))
+        if page and self.view.placeholder:       # a page without text: the message says why
+            return image + [None, goto, where]
+        ctrl = self.view.ctrl
+        edit = not page or ctrl.IsEditable()
+        chosen = not page or bool(ctrl.GetStringSelection())
+        menu = [("&Undo\tCtrl+Z", lambda: self._edit("undo"), not page or ctrl.CanUndo()),
+                ("&Redo\tCtrl+Y", lambda: self._edit("redo"), not page or ctrl.CanRedo()),
+                None,
+                ("Cu&t\tCtrl+X", lambda: self._edit("cut"), chosen and edit),
+                ("&Copy\tCtrl+C", lambda: self._edit("copy"), chosen),
+                ("&Paste\tCtrl+V", lambda: self.on_paste(None), edit),
+                ("Select &all\tCtrl+A", lambda: self._edit("selectall")),
+                None,
+                ("&Search the web\tCtrl+Shift+F", lambda: self.web_search("search")),
+                ("&Define word\tCtrl+Shift+D", lambda: self.web_search("define")),
+                ("Trans&late\tCtrl+Shift+R", lambda: self.web_search("translate")),
+                ("Trans&literate...\tCtrl+Shift+Y", lambda: self.on_transliterate(None)),
+                None,
+                ("Read alo&ud from here\tF5", lambda: self.reader.start())]
+        if self.doc.has_notes():
+            menu.append(("Read &footnote\tF8", lambda: self.on_read_note(None)))
+        if page:
+            menu.append(("Toggle &bookmark\tCtrl+F2", lambda: self.on_toggle_bookmark(None)))
+        menu += [where, None, *image]
+        style = [("&Bold\tCtrl+B", lambda: self._char_style("bold")),
+                 ("&Italic\tCtrl+I", lambda: self._char_style("italic")),
+                 ("&Underline\tCtrl+U", lambda: self._char_style("underline")),
+                 None,
+                 *[(f"Heading &{n}\tCtrl+{n}", lambda n=n: self._heading(n)) for n in range(1, 7)],
+                 ("&Normal text\tCtrl+0", lambda: self._heading(0)),
+                 None,
+                 ("Bulleted li&st\tCtrl+Shift+L", lambda: self.on_bullet(None)),
+                 ("Nu&mbered list\tCtrl+Alt+N", lambda: self.on_numbered(None))]
+        places = [("&Find...\tCtrl+F", lambda: self.on_find(False)), goto]
+        if page:                                 # the document view leaves these to NVDA
+            places += [("&Elements list...\tF7", lambda: self.on_elements(None)),
+                       ("Bookmarks li&st...", lambda: self.on_bookmarks(None))]
+        if self.doc.has_notes():
+            places.append(("List &of footnotes...\tCtrl+F8", lambda: self.on_notes_list(None)))
+        return menu + [None, ("F&ormat", style if edit else []), ("&Navigate", places)]
 
     # ==================================================================
     # view
@@ -2150,6 +2398,45 @@ class MainFrame(wx.Frame):
         self.status.Show(show)
         self.SendSizeEvent()
 
+    def on_page_image_pane(self, evt):
+        self.show_page_image_pane(self._items["Page image beside the text"].IsChecked())
+
+    def show_page_image_pane(self, on: bool, announce: bool = True):
+        """The page image beside the text, on or off; remembered for the next time."""
+        self.config["view"]["page_image_beside_text"] = bool(on)
+        self.config.save()
+        self._items["Page image beside the text"].Check(bool(on))
+        self._sync_page_image()
+        if announce:
+            self.announce("Page image shown beside the text" if on else
+                          "Page image hidden; it stays while correcting." if self.correcting
+                          else "Page image hidden")
+
+    def _sync_page_image(self):
+        """Shows or hides the page image beside the text and keeps it on the page shown."""
+        pane = getattr(self, "page_image", None)
+        if pane is None:
+            return
+        want = ((bool(self.config["view"].get("page_image_beside_text", False))
+                 or self.correcting) and not self.doc_mode)
+        if want != pane.IsShown():
+            sizer = pane.GetContainingSizer()
+            if sizer:
+                sizer.Show(pane, want)
+            else:
+                pane.Show(want)
+            self.desk.SendSizeEvent()              # the sheet's width (see _on_desk_size)
+            self.desk.Layout()
+        if want:
+            pane.show_page(self.doc, self.page_index if self.doc else -1)
+            if self.doc and not self.view.placeholder:     # the picture follows the caret
+                ctrl = self.view.ctrl
+                res = ctrl.PositionToXY(ctrl.GetInsertionPoint())
+                line = res[-1] if isinstance(res, tuple) else 0
+                pane.follow(max(0, line), ctrl.GetNumberOfLines())
+        else:
+            pane.forget()                          # no pictures kept while it is hidden
+
     def on_page_image(self, evt):
         if not self.doc or not self.doc.image_renderer:
             wx.MessageBox("This document has no page images (only PDF and image files do).",
@@ -2161,6 +2448,109 @@ class MainFrame(wx.Frame):
         self._image_frames = [x for x in self._image_frames if x]
         self._image_frames.append(f)
         f.Show()
+
+    # ==================================================================
+    # correcting the OCR text beside the page image (pause and go on later)
+    # ==================================================================
+    def _check_correct_item(self):
+        self._items["Correct beside the page (start or stop)"].Check(self.correcting)
+
+    def on_correct(self, evt):
+        if self.correcting:
+            self.stop_correcting()
+        else:
+            self.start_correcting()
+
+    def start_correcting(self):
+        """Correct the recognised text page by page with the printed page beside it. Goes to
+        the page where correcting stopped before (also in an earlier session)."""
+        if not self.doc:
+            self.announce("No document open")
+        elif self.doc_mode or not self.doc.image_renderer:
+            wx.MessageBox("Correcting beside the page works on PDF files and images, whose text "
+                          "is recognised with OCR.", APP_NAME, wx.ICON_INFORMATION, self)
+        else:
+            at = self._correct_at
+            if self._ocr_store:
+                at = self._ocr_store.correcting_at()
+            self.correcting = True
+            self._check_correct_item()
+            if at is not None and at != self.page_index:
+                self.go_to_page(at, announce=False)
+            self.update_status()
+            msg = (f"Correcting beside the page. {self.page_name()}, {len(self._checked)} of "
+                   f"{self.doc.page_count} pages corrected. Ctrl+Alt+Enter marks the page "
+                   "corrected and goes to the next; Ctrl+Alt+K stops, and you can go on later.")
+            self.announce(msg)
+            page = self.doc.ensure_page(self.page_index)
+            if page.needs_ocr and page.has_image:
+                wx.CallAfter(self.ocr_pages, [self.page_index], True)
+            self.focus_text()
+            return
+        self.correcting = False
+        self._check_correct_item()
+
+    def _remember_correcting_place(self):
+        self._correct_at = self.page_index
+        if self._ocr_store:
+            self._ocr_store.set_correcting_at(self.page_index)
+
+    def stop_correcting(self, announce: bool = True):
+        """Stop correcting: the corrections are kept (see sync_page) with the page reached, so
+        Ctrl+Alt+K goes on there, also after the book is closed and opened again."""
+        if not self.correcting:
+            return
+        if self.doc:
+            try:
+                self.sync_page()
+            except RuntimeError:
+                log.warning("stopping correcting: the text was not read", exc_info=True)
+            self._remember_correcting_place()
+        self.correcting = False
+        self._check_correct_item()
+        if self.doc:
+            self.update_status()
+        if announce and self.doc:
+            kept = (" You can go on from here with Ctrl+Alt+K, also after closing the book."
+                    if self._ocr_store else
+                    " You can go on from here with Ctrl+Alt+K while the book is open.")
+            self.announce(f"Correcting stopped at page {self.page_index + 1}. "
+                          f"{len(self._checked)} of {self.doc.page_count} pages corrected.{kept}")
+            self.focus_text()
+
+    def page_corrected(self):
+        """Ctrl+Alt+Enter: this page is corrected; go to the next page (and recognise it)."""
+        if not self.doc:
+            self.announce("No document open")
+            return
+        if self.doc_mode or not self.doc.image_renderer:
+            self.announce("Correcting beside the page works on PDF files and images.")
+            return
+        page = self.doc.ensure_page(self.page_index)
+        if page.needs_ocr:
+            self.announce("This page has no text yet. Recognise it first (Ctrl+Shift+O).")
+            return
+        self.sync_page()
+        index = self.page_index
+        self._checked.add(index)
+        if self._ocr_store:
+            self._ocr_store.set_checked(index, True)
+        done = f"{len(self._checked)} of {self.doc.page_count} pages corrected."
+        if index >= self.doc.page_count - 1:
+            self._remember_correcting_place()
+            self.update_status()
+            self.announce(f"Page {index + 1} corrected. This is the last page. {done}")
+            return
+        self.go_to_page(index + 1, announce=False)
+        self._remember_correcting_place()
+        self.update_status()
+        nxt = self.doc.pages[self.page_index]
+        msg = f"Page {index + 1} corrected. {done} {self.page_name()}"
+        if nxt.needs_ocr:
+            msg += ". Recognising the text, please wait"
+        elif self.page_index in self._checked:
+            msg += ", already corrected"
+        self.announce(msg)
 
     # ==================================================================
     # OCR
@@ -2502,6 +2892,7 @@ class MainFrame(wx.Frame):
         last = self.config["ocr"].get("training_language")
         with wx.SingleChoiceDialog(self, "Language:", title, names) as d:
             d.SetSelection(codes.index(last) if last in codes else 0)
+            ctxmenu.forChoices(d, to_clipboard)
             if d.ShowModal() != wx.ID_OK:
                 return None
             lang = codes[d.GetSelection()]
@@ -2593,6 +2984,7 @@ class MainFrame(wx.Frame):
                 "Quick (a few minutes)", "Normal (recommended)",
                 "Thorough (slow, for many lines)"]) as d:
             d.SetSelection(1)
+            ctxmenu.forChoices(d, to_clipboard)
             if d.ShowModal() != wx.ID_OK:
                 return
             level = levels[d.GetSelection()]
@@ -2660,6 +3052,7 @@ class MainFrame(wx.Frame):
             # the reader is reading this page: new text replaces it without moving the cursor
             caret = self.view.caret()
             page.blocks, page.source, page.needs_ocr = blocks, "ocr", False
+            page.recognised = True
             doc.modified = True
             if not self.view.is_modified():
                 self.render_current(caret)
@@ -2668,6 +3061,7 @@ class MainFrame(wx.Frame):
         page.blocks = blocks
         page.source = "ocr"
         page.needs_ocr = False
+        page.recognised = True
         doc.modified = True
         if i == self.page_index:
             self.render_current(0)
@@ -2721,8 +3115,9 @@ class MainFrame(wx.Frame):
             return
         if errors:
             first = errors[0]
-            wx.MessageBox(f"OCR finished {done} of {total} page(s).\nPage {first[0] + 1}: {first[1]}",
-                          "OCR", wx.ICON_WARNING, self)
+            self._when_back(wx.MessageBox,
+                            f"OCR finished {done} of {total} page(s).\nPage {first[0] + 1}: {first[1]}",
+                            "OCR", wx.ICON_WARNING, self)
         elif background:
             self.announce(f"Recognition in the background finished: {done} page(s) recognised.",
                           interrupt=False)          # does not cut off what is being read
@@ -2843,6 +3238,7 @@ class MainFrame(wx.Frame):
         with wx.SingleChoiceDialog(self, "Braille table:", "Quick braille",
                                    [t for _, t in choices]) as d:
             d.SetSelection(keys.index(last))
+            ctxmenu.forChoices(d, to_clipboard)
             if d.ShowModal() != wx.ID_OK:
                 return
             b["main"] = keys[d.GetSelection()]
@@ -2892,6 +3288,17 @@ class MainFrame(wx.Frame):
                              "with another voice.").format(lang=", ".join(sorted(synth_missing))))
         self.announce(msg)
 
+    @staticmethod
+    def _kept_pieces(exc) -> str:
+        """What to say about the pieces an online voice has already read for an unfinished book."""
+        from .online_tts import KEEP_DAYS
+        n = getattr(exc, "pieces", 0)
+        if not n:
+            return ""
+        return "\n" + tr("What the online voice has read so far ({n} pieces) is kept for {days} days: save "
+                         "the same text with the same voice again, and it goes on from there.").format(
+                             n=n, days=KEEP_DAYS)
+
     def _selected_text(self) -> str:
         """The selected text of the document (empty when nothing is selected)."""
         try:
@@ -2932,12 +3339,13 @@ class MainFrame(wx.Frame):
                 self.announce(tr("Stopped. The {n} finished file(s) were kept in {folder}.").format(
                     n=len(kept), folder=report.get("folder", opts["folder"])))
             else:
-                self.announce("Stopped. The audio file is not complete.")
+                self.announce(tr("Stopped. The audio file is not complete.") + self._kept_pieces(exc))
             return
         except Exception as exc:  # noqa: BLE001 - shown to the user
             log.exception("save audio failed")
             kept = getattr(exc, "files", None) or []
             more = ("\n" + tr("The {n} finished file(s) were kept.").format(n=len(kept))) if kept else ""
+            more += self._kept_pieces(exc)
             wx.MessageBox(f"{tr('The audio could not be made')}: {exc}{more}", APP_NAME, wx.ICON_ERROR, self)
             return
         self._speech_done(tr("Saved {n} audio file(s) in {folder}.").format(
@@ -2979,12 +3387,13 @@ class MainFrame(wx.Frame):
                                   identifier=opts["identifier"], page_numbers=opts["page_numbers"],
                                   pause=opts["pause"], heading_pause=opts["heading_pause"],
                                   make_zip=opts["zip"]))
-        except (audiobook.Cancelled, OcrCancelled):
-            self.announce("Stopped. No DAISY book was made.")
+        except (audiobook.Cancelled, OcrCancelled) as exc:
+            self.announce(tr("Stopped. No DAISY book was made.") + self._kept_pieces(exc))
             return
         except Exception as exc:  # noqa: BLE001 - shown to the user
             log.exception("DAISY export failed")
-            wx.MessageBox(f"{tr('The DAISY book could not be made')}: {exc}", APP_NAME, wx.ICON_ERROR, self)
+            wx.MessageBox(f"{tr('The DAISY book could not be made')}: {exc}{self._kept_pieces(exc)}",
+                          APP_NAME, wx.ICON_ERROR, self)
             return
         msg = tr("DAISY book saved in {folder}. Open its ncc.html in a DAISY player.").format(folder=folder.name)
         if report.get("zip"):
@@ -3016,7 +3425,11 @@ class MainFrame(wx.Frame):
             page = self.doc.pages[i]
             extra = [Block(PARAGRAPH, f"[{lab}] {text}") for lab, text in page.notes.items()]
             blocks.append(list(page.blocks or []) + extra)
-        labels = [self.doc.pages[i].label or str(i + 1) for i in pages]
+        if fmt in ("brf", "ubrl"):
+            from .braille import print_labels       # parts of a long text are not print pages
+            labels = print_labels(self.doc.pages, list(pages))
+        else:
+            labels = [self.doc.pages[i].label or str(i + 1) for i in pages]
         try:
             with wx.BusyCursor():
                 exporters.export(blocks, path, fmt, self.doc.title, self.config, labels,
@@ -3062,70 +3475,13 @@ class MainFrame(wx.Frame):
             self.announce("Select some text first")
             wx.Bell()
             return
-        webbrowser.open(search_url(self.config, q, kind))
+        open_url(search_url(self.config, q, kind))
         self.announce(f"Opening browser for {q[:60]}")
 
     def on_web_config(self, evt):
         dlg = WebSearchDialog(self, self.config)
         dlg.ShowModal()
         dlg.Destroy()
-
-    # ------------------------------------------------------------------
-    # Convert file with Pandoc, Transliterate
-    # ------------------------------------------------------------------
-    def on_convert_file(self, evt=None):
-        from . import convert
-        from .tools_dialogs import ConvertDialog, converted_message, show_in_folder
-        path = ""
-        if self.doc:
-            for cand in (self.doc.save_path, self.doc.path):
-                if cand and convert.can_read(cand) and os.path.isfile(cand):
-                    path = str(cand)
-                    break
-        dlg = ConvertDialog(self, self.config, path)
-        ok = dlg.ShowModal() == wx.ID_OK
-        out, open_it = dlg.result, dlg.open_after.GetValue()
-        dlg.Destroy()
-        if not ok or out is None:
-            return
-        if open_it:
-            self.open_path(str(out), check_type=False)
-            return
-        what = converted_message(self, out)
-        if what == "open":
-            self.open_path(str(out), check_type=False)
-        elif what == "folder":
-            show_in_folder(out)
-
-    def on_transliterate(self, evt=None):
-        from .tools_dialogs import TransliterateDialog
-        text = ""
-        if self.doc:
-            text = self._selected_text()
-            if not text:
-                try:
-                    text = self.docview.call("flat") if self.doc_mode else self.view.value()
-                except Exception:  # noqa: BLE001 - an empty box then
-                    text = ""
-        dlg = TransliterateDialog(self, self.config, (text or "").replace("\v", "\n"),
-                                  on_open_text=self._open_transliterated)
-        dlg.ShowModal()
-        dlg.Destroy()
-
-    def _open_transliterated(self, text: str, target: str):
-        """The result of Transliterate as a new document (a text file in the temporary folder;
-        File, Save as keeps it somewhere else)."""
-        import tempfile
-        name = Path(self.doc.path).stem if self.doc and self.doc.path else tr("Transliterated")
-        folder = Path(tempfile.gettempdir()) / "Sharada Reader"
-        try:
-            folder.mkdir(parents=True, exist_ok=True)
-            out = folder / f"{name} ({target}).txt"
-            out.write_text(text, encoding="utf-8-sig")
-        except OSError as exc:
-            wx.MessageBox(f"The result could not be opened: {exc}", APP_NAME, wx.ICON_ERROR, self)
-            return
-        self.open_path(str(out), check_type=False)
 
     def on_statistics(self, evt):
         if not self.doc:
@@ -3148,6 +3504,219 @@ class MainFrame(wx.Frame):
             lines += [f"  Headings: {heads}", f"  Tables: {tables}",
                       f"  Pages without text: {empty}", f"  Pages recognised with OCR: {ocrp}"]
         TextInfoDialog(self, "Document statistics", "\n".join(lines)).ShowModal()
+
+    # ------------------------------------------------------------------
+    # convert files, transliterate
+    # ------------------------------------------------------------------
+    def on_convert(self, evt):
+        from .convert import can_convert
+        from .convertdlg import run_convert_dialog
+        files = []
+        if self.doc and self.doc.path and can_convert(self.doc.path):
+            self.sync_page()
+            if self.doc.modified or (self.doc_mode and self.docview.is_modified()):
+                ans = wx.MessageBox("The file on the disk is converted, and this document has "
+                                    "changes that are not saved. Save them first?", APP_NAME,
+                                    wx.YES_NO | wx.CANCEL | wx.ICON_QUESTION, self)
+                if ans == wx.CANCEL or (ans == wx.YES and not self.save()):
+                    return
+            files.append(self.doc.save_path if self.doc.save_path and
+                         can_convert(self.doc.save_path) else self.doc.path)
+        run_convert_dialog(self, self.config, files)
+
+    def _document_preview(self, limit: int) -> str:
+        """The beginning of the document's text (only pages already read)."""
+        if self.doc_mode:
+            return (self.docview.call("flat") or "")[:limit]
+        parts, size = [], 0
+        for i in range(self.doc.page_count):
+            if size >= limit:
+                break
+            page = self.doc.pages[i]
+            if page.blocks is None and i > self.page_index + 3:
+                break
+            text = page_display_text(self.doc.ensure_page(i).blocks or [])
+            parts.append(text)
+            size += len(text)
+        return "\n\n".join(parts)[:limit]
+
+    def on_transliterate(self, evt):
+        from .convertdlg import (PREVIEW_CHARS, TR_COPY, TR_REPLACE, TR_SAVE,
+                                 TransliterateDialog)
+        texts = {}
+        if self.doc:
+            try:
+                sel = self._selected_text()
+                if sel:
+                    texts["selection"] = sel.replace("\v", "\n")
+                if not self.doc_mode and not self.view.placeholder:
+                    texts["page"] = self.view.value().replace("\v", "\n")
+                texts["document"] = self._document_preview(PREVIEW_CHARS).replace("\v", "\n")
+            except RuntimeError as exc:                 # the document view is not ready
+                log.info("transliterate: %s", exc)
+        dlg = TransliterateDialog(self, self.config, texts, self.doc_mode)
+        action = dlg.ShowModal()
+        scope, typed, fn = dlg.scope_key, dlg.typed_text, dlg.transliterate
+        target, source = dlg.target_key, dlg.source_key
+        digits = dlg.digits.GetValue()
+        dlg.Destroy()
+        if action not in (TR_COPY, TR_REPLACE, TR_SAVE):
+            return
+        from . import translit
+        name = tr(translit.label(target))
+        try:
+            if action == TR_COPY:
+                if scope == "document":
+                    pages = self._translit_document(target, source, digits)
+                    if pages is None:
+                        return
+                    text = "\n\n".join(page_display_text(p) for p, _ in pages)
+                elif scope == "typed":
+                    text = fn(typed)
+                else:
+                    text = fn(texts.get(scope, ""))
+                self._clip(text, "Transliterated text")
+            elif action == TR_REPLACE:
+                self._translit_replace(scope, fn, target, source, digits, name)
+            else:
+                self._translit_save(scope, fn, typed, texts, target, source, digits, name)
+        except ValueError as exc:
+            wx.MessageBox(str(exc), "Transliterate", wx.ICON_ERROR, self)
+
+    def _translit_document(self, target, source, digits):
+        """Every page's blocks and notes, transliterated: [(blocks, notes), ...] or None."""
+        from .translit import transliterate_blocks, transliterate_notes
+        self.sync_page()
+        if not self.load_all_pages():
+            return None
+        doc = self.doc
+
+        def work(progress, cancel):
+            out = []
+            for i, p in enumerate(doc.pages):
+                if cancel.is_set():
+                    return None
+                progress(i, doc.page_count, "Transliterating")
+                out.append((transliterate_blocks(p.blocks or [], target, source, digits),
+                            transliterate_notes(p.notes, target, source, digits)))
+            return out
+
+        return run_with_progress(self, "Transliterate", "Transliterating", work, delay=0.5)
+
+    def _translit_replace(self, scope, fn, target, source, digits, name):
+        from .translit import transliterate_blocks, transliterate_notes
+        if not self.doc:
+            return
+        if scope == "selection":
+            if self.doc_mode:
+                a, b = self.docview.call("selection")
+                if a == b:
+                    return
+                flat = self.docview.call("flat") or ""
+                new = fn(flat[a:b])
+                self.docview.call("replace", [[a, b - a, new]])
+            else:
+                value = self.view.value()
+                a, b = self.view.selection()
+                if a == b or self.view.placeholder:
+                    return
+                new = fn(value[a:b])
+                self.view.ctrl.Replace(self.view.to_ctrl(a, value), self.view.to_ctrl(b, value),
+                                       new)
+                self.view.dirty = True
+                self.view.select(a, a + len(new))
+            self.update_title()
+            self.announce(tr("Selection written in {name}").format(name=name))
+            return
+        question = (tr("Write the text of this page in {name}?") if scope == "page" else
+                    tr("Write the text of the whole document in {name}?")).format(name=name)
+        if wx.MessageBox(question + " " + tr("To keep the original, save the result with Save "
+                                             "as under another name afterwards."),
+                         "Transliterate", wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            return
+        if scope == "page" and not self.doc_mode:
+            self.sync_page()
+            page = self.doc.ensure_page(self.page_index)
+            if not page.blocks:
+                return
+            caret = self.view.caret()
+            page.blocks = transliterate_blocks(page.blocks, target, source, digits)
+            page.notes = transliterate_notes(page.notes, target, source, digits)
+            page.source = "edited"
+            self.doc.modified = True
+            self.render_current(caret=min(caret, len(self.view.value())))
+            self.update_title()
+            self.announce(tr("Page written in {name}").format(name=name))
+            return
+        in_doc_view = self.doc_mode
+        if in_doc_view:
+            self.leave_doc_mode(render=True)
+        pages = self._translit_document(target, source, digits)
+        if pages is not None:
+            for p, (blocks, notes) in zip(self.doc.pages, pages):
+                if p.blocks:
+                    p.blocks, p.notes, p.source = blocks, notes, "edited"
+            self.doc.footnotes = transliterate_notes(self.doc.footnotes, target, source, digits)
+            self.doc.modified = True
+        if in_doc_view:
+            self.enter_doc_mode(announce=False)
+        else:
+            self.render_current()
+        self.update_title()
+        if pages is not None:
+            self.announce(tr("Document written in {name}").format(name=name))
+
+    def _translit_save(self, scope, fn, typed, texts, target, source, digits, name):
+        from .importers import text_to_blocks
+        from .translit import transliterate_blocks, transliterate_notes
+        notes = None
+        if scope == "document":
+            pages = self._translit_document(target, source, digits)
+            if pages is None:
+                return
+            blocks = [list(b) + [Block(PARAGRAPH, f"[{lab}] {t}") for lab, t in n.items()]
+                      for b, n in pages]
+            notes = transliterate_notes(self.doc.footnotes, target, source, digits)
+        elif scope == "page" and self.doc and not self.doc_mode:
+            self.sync_page()
+            page = self.doc.ensure_page(self.page_index)
+            blocks = [transliterate_blocks(page.blocks or [], target, source, digits)]
+        else:
+            blocks = [text_to_blocks(fn(typed if scope == "typed" else texts.get(scope, "")))]
+        ex = self.config["export"]
+        keys = [k for k, _, _ in exporters.FORMATS if k != "brf"]
+        fmts = [f for f in exporters.FORMATS if f[0] != "brf"]
+        last = ex.get("last_format", "docx")
+        last = last if last in keys else "docx"
+        src = (self.doc.save_path or self.doc.path) if self.doc else ""
+        stem = (Path(self.doc.path).stem if self.doc else "Text") + f" - {name}"
+        with wx.FileDialog(self, tr("Save the transliterated text as"),
+                           defaultDir=os.path.dirname(src) if src else "",
+                           defaultFile=stem + dict((k, e) for k, _, e in fmts)[last],
+                           wildcard="|".join(f"{d}|*{e}" for _, d, e in fmts),
+                           style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as d:
+            d.SetFilterIndex(keys.index(last))
+            if d.ShowModal() != wx.ID_OK:
+                return
+            path, fmt = d.GetPath(), keys[d.GetFilterIndex()]
+        want = dict((k, e) for k, _, e in fmts)[fmt]
+        if exporters.format_for_path(path, "") != fmt:
+            path += want
+        if self.doc and os.path.normcase(os.path.abspath(path)) == \
+                os.path.normcase(os.path.abspath(self.doc.path)):
+            wx.MessageBox("Choose another name: this is the document's own file.",
+                          "Transliterate", wx.ICON_INFORMATION, self)
+            return
+        title = self.doc.title if self.doc else stem
+        try:
+            with wx.BusyCursor():
+                exporters.export(blocks, path, fmt, title, self.config, notes=notes)
+        except Exception as exc:  # noqa: BLE001
+            log.exception("saving the transliteration failed")
+            wx.MessageBox(f"Could not save {os.path.basename(path)}:\n{exc}", APP_NAME,
+                          wx.ICON_ERROR, self)
+            return
+        self.announce(f"Saved {os.path.basename(path)}")
 
     def on_properties(self, evt):
         if not self.doc:
@@ -3190,7 +3759,7 @@ class MainFrame(wx.Frame):
     # ==================================================================
     def on_manual(self, evt):
         if MANUAL.exists():
-            os.startfile(str(MANUAL))
+            open_file(str(MANUAL))
         else:
             wx.MessageBox(f"The manual was not found at {MANUAL}", APP_NAME, wx.ICON_WARNING, self)
 
@@ -3203,7 +3772,8 @@ class MainFrame(wx.Frame):
             lines.append(f"  {accel:<22} {name}")
         lines += ["", "In the editor", "  Ctrl+Up / Ctrl+Down    previous / next paragraph",
                   "  Escape                 stop reading aloud, or stop recognition",
-                  "  Applications key       context menu (search, define, translate)"]
+                  "  Applications key       menu for the text at the cursor (copy, search, read, format)",
+                  "", "In lists", "  Applications key       menu for the selected line"]
         TextInfoDialog(self, "Keyboard shortcuts", "\n".join(lines), size=(640, 600)).ShowModal()
 
     def on_feedback(self, evt):
@@ -3266,15 +3836,18 @@ class MainFrame(wx.Frame):
     def _offer_update(self, rel, automatic: bool = False):
         if not self:
             return
-        if automatic and wx.GetActiveWindow() not in (None, self):
-            wx.CallLater(30000, self._offer_update, rel, True)   # a dialog is open: wait for it
+        if automatic and not (self.IsActive() and wx.GetApp().IsActive()):
+            # another program is in front, or one of our dialogs is open: offer it when the
+            # user is back in this window (shown now, it could not take the focus and the
+            # window would be locked behind it)
+            self._when_back(self._offer_update, rel, True, attention=False)
             return
         dlg = UpdateDialog(self, rel, APP_VERSION)
         dlg.ShowModal()
         choice = dlg.choice
         dlg.Destroy()
         if choice == "page":
-            webbrowser.open(rel.page)
+            open_url(rel.page)
         elif choice == "skip":
             self.config["general"]["skip_update_version"] = rel.version
             self.config.save()
@@ -3294,7 +3867,7 @@ class MainFrame(wx.Frame):
             log.warning("update download failed: %s", exc)
             if wx.MessageBox(f"{exc}\n\nOpen the release page in your web browser instead?",
                              "Download update", wx.YES_NO | wx.ICON_ERROR, self) == wx.YES:
-                webbrowser.open(rel.page)
+                open_url(rel.page)
             return
         if wx.MessageBox(f"The setup of Sharada Reader {rel.version} is saved as {path}.\n\n"
                          "Close Sharada Reader and start the setup now?", "Download update",
@@ -3302,7 +3875,7 @@ class MainFrame(wx.Frame):
             self.announce("The setup is in your Downloads folder")
             return
         try:
-            os.startfile(str(path))
+            open_file(str(path))
         except OSError as exc:
             wx.MessageBox(f"The setup could not be started: {exc}", "Download update",
                           wx.ICON_ERROR, self)

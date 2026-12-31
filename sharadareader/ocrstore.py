@@ -7,8 +7,13 @@ pages are there at once, and a paused job remembers the pages it still had to re
 
 <local data>\\ocr-results\\<key>\\
     state.json      {"name", "size", "pages", "queue": [page indices still to read],
-                     "updated": time}
-    p00012.json     the blocks of page 13
+                     "updated": time, "checked": [pages the reader has corrected],
+                     "correct_at": page where correcting stopped (absent: none)}
+    p00012.json     the blocks of page 13 (with the reader's corrections, once corrected)
+
+Correcting the recognised text beside the page image works the same way: every corrected page
+is written here when the reader leaves it, with the pages marked as corrected and the page
+where correcting stopped, so it can go on there after the book is closed and opened again.
 """
 from __future__ import annotations
 
@@ -98,7 +103,7 @@ class BookStore:
             _write_json(self.dir / f"p{index:05d}.json", [_block_to_json(b) for b in blocks])
             state = self.state()
             queue = [i for i in state.get("queue", []) if i != index]
-            self._write_state(queue)
+            self._write_state(queue=queue)
         except OSError:
             log.debug("could not save OCR of page %d", index + 1, exc_info=True)
 
@@ -126,21 +131,41 @@ class BookStore:
         except (OSError, ValueError):
             return {}
 
-    def _write_state(self, queue: list[int]) -> None:
-        _write_json(self.dir / "state.json", {
-            "name": self.name, "pages": self.page_count, "updated": time.time(),
-            "queue": [int(i) for i in queue if 0 <= int(i) < self.page_count]})
+    def _write_state(self, **changes) -> None:
+        """Write state.json with `changes` (queue, checked, correct_at); the rest is kept."""
+        state = self.state()
+        state.update(changes)
+        out = {"name": self.name, "pages": self.page_count, "updated": time.time(),
+               "queue": self._pages_in(state.get("queue"))}
+        checked = self._pages_in(state.get("checked"))
+        if checked:
+            out["checked"] = sorted(set(checked))
+        at = state.get("correct_at")
+        if isinstance(at, int) and 0 <= at < self.page_count:
+            out["correct_at"] = at
+        _write_json(self.dir / "state.json", out)
+
+    def _pages_in(self, values) -> list[int]:
+        out = []
+        for i in values or []:
+            try:
+                i = int(i)
+            except (TypeError, ValueError):
+                continue
+            if 0 <= i < self.page_count:
+                out.append(i)
+        return out
 
     def paused(self) -> list[int]:
         """The pages a paused job still had to recognise (empty: nothing paused)."""
-        return [int(i) for i in self.state().get("queue", []) if 0 <= int(i) < self.page_count]
+        return self._pages_in(self.state().get("queue"))
 
     def pause(self, queue: list[int]) -> None:
         if not self.ok:
             return
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
-            self._write_state(queue)
+            self._write_state(queue=list(queue))
         except OSError:
             log.debug("could not save the paused OCR", exc_info=True)
 
@@ -148,16 +173,49 @@ class BookStore:
         """The book was opened: keep its saved OCR (see tidy)."""
         if self.ok and (self.dir / "state.json").is_file():
             try:
-                self._write_state(self.paused())
+                self._write_state()
             except OSError:
                 pass
 
     def clear_pause(self) -> None:
         if self.ok and self.paused():
             try:
-                self._write_state([])
+                self._write_state(queue=[])
             except OSError:
                 pass
+
+    # -------------------------------------------------------------- correcting
+    def checked(self) -> set[int]:
+        """The pages the reader has marked as corrected."""
+        return set(self._pages_in(self.state().get("checked")))
+
+    def set_checked(self, index: int, done: bool = True) -> None:
+        if not self.ok:
+            return
+        pages = self.checked()
+        if done:
+            pages.add(index)
+        else:
+            pages.discard(index)
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            self._write_state(checked=sorted(pages))
+        except OSError:
+            log.debug("could not save the corrected pages", exc_info=True)
+
+    def correcting_at(self) -> int | None:
+        """The page where correcting stopped (None: it was not stopped part way)."""
+        at = self.state().get("correct_at")
+        return at if isinstance(at, int) and 0 <= at < self.page_count else None
+
+    def set_correcting_at(self, index: int | None) -> None:
+        if not self.ok:
+            return
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            self._write_state(correct_at=index)
+        except OSError:
+            log.debug("could not save where correcting stopped", exc_info=True)
 
     def forget(self) -> None:
         """Remove everything saved for this book."""

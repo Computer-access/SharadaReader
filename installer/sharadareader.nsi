@@ -129,6 +129,40 @@ Function RemoveOldVersions
     !insertmacro REMOVE_OLD HKLM "Pathaka" "Pathaka.exe" pathaka_all
   ${EndIf}
 FunctionEnd
+
+; Right-click menu of File Explorer: "Convert with Sharada Reader" and a submenu of formats.
+; On Windows 11 it is under "Show more options" (Shift+F10 or the Applications key).
+!define CONVERT_MENU "SharadaReader.ConvertMenu"
+!macro CONVERT_TO key label
+  WriteRegStr SHCTX "${CLASSES}\${CONVERT_MENU}\shell\${key}" "MUIVerb" "${label}"
+  WriteRegStr SHCTX "${CLASSES}\${CONVERT_MENU}\shell\${key}\command" "" '"$INSTDIR\${EXE}" --convert-to ${key} "%1"'
+!macroend
+!macro CONVERT_FROM ext
+  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\shell\SharadaReader.Convert" "MUIVerb" "Convert with ${APP}"
+  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\shell\SharadaReader.Convert" "Icon" "$INSTDIR\${EXE},0"
+  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\shell\SharadaReader.Convert" "ExtendedSubCommandsKey" "${CONVERT_MENU}"
+!macroend
+!macro UN_CONVERT_FROM ext
+  DeleteRegKey SHCTX "${CLASSES}\SystemFileAssociations\${ext}\shell\SharadaReader.Convert"
+!macroend
+!macro CONVERT_EXTENSIONS do
+  !insertmacro ${do} ".docx"
+  !insertmacro ${do} ".odt"
+  !insertmacro ${do} ".rtf"
+  !insertmacro ${do} ".txt"
+  !insertmacro ${do} ".md"
+  !insertmacro ${do} ".markdown"
+  !insertmacro ${do} ".html"
+  !insertmacro ${do} ".htm"
+  !insertmacro ${do} ".tex"
+  !insertmacro ${do} ".latex"
+  !insertmacro ${do} ".epub"
+  !insertmacro ${do} ".rst"
+  !insertmacro ${do} ".org"
+  !insertmacro ${do} ".typ"
+  !insertmacro ${do} ".pdf"
+!macroend
+
 Section "${APP} (required)" SecApp
   SectionIn RO
   !insertmacro CHECK_NOT_RUNNING "$INSTDIR\${EXE}" inst
@@ -136,6 +170,9 @@ Section "${APP} (required)" SecApp
   SetOutPath "$INSTDIR"
   ; remove the program files of an older version (settings and downloaded languages stay)
   RMDir /r "$INSTDIR\_internal"
+  RMDir /r "$INSTDIR\pandoc"                   ; put back by its section when chosen
+  !insertmacro CONVERT_EXTENSIONS UN_CONVERT_FROM   ; the same for the right-click menu
+  DeleteRegKey SHCTX "${CLASSES}\${CONVERT_MENU}"
   File "${DIST}\${EXE}"
   File /r "${DIST}\_internal"
   SetOutPath "$INSTDIR\docs"
@@ -202,61 +239,39 @@ SectionEnd
 
 !if /FileExists "${DATA}\liblouis\liblouis.dll"
 Section "Braille translator (liblouis)" SecBraille
+  SectionIn RO
   SetOutPath "$INSTDIR\data\liblouis"
   RMDir /r "$INSTDIR\data\liblouis\tables"
   File "${DATA}\liblouis\liblouis.dll"
+  File /nonfatal "${DATA}\liblouis\VERSION.txt"
   File "/oname=README.txt" "liblouis-README.txt"
   SetOutPath "$INSTDIR\data\liblouis\tables"
   File /r "${DATA}\liblouis\tables\*.*"
 SectionEnd
 !endif
 
-; "Convert with Sharada Reader" in the Explorer menu of text files (needs Pandoc on the computer).
-; On Windows 11 it is under "Show more options" (Shift+F10 shows it at once).
-!define CONVKEY "shell\SharadaReader.Convert"
-!macro CONV_ITEM ext n key label
-  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}\shell\${n}${key}" "MUIVerb" "${label}"
-  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}\shell\${n}${key}\command" "" '"$INSTDIR\${EXE}" --convert-to ${key} "%1"'
-!macroend
-!macro CONV_MENU ext own
-  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}" "MUIVerb" "Convert with ${APP}"
-  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}" "SubCommands" ""
-  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}" "Icon" "$INSTDIR\${EXE},0"
-  !if "${own}" != "txt"
-    !insertmacro CONV_ITEM ${ext} 1 txt "To plain text (.txt)"
-  !endif
-  !if "${own}" != "docx"
-    !insertmacro CONV_ITEM ${ext} 2 docx "To Word document (.docx)"
-  !endif
-  !if "${own}" != "rtf"
-    !insertmacro CONV_ITEM ${ext} 3 rtf "To Rich Text Format (.rtf)"
-  !endif
-  !if "${own}" != "odt"
-    !insertmacro CONV_ITEM ${ext} 4 odt "To OpenDocument text (.odt)"
-  !endif
-  !if "${own}" != "html"
-    !insertmacro CONV_ITEM ${ext} 5 html "To web page (.html)"
-  !endif
-  !if "${own}" != "md"
-    !insertmacro CONV_ITEM ${ext} 6 md "To Markdown (.md)"
-  !endif
-  !if "${own}" != "tex"
-    !insertmacro CONV_ITEM ${ext} 7 tex "To LaTeX (.tex)"
-  !endif
-  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}\shell\9more" "MUIVerb" "Other formats and options..."
-  WriteRegStr SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}\shell\9more\command" "" '"$INSTDIR\${EXE}" --convert "%1"'
-!macroend
-Section "Convert with Pandoc in the Explorer menu" SecConvert
-  !insertmacro CONV_MENU ".docx" docx
-  !insertmacro CONV_MENU ".odt" odt
-  !insertmacro CONV_MENU ".rtf" rtf
-  !insertmacro CONV_MENU ".txt" txt
-  !insertmacro CONV_MENU ".md" md
-  !insertmacro CONV_MENU ".html" html
-  !insertmacro CONV_MENU ".htm" html
-  !insertmacro CONV_MENU ".tex" tex
-  !insertmacro CONV_MENU ".epub" epub
-  !insertmacro CONV_MENU ".rst" rst
+!if /FileExists "${DATA}\pandoc\pandoc.exe"
+Section "Pandoc (convert files)" SecPandoc
+  SetOutPath "$INSTDIR\pandoc"
+  File "${DATA}\pandoc\pandoc.exe"
+  File /nonfatal "${DATA}\pandoc\COPYRIGHT.txt"
+  File /nonfatal "${DATA}\pandoc\COPYING.rtf"
+SectionEnd
+!endif
+
+Section "Convert files from the right-click menu" SecConvert
+  !insertmacro CONVERT_TO "docx" "To Word document (.docx)"
+  !insertmacro CONVERT_TO "txt" "To plain text (.txt)"
+  !insertmacro CONVERT_TO "rtf" "To Rich Text Format (.rtf)"
+  !insertmacro CONVERT_TO "html" "To web page (.html)"
+  !insertmacro CONVERT_TO "md" "To Markdown (.md)"
+  !insertmacro CONVERT_TO "odt" "To OpenDocument text (.odt)"
+  !insertmacro CONVERT_TO "tex" "To LaTeX (.tex)"
+  !insertmacro CONVERT_TO "epub" "To EPUB e-book (.epub)"
+  WriteRegStr SHCTX "${CLASSES}\${CONVERT_MENU}\shell\zchoose" "MUIVerb" "Choose the format and options..."
+  WriteRegDWORD SHCTX "${CLASSES}\${CONVERT_MENU}\shell\zchoose" "CommandFlags" 0x20
+  WriteRegStr SHCTX "${CLASSES}\${CONVERT_MENU}\shell\zchoose\command" "" '"$INSTDIR\${EXE}" --convert "%1"'
+  !insertmacro CONVERT_EXTENSIONS CONVERT_FROM
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 SectionEnd
 
@@ -275,7 +290,10 @@ SectionEnd
   !if /FileExists "${DATA}\liblouis\liblouis.dll"
   !insertmacro MUI_DESCRIPTION_TEXT ${SecBraille} "Save documents as braille (BRF): Bharati braille for Indian languages and Unified English Braille."
   !endif
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecConvert} "Convert with ${APP} in the menu of Word, text, RTF, LaTeX, Markdown and HTML files: to another format with Pandoc (Pandoc must be installed)."
+  !if /FileExists "${DATA}\pandoc\pandoc.exe"
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecPandoc} "Pandoc (pandoc.org, GPL), the program that converts files from one format into another. Without it, ${APP} offers to download pandoc when you first convert a file."
+  !endif
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecConvert} "Convert with ${APP} in the right-click menu of Word, text, RTF, LaTeX, HTML, Markdown, EPUB and PDF files: to Word, text, RTF, HTML and more."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop} "A desktop icon. Ctrl+Alt+P starts ${APP} from anywhere."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -296,25 +314,14 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\data\Tesseract-OCR"
   RMDir /r "$INSTDIR\data\tessdata"
   RMDir /r "$INSTDIR\data\liblouis"
+  RMDir /r "$INSTDIR\data\pandoc"
+  RMDir /r "$INSTDIR\pandoc"
   RMDir "$INSTDIR\data"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
 
   DeleteRegKey SHCTX "${CLASSES}\Applications\${EXE}"
   DeleteRegKey SHCTX "${CLASSES}\SharadaReader.Document"
-  !macro UN_CONV ext
-    DeleteRegKey SHCTX "${CLASSES}\SystemFileAssociations\${ext}\${CONVKEY}"
-  !macroend
-  !insertmacro UN_CONV ".docx"
-  !insertmacro UN_CONV ".odt"
-  !insertmacro UN_CONV ".rtf"
-  !insertmacro UN_CONV ".txt"
-  !insertmacro UN_CONV ".md"
-  !insertmacro UN_CONV ".html"
-  !insertmacro UN_CONV ".htm"
-  !insertmacro UN_CONV ".tex"
-  !insertmacro UN_CONV ".epub"
-  !insertmacro UN_CONV ".rst"
   DeleteRegKey HKCU "${CLASSES}\Applications\${EXE}"
   DeleteRegKey HKCU "${CLASSES}\SharadaReader.Document"
   !macro UN_OPEN_WITH ext
@@ -337,6 +344,9 @@ Section "Uninstall"
   !insertmacro UN_OPEN_WITH ".gif"
   !insertmacro UN_OPEN_WITH ".webp"
   !insertmacro UN_OPEN_WITH ".avif"
+  !insertmacro CONVERT_EXTENSIONS UN_CONVERT_FROM
+  DeleteRegKey SHCTX "${CLASSES}\${CONVERT_MENU}"
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
   DeleteRegKey SHCTX "Software\Microsoft\Windows\CurrentVersion\App Paths\${EXE}"
   DeleteRegKey SHCTX "${UNINST_KEY}"
   DeleteRegKey SHCTX "Software\SharadaReader"

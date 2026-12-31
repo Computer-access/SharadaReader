@@ -12,7 +12,7 @@ from pathlib import Path
 
 APP_NAME = "Sharada Reader"           # shown to the user
 APP_ID = "SharadaReader"              # folders, files, registry
-APP_VERSION = "4.6.0"                 # raise with every change: new feature = minor, fix = patch; a release tag must be v + this
+APP_VERSION = "5.2.0"                 # raise with every change: new feature = minor, fix = patch; a release tag must be v + this
 APP_TAGLINE = "Accessible document reader"
 # settings folders of the earlier names: Pathaka (1.1-1.2) and Odu Reader (1.0)
 OLD_APP_FOLDERS = ("Pathaka", "OduReader")
@@ -89,6 +89,31 @@ def explorer_path(p: Path) -> Path:
             mapped = cache / sub / rel
             return mapped if mapped.exists() else p
     return p
+
+
+def allow_foreground():
+    """Let the program Sharada Reader is about to open (a browser, Explorer, the manual, a saved
+    file) come to the front. Windows otherwise may open it behind Sharada Reader's window, where
+    a keyboard user does not find it."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(-1)      # ASFW_ANY
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def open_file(target) -> None:
+    """Open a file or folder with its program (os.startfile), in front."""
+    allow_foreground()
+    os.startfile(str(target))
+
+
+def open_url(url: str) -> bool:
+    """Open a web page in the browser, in front."""
+    import webbrowser
+    allow_foreground()
+    return webbrowser.open(url)
 
 
 FROZEN = bool(getattr(sys, "frozen", False))      # installed build (PyInstaller)
@@ -171,7 +196,6 @@ DEFAULTS: dict = {
         "clean_ocr_text": True,
         "language": "en",
         "ui_language": "en",        # interface: en | kn (Kannada) | hi (Hindi); needs a restart
-        "document_view": True,      # Word, RTF, HTML, Markdown: the document view (like Word)
         "keep_line_breaks": True,   # show the lines of a document as they are in the file
         "file_types": [],           # file groups Sharada Reader opens; [] = all (see importers.FILE_GROUPS)
         "check_updates": False,     # ask GitHub for a newer release at start, at most once a day
@@ -187,6 +211,7 @@ DEFAULTS: dict = {
         "show_toolbar": True,
         "wheel_turns_pages": True,  # the mouse wheel goes on to the next / previous page
         "announce_page_changes": True,
+        "page_image_beside_text": False,  # the page of a PDF or image shown next to its text
     },
     "speech": {
         "self_voicing": False,      # speak announcements with SAPI
@@ -240,15 +265,6 @@ DEFAULTS: dict = {
         "engine": "Google",
         "custom_template": "",
     },
-    "tools": {
-        "pandoc_path": "",          # pandoc.exe; "" = find it (PATH, then the usual folders)
-        "convert_to": "docx",       # the last format chosen in Convert file with Pandoc
-        "convert_folder": "",       # "" = the folder of the file
-        "convert_open": False,      # open the new file in Sharada Reader afterwards
-        "translit_from": "auto",    # translit.AUTO, a script or a Roman scheme
-        "translit_to": "iso",
-        "translit_digits": False,   # write 0-9 instead of the script's own digits
-    },
     "export": {
         "include_page_breaks": True,
         "docx_font": "Calibri",
@@ -275,7 +291,7 @@ DEFAULTS: dict = {
         "camera_folder": "",        # where camera scans are kept; "" = Documents\Sharada Reader\Camera scans
     },
     "audio_export": {               # Save as audio and Save as DAISY book
-        "synth": "sapi",            # sapi (Windows voices) | onecore (voices of Narrator) | espeak (eSpeak NG)
+        "synth": "sapi",            # onecore | sapi | espeak | online: ibm_tts | gemini_tts | google_tts | azure_tts | sarvam_tts | elevenlabs
         "voices": {},               # synthesizer -> voice; "" = a voice for each paragraph's language
         "rate": None,               # -10..10; None = the speech rate of Preferences, Speech
         "volume": None,             # 0..100; None = the volume of Preferences, Speech
@@ -286,6 +302,10 @@ DEFAULTS: dict = {
         "pause": 0.35,              # seconds of silence after a paragraph
         "heading_pause": 0.8,       # seconds of silence after a heading
         "espeak_path": "",          # espeak-ng.exe when it is not in the usual folder
+        "online_keys": {},          # online voice service -> API key, stored protected (DPAPI)
+        "online_models": {},        # online voice service -> model ("" = online_tts default)
+        "azure_tts_region": "",     # Azure Speech: region (centralindia) or https:// resource endpoint
+        "online_regions": {},       # the same for other services: IBM Watson's service URL or region
         # Save text to audio
         "scope": "all",             # all | page | range | selection
         "audio_split": "whole",     # a key of audiobook.AUDIO_SPLITS
@@ -321,12 +341,13 @@ DEFAULTS: dict = {
         "height": 25,               # lines per page (0 = no braille pages)
         "page_numbers": "bottom",   # braille page number: bottom | top | none
         "first_page": 1,
-        "print_pages": "both",      # both | line | top | none
+        "print_pages": "both",      # both | page | line | top | none
         "headings": "bana",         # bana | centred | source
         "para_cell": 3,             # paragraphs start in cell 3
         "runover_cell": 1,
         "blank_paragraphs": False,
         "line_breaks": True,        # keep verse lines (cell 1, runover cell 3)
+        "no_space_before_danda": True,  # "रामः ।" -> "रामः।" in braille
         "tables_layout": "columns", # columns | linear
         "emphasis": False,          # bold / italic / underline indicators
         "lower_case": False,        # BRF letters: upper case (usual) or lower case
@@ -334,6 +355,19 @@ DEFAULTS: dict = {
     },
     "feedback": {
         "email": "",
+    },
+    "convert": {                    # File, Convert file (pandoc)
+        "format": "docx",           # a key of convert.OUTPUTS
+        "folder": "",               # where converted files go; "" = next to the file
+        "pandoc": "",               # pandoc.exe chosen by the user; "" = found by itself
+        "translit": "",             # transliterate into this script on the way; "" = no
+        "open_after": False,        # open the converted file with its program
+    },
+    "translit": {                   # Tools, Transliterate
+        "scope": "selection",       # selection | page | document | typed
+        "source": "auto",           # auto or a key of translit.SCRIPTS / translit.ROMAN
+        "target": "devanagari",
+        "digits": False,            # also 0-9 as the script's own digits
     },
 }
 

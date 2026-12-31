@@ -6,16 +6,17 @@ import logging
 import os
 import subprocess
 import threading
-import webbrowser
 from dataclasses import dataclass, field
 from typing import Callable
 
 import wx
 
+from . import ctxmenu
 from . import ocr as ocr_pkg
 from pathlib import Path
 
-from .config import APP_NAME, data_dirs, explorer_path, is_packaged, tessdata_dir
+from .config import (APP_NAME, data_dirs, explorer_path, is_packaged, open_file, open_url,
+                     tessdata_dir)
 from .editor import THEMES
 from .i18n import tr
 from .ocr import chrome_ocr, google_vision, tesseract
@@ -227,8 +228,10 @@ class TextInfoDialog(wx.Dialog):
         row.Add(close, 0, wx.ALL, 4)
         s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 6)
         self.SetSizer(s)
-        copy.Bind(wx.EVT_BUTTON, lambda e: _to_clipboard(text))
+        copy.Bind(wx.EVT_BUTTON, lambda e: to_clipboard(text))
         close.Bind(wx.EVT_BUTTON, lambda e: self.EndModal(wx.ID_CLOSE))
+        ctxmenu.forText(self.text, to_clipboard,
+                        [("Close\tEsc", lambda: self.EndModal(wx.ID_CLOSE))])
         self.SetEscapeId(wx.ID_CLOSE)
         self.text.SetFocus()
         self.CentreOnParent()
@@ -264,6 +267,8 @@ class UpdateDialog(wx.Dialog):
         row.Add(close, 0, wx.ALL, 4)
         s.Add(row, 0, wx.ALIGN_RIGHT | wx.ALL, 6)
         self.SetSizer(s)
+        ctxmenu.forText(self.text, to_clipboard, [(label, lambda c=choice: self._end(c))
+                                                  for choice, label in buttons])
         self.SetEscapeId(wx.ID_CLOSE)
         self.text.SetFocus()
         self.CentreOnParent()
@@ -273,7 +278,7 @@ class UpdateDialog(wx.Dialog):
         self.EndModal(wx.ID_OK)
 
 
-def _to_clipboard(text: str) -> bool:
+def to_clipboard(text: str) -> bool:
     if wx.TheClipboard.Open():
         try:
             wx.TheClipboard.SetData(wx.TextDataObject(text))
@@ -367,6 +372,18 @@ class FindDialog(wx.Dialog):
         self.EndModal(evt.GetId())
 
 
+def _line_menu(dlg, box, on_delete=None) -> list:
+    """The menu of a list whose Enter goes to the place of the line."""
+    chosen = box.GetSelection() != wx.NOT_FOUND
+    menu = [("&Go to\tEnter", lambda: dlg.EndModal(wx.ID_OK), chosen)]
+    if on_delete:
+        menu.append(("&Delete", on_delete, chosen))
+    return menu + [None,
+                   ("Copy this &line", lambda: to_clipboard(box.GetStringSelection()), chosen),
+                   ("Copy &all the lines", lambda: to_clipboard("\n".join(box.GetStrings())),
+                    box.GetCount() > 0)]
+
+
 class ChoiceListDialog(wx.Dialog):
     """A list of items (find results, bookmarks...) - Enter opens the item."""
 
@@ -380,11 +397,12 @@ class ChoiceListDialog(wx.Dialog):
         row = wx.BoxSizer(wx.HORIZONTAL)
         go = wx.Button(self, wx.ID_OK, "&Go to")
         row.Add(go, 0, wx.ALL, 3)
+        on_delete = None
         if delete_cb:
             dl = wx.Button(self, label="&Delete")
             row.Add(dl, 0, wx.ALL, 3)
 
-            def on_delete(e):
+            def on_delete(e=None):
                 i = self.list.GetSelection()
                 if i != wx.NOT_FOUND:
                     delete_cb(i)
@@ -399,6 +417,7 @@ class ChoiceListDialog(wx.Dialog):
         if items:
             self.list.SetSelection(0)
         self.list.Bind(wx.EVT_LISTBOX_DCLICK, lambda e: self.EndModal(wx.ID_OK))
+        ctxmenu.bind(self.list, lambda: _line_menu(self, self.list, on_delete))
         self.list.SetFocus()
         self.CentreOnParent()
 
@@ -445,6 +464,7 @@ class ElementsDialog(wx.Dialog):
         self.whole.Bind(wx.EVT_CHECKBOX, lambda e: self.reload())
         self.filter.Bind(wx.EVT_TEXT, lambda e: self.apply_filter())
         self.list.Bind(wx.EVT_LISTBOX_DCLICK, lambda e: self.EndModal(wx.ID_OK))
+        ctxmenu.bind(self.list, lambda: _line_menu(self, self.list) if self.shown else [])
         self.reload()
         self.list.SetFocus()
         self.CentreOnParent()
@@ -676,6 +696,7 @@ class OcrConfigDialog(wx.Dialog):
                                          choices=[tesseract.LANGUAGES[c] for c in self._lang_codes])
         s.Add(self.l_several_label, 0, wx.LEFT | wx.RIGHT | wx.TOP, 6)
         s.Add(self.l_several, 0, wx.EXPAND | wx.ALL, 6)
+        ctxmenu.forTicks(self.l_several)
         self.l_status = wx.TextCtrl(p, style=wx.TE_READONLY | wx.TE_MULTILINE | wx.BORDER_NONE,
                                     size=(-1, 46))
         self.l_status.SetName("Language data")
@@ -828,7 +849,7 @@ class OcrConfigDialog(wx.Dialog):
         psm = int(self.o.get("psm", 3))
         self.t_psm.SetSelection(psm_keys.index(psm) if psm in psm_keys else 1)
         folder = wx.Button(p, label="Open language data f&older")
-        folder.Bind(wx.EVT_BUTTON, lambda e: os.startfile(str(explorer_path(tessdata_dir()))))
+        folder.Bind(wx.EVT_BUTTON, lambda e: open_file(str(explorer_path(tessdata_dir()))))
         s.Add(folder, 0, wx.ALL, 6)
         p.SetSizer(s)
         self.t_scripts.Bind(wx.EVT_CHECKBOX, lambda e: self._t_refresh())
@@ -902,7 +923,7 @@ class OcrConfigDialog(wx.Dialog):
                 "Studio (free to start); page images are sent to Google. The key is stored "
                 "encrypted.", "gemini_api_key",
             lambda e: self._cloud_test("gemini", self.gm_key, "Gemini"),
-            [("&Get a key (browser)", lambda e: webbrowser.open(cloud.GEMINI_KEY_URL))])
+            [("&Get a key (browser)", lambda e: open_url(cloud.GEMINI_KEY_URL))])
         self.gm_model = add_field(p, s, "&Model (empty = automatic: the newest Flash model):",
                                   lambda: wx.TextCtrl(p, value=self.o.get("gemini_model", "")))
         b = wx.Button(p, label="&Choose a model...")
@@ -931,6 +952,7 @@ class OcrConfigDialog(wx.Dialog):
                                    "Choose a model", choices) as d:
             cur = self.gm_model.GetValue().strip()
             d.SetSelection(choices.index(cur) if cur in choices else 0)
+            ctxmenu.forChoices(d, to_clipboard)
             if d.ShowModal() == wx.ID_OK:
                 i = d.GetSelection()
                 self.gm_model.SetValue("" if i == 0 else choices[i])
@@ -943,7 +965,7 @@ class OcrConfigDialog(wx.Dialog):
                 "document language is taken from the Tesseract page (Document language). The key "
                 "is stored encrypted.", "sarvam_api_key",
             lambda e: self._cloud_test("sarvam", self.sv_key, "Sarvam AI"),
-            [("&Get a key (browser)", lambda e: webbrowser.open(cloud.SARVAM_KEY_URL))])
+            [("&Get a key (browser)", lambda e: open_url(cloud.SARVAM_KEY_URL))])
         p.SetSizer(s)
         return p
 
@@ -954,7 +976,7 @@ class OcrConfigDialog(wx.Dialog):
                 "handwritten text, also in Indian languages. Needs an Anthropic API key (paid per "
                 "page); page images are sent to Anthropic. The key is stored encrypted.",
             "claude_api_key", lambda e: self._cloud_test("claude", self.cl_key, "Claude"),
-            [("&Get a key (browser)", lambda e: webbrowser.open(cloud.CLAUDE_KEY_URL))])
+            [("&Get a key (browser)", lambda e: open_url(cloud.CLAUDE_KEY_URL))])
         self.cl_model = add_field(p, s, f"&Model (empty = {cloud.CLAUDE_DEFAULT_MODEL}):",
                                   lambda: wx.TextCtrl(p, value=self.o.get("claude_model", "")))
         p.SetSizer(s)
@@ -969,7 +991,7 @@ class OcrConfigDialog(wx.Dialog):
                 "made, open it in the Azure portal: Resource Management, Keys and Endpoint lists KEY 1 "
                 "and the Endpoint. Paste both here. The key is stored encrypted.",
             "azure_api_key", lambda e: self._cloud_test("azure", self.az_key, "Azure"),
-            [("&Create a resource (browser)", lambda e: webbrowser.open(cloud.AZURE_KEY_URL))])
+            [("&Create a resource (browser)", lambda e: open_url(cloud.AZURE_KEY_URL))])
         self.az_endpoint = add_field(p, s, "&Endpoint (https://<name>.cognitiveservices.azure.com):",
                                      lambda: wx.TextCtrl(p, value=self.o.get("azure_endpoint", "")))
         p.SetSizer(s)
@@ -1013,8 +1035,8 @@ class OcrConfigDialog(wx.Dialog):
         self.g_feature.SetSelection(1 if self.o.get("google_feature") == "TEXT_DETECTION" else 0)
         row = wx.BoxSizer(wx.HORIZONTAL)
         for label, fn in (("&Test key", self._g_test),
-                          ("&Enable Vision API (browser)", lambda e: webbrowser.open(google_vision.CONSOLE_URL)),
-                          ("Create API &key (browser)", lambda e: webbrowser.open(google_vision.CREDENTIALS_URL))):
+                          ("&Enable Vision API (browser)", lambda e: open_url(google_vision.CONSOLE_URL)),
+                          ("Create API &key (browser)", lambda e: open_url(google_vision.CREDENTIALS_URL))):
             b = wx.Button(p, label=label)
             b.Bind(wx.EVT_BUTTON, fn)
             row.Add(b, 0, wx.ALL, 3)
@@ -1211,6 +1233,7 @@ class LanguagesDialog(wx.Dialog):
                                        "to remove):",
                               lambda: wx.CheckListBox(self, choices=labels, size=(-1, 380)))
         self.list.SetCheckedItems([i for i, c in enumerate(self.codes) if self._have(c)])
+        ctxmenu.forTicks(self.list)
         std_buttons(self, s)
         self.SetSizer(s)
         self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
@@ -1335,7 +1358,7 @@ def download_tesseract(parent) -> bool:
         log.exception("Tesseract download failed")
         if wx.MessageBox(f"Download failed: {exc}\n\nOpen the download page in your browser?",
                          "Download Tesseract", wx.YES_NO | wx.ICON_ERROR, parent) == wx.YES:
-            webbrowser.open(tesseract.INSTALLER_WIKI)
+            open_url(tesseract.INSTALLER_WIKI)
         return False
     if not done:
         wx.MessageBox(f"Tesseract was downloaded to\n{path}\nbut could not be installed. Run that "
@@ -1467,8 +1490,6 @@ class PreferencesDialog(wx.Dialog):
         self.restore = self._check(p, ps, "&Reopen documents at the last read page", g["restore_position"])
         self.keep_lines = self._check(p, ps, "Keep the line &breaks of the document (show its "
                                       "lines one below the other)", g.get("keep_line_breaks", True))
-        self.doc_view = self._check(p, ps, "Open Word, RTF, HTML and Markdown files in the "
-                                    "document &view (like Word)", g.get("document_view", True))
         self.tables = self._check(p, ps, "Detect &tables in PDF pages (slower)", g["detect_pdf_tables"])
         self.announce = self._check(p, ps, "&Announce page changes", v["announce_page_changes"])
         self.arrow_turn = self._check(p, ps, "Arrow &keys turn pages at the end of a page",
@@ -1615,8 +1636,12 @@ class PreferencesDialog(wx.Dialog):
             "menu only for the chosen types.")), 0, wx.ALL | wx.EXPAND, 6)
         row = wx.BoxSizer(wx.HORIZONTAL)
         b = wx.Button(p, label="&All types")
-        b.Bind(wx.EVT_BUTTON, lambda e: [self.types.Check(i, True)
-                                          for i in range(len(self._groups))])
+
+        def all_types(e=None):
+            for i in range(len(self._groups)):
+                self.types.Check(i, True)
+        b.Bind(wx.EVT_BUTTON, all_types)
+        ctxmenu.forTicks(self.types, [("&All types", all_types)])
         row.Add(b, 0, wx.RIGHT, 6)
         b = wx.Button(p, label="Windows &default apps...")
         b.SetToolTip("Choose the program that opens a file type when it is double-clicked")
@@ -1684,7 +1709,6 @@ class PreferencesDialog(wx.Dialog):
             from . import associations
             associations.sync(types)
         g["keep_line_breaks"] = self.keep_lines.GetValue()
-        g["document_view"] = self.doc_view.GetValue()
         g["detect_pdf_tables"] = self.tables.GetValue()
         g["page_chars"] = self.page_chars.GetValue()
         g["recent_max"] = self.recent.GetValue()
@@ -1914,8 +1938,14 @@ class SpeechFileDialog(wx.Dialog):
         ps = wx.BoxSizer(wx.VERTICAL)
         self._synths = ab.available_synths(a) or ["sapi"]
         self.synth = add_field(p, ps, "S&ynthesizer:", lambda: wx.Choice(
-            p, choices=[ab.SYNTHS[k] for k in self._synths]))
-        self._select(self.synth, self._synths, a.get("synth", "sapi"))
+            p, choices=[self._synth_title(k) for k in self._synths]))
+        self._select(self.synth, self._synths, a.get("synth", "sapi"), "sapi")
+        # the button comes right after the list: one Tab from a service without a key
+        self.configure = wx.Button(p, label="Configure API &key...")
+        ps.Add(self.configure, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 6)
+        self.configure.Bind(wx.EVT_BUTTON, self._configure)
+        self.about = add_field(p, ps, "A&bout this synthesizer:", lambda: wx.TextCtrl(
+            p, style=wx.TE_MULTILINE | wx.TE_READONLY, size=(-1, 70)))
         self.voice = add_field(p, ps, "&Voice:", lambda: wx.Choice(p, choices=[]))
         self.variant = add_field(p, ps, "Voice varia&nt (eSpeak NG):", lambda: wx.Choice(p, choices=[]))
         rate = a.get("rate")
@@ -1937,6 +1967,58 @@ class SpeechFileDialog(wx.Dialog):
         self.voice.Bind(wx.EVT_CHOICE, lambda e: self._keep_voice())
         self.rate.Bind(wx.EVT_SLIDER, lambda e: self._update())
         self.sample.Bind(wx.EVT_BUTTON, self._listen)
+
+    def _synth_title(self, key: str) -> str:
+        """The name in the Synthesizer list. A service that is not ready says so in its own name, so
+        every screen reader reads it as soon as the focus or an arrow key comes to it."""
+        from . import online_tts
+        missing = online_tts.missing_setup(self.config, key)
+        return tr(self.ab.SYNTHS[key]) + (f", {tr(missing)}" if missing else "")
+
+    def _provider(self):
+        from . import online_tts
+        return online_tts.PROVIDERS.get(self._synth_key())
+
+    def _show_synth(self):
+        """What the chosen synthesizer is; the Configure button for the online services."""
+        p = self._provider()
+        self.about.ChangeValue(tr(p.info) if p else tr(
+            "This synthesizer works on this computer; no text is sent anywhere."))
+        self.configure.Enable(bool(p))
+
+    def _configure(self, evt=None) -> bool:
+        """The window with the API key (and region, model) of the chosen service. What is set up there
+        is saved at once, also when this dialog is cancelled later. True when the service is ready."""
+        from . import online_tts
+        p = self._provider()
+        if not p:
+            return False
+        with VoiceServiceDialog(self, self.config, p.key) as d:
+            done = d.ShowModal() == wx.ID_OK
+        for i, k in enumerate(self._synths):            # one key can serve two (Gemini OCR and voices)
+            title = self._synth_title(k)
+            if self.synth.GetString(i) != title:
+                chosen = self.synth.GetSelection()
+                self.synth.SetString(i, title)
+                self.synth.SetSelection(chosen)
+        ready = not online_tts.missing_setup(self.config, p.key)
+        if done:
+            self._fill_voices()
+        (self.voice if done and ready else self.configure).SetFocus()
+        return ready
+
+    def _ask_configure(self) -> bool:
+        """The chosen service has no key (or no region) yet: offers to add it now. True when it is
+        ready."""
+        from . import online_tts
+        p = self._provider()
+        missing = tr(online_tts.missing_setup(self.config, p.key))
+        self._show_page_of(self.configure)
+        if wx.MessageBox(tr("{service}: {missing}. Configure it now?").format(
+                service=p.service, missing=missing), APP_NAME, wx.YES_NO | wx.ICON_QUESTION, self) != wx.YES:
+            self.configure.SetFocus()
+            return False
+        return self._configure()
 
     def _format_fields(self, p, ps, a):
         ab = self.ab
@@ -1976,10 +2058,9 @@ class SpeechFileDialog(wx.Dialog):
         self.pattern = add_field(p, ps, "File &names (choose or type a pattern):", lambda: wx.ComboBox(
             p, value=a.get("pattern") or patterns[0], choices=patterns, style=wx.CB_DROPDOWN))
         help_text = tr("A pattern can use:") + " " + "; ".join(f"{k} {tr(v)}" for k, v in ab.NAME_TOKENS) + "."
-        tokens = wx.TextCtrl(p, value=help_text, style=wx.TE_MULTILINE | wx.TE_READONLY | wx.BORDER_NONE,
-                             size=(-1, 40))
-        tokens.SetName(tr("What a pattern can use"))
-        ps.Add(tokens, 0, wx.EXPAND | wx.LEFT | wx.RIGHT, 6)
+        # a label before it: screen readers take the name of a field from there
+        add_field(p, ps, "What a pattern can use:", lambda: wx.TextCtrl(
+            p, value=help_text, style=wx.TE_MULTILINE | wx.TE_READONLY, size=(-1, 40)))
         row = wx.BoxSizer(wx.HORIZONTAL)
         col1, col2 = wx.BoxSizer(wx.VERTICAL), wx.BoxSizer(wx.VERTICAL)
         self._digits = [0, 1, 2, 3, 4]
@@ -2013,7 +2094,8 @@ class SpeechFileDialog(wx.Dialog):
 
     # ---------------------------------------------------------------- behaviour
     @staticmethod
-    def _select(choice, keys, value):
+    def _select(choice, keys, value, other=None):
+        value = value if value in keys else other
         choice.SetSelection(keys.index(value) if value in keys else 0)
 
     def _synth_key(self) -> str:
@@ -2021,18 +2103,27 @@ class SpeechFileDialog(wx.Dialog):
 
     def _fill_voices(self):
         """The voices of the chosen synthesizer (OneCore voices are asked from Windows: a second)."""
+        from . import online_tts
+        self._show_synth()
         key = self._synth_key()
         cfg = self.config["audio_export"]
-        with wx.BusyCursor():
-            voices = self.ab.list_voices(key, cfg)
-            variants = []
-            if key == "espeak":
-                exe = self.ab.espeak_exe(cfg.get("espeak_path", ""))
-                variants = self.ab.espeak_variants(str(exe)) if exe else []
-        self._voice_ids = [""] + [v.id for v in voices]
-        self.voice.Set([tr("Automatic (a voice for the language of each paragraph)")] +
-                       [v.name for v in voices])
         want = self.voices_of.get(key, "")
+        if online_tts.is_online(key):
+            voices = online_tts.known_voices(key)
+            if want and not any(v.id == want for v in voices):      # chosen before; not loaded yet
+                voices.insert(0, online_tts.OnlineVoice(want, tr("The chosen voice") + f" ({want})"))
+            variants = []
+        else:
+            with wx.BusyCursor():
+                voices = self.ab.list_voices(key, cfg)
+                variants = []
+                if key == "espeak":
+                    exe = self.ab.espeak_exe(cfg.get("espeak_path", ""))
+                    variants = self.ab.espeak_variants(str(exe)) if exe else []
+        auto = (tr("Automatic (the first voice of the account)") if key == "elevenlabs" else
+                tr("Automatic (a voice for the language of each paragraph)"))
+        self._voice_ids = [""] + [v.id for v in voices]
+        self.voice.Set([auto] + [v.name for v in voices])
         self.voice.SetSelection(self._voice_ids.index(want) if want in self._voice_ids else 0)
         self._variant_ids = [""] + [v.id for v in variants]
         self.variant.Set([tr("None (the voice as it is)")] + [v.name for v in variants])
@@ -2093,10 +2184,14 @@ class SpeechFileDialog(wx.Dialog):
         key = self._synth_key()
         self._keep_voice()
         vi = self.variant.GetSelection()
-        return {"synth": key, "voice": self.voices_of.get(key, ""), "rate": self.rate.GetValue(),
-                "volume": self.volume.GetValue(), "pitch": self.pitch.GetValue(),
-                "variant": self._variant_ids[vi] if key == "espeak" and 0 <= vi < len(self._variant_ids) else "",
-                "espeak_path": self.config["audio_export"].get("espeak_path", "")}
+        out = {"synth": key, "voice": self.voices_of.get(key, ""), "rate": self.rate.GetValue(),
+               "volume": self.volume.GetValue(), "pitch": self.pitch.GetValue(),
+               "variant": self._variant_ids[vi] if key == "espeak" and 0 <= vi < len(self._variant_ids) else "",
+               "espeak_path": self.config["audio_export"].get("espeak_path", "")}
+        if self._provider():
+            from . import online_tts
+            out.update(online_tts.speech_settings(self.config, key))         # the key stays encrypted
+        return out
 
     def _collect(self) -> dict:
         """The options as the controls show them (nothing is stored)."""
@@ -2140,6 +2235,10 @@ class SpeechFileDialog(wx.Dialog):
             wx.MessageBox(tr("A sample can be played only on Windows."), APP_NAME, wx.ICON_INFORMATION, self)
             return
         import tempfile
+        from . import online_tts
+        from .ocr.base import OcrCancelled
+        if online_tts.missing_setup(self.config, self._synth_key()) and not self._ask_configure():
+            return
         speech = self._speech()
         if self.daisy:
             pages = self.pages
@@ -2147,32 +2246,49 @@ class SpeechFileDialog(wx.Dialog):
             pages = self._chosen(self._collect())[0]
         text = self.ab.sample_text(pages)
         path = Path(tempfile.gettempdir()) / "sharada_voice_sample.wav"
-        synth = None
-        try:
-            winsound.PlaySound(None, 0)
-            with wx.BusyCursor():
-                synth = self.ab.make_synth(speech)
+
+        def work(progress, cancel):
+            synth = self.ab.make_synth(speech)
+            try:
+                if hasattr(synth, "cancel"):
+                    synth.cancel = cancel
                 synth.for_text(text)
                 synth.to_wav(text, path)
+                if cancel.is_set():
+                    raise self.ab.Cancelled("stopped")
+            finally:
+                self.ab._close(synth)
+
+        try:
+            winsound.PlaySound(None, 0)
+            # in the background: an online voice can take a minute, and the window stays usable
+            run_with_progress(self, tr("Listen to a sample"), tr("Asking for the voice"), work, delay=1.0)
             winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC)
+        except (self.ab.Cancelled, OcrCancelled):
+            pass
         except Exception as exc:  # noqa: BLE001 - shown to the user
             log.warning("voice sample failed", exc_info=True)
             wx.MessageBox(f"{tr('The voice could not be tried')}: {exc}", APP_NAME, wx.ICON_WARNING, self)
-        finally:
-            if synth is not None:
-                self.ab._close(synth)
         self.sample.SetFocus()
 
     def _refuse(self, message: str, ctrl) -> bool:
         wx.MessageBox(tr(message), APP_NAME, wx.ICON_WARNING, self)
-        page = ctrl.GetParent()
-        for i in range(self.notebook.GetPageCount()):
-            if self.notebook.GetPage(i) is page:
-                self.notebook.SetSelection(i)
+        self._show_page_of(ctrl)
         ctrl.SetFocus()
         return False
 
+    def _show_page_of(self, ctrl):
+        page = ctrl.GetParent()
+        for i in range(self.notebook.GetPageCount()):
+            if self.notebook.GetPage(i) is page and self.notebook.GetSelection() != i:
+                self.notebook.SetSelection(i)
+
     def _valid(self, o: dict) -> bool:
+        from . import online_tts
+        if online_tts.missing_setup(self.config, self._synth_key()):
+            if not self._ask_configure():
+                return False
+            o["speech"] = self._speech()                    # with the key just added
         if o["format"] == "mp3" and not self.ab.mp3_available():
             return self._refuse("MP3 files cannot be made: the lameenc package is missing. Run build.cmd "
                                 "again, or choose WAV.", self.format)
@@ -2231,6 +2347,134 @@ class SpeechFileDialog(wx.Dialog):
         return self._chosen(self.options())
 
 
+class VoiceServiceDialog(wx.Dialog):
+    """Configure API key: the key, region and model of one online voice service, in a window of its
+    own. The fields come first, so typing or pasting can start at once; Enter (OK) tests the key,
+    loads the voices it may use and saves it encrypted."""
+
+    def __init__(self, parent, config, provider: str):
+        from . import online_tts
+        self.config = config
+        self.p = p = online_tts.PROVIDERS[provider]
+        super().__init__(parent, title=tr("Configure {service}").format(service=p.service),
+                         style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER)
+        a = config["audio_export"]
+        self._tested = None                     # (key, region, model) the service said yes to
+        s = wx.BoxSizer(wx.VERTICAL)
+        self._stored = online_tts.get_key(config, provider)
+        self.api_key = add_field(self, s, "API &key (empty: no key):", lambda: wx.TextCtrl(
+            self, value=self._stored, style=wx.TE_PASSWORD))
+        self.region = self.model = None
+        if p.has_region:
+            self.region = add_field(self, s, p.region_label, lambda: wx.TextCtrl(
+                self, value=online_tts.get_region(config, provider)))
+        if p.has_model:
+            self.model = add_field(self, s, "&Model (empty = the recommended model):", lambda: wx.TextCtrl(
+                self, value=(a.get("online_models") or {}).get(provider, "")))
+            self.model.SetHint(p.default_model)
+        row = wx.BoxSizer(wx.HORIZONTAL)
+        self.test = wx.Button(self, label="&Test the key and load its voices")
+        self.get_key = wx.Button(self, label="Get a key in the &browser")
+        row.Add(self.test, 0, wx.ALL, 3)
+        row.Add(self.get_key, 0, wx.ALL, 3)
+        s.Add(row, 0, wx.ALL, 3)
+        self.about = add_field(self, s, "&About this service:", lambda: wx.TextCtrl(
+            self, value=tr(p.info), style=wx.TE_MULTILINE | wx.TE_READONLY, size=(-1, 110)))
+        std_buttons(self, s)
+        self.SetSizer(s)
+        self.SetMinSize((560, -1))
+        self.Fit()
+        self.test.Bind(wx.EVT_BUTTON, self.on_test)
+        self.get_key.Bind(wx.EVT_BUTTON, lambda e: open_url(p.key_url))
+        self.Bind(wx.EVT_BUTTON, self.on_ok, id=wx.ID_OK)
+        self.CentreOnParent()
+        self.api_key.SetFocus()
+
+    def _typed(self) -> tuple[str, str, str]:
+        return (self.api_key.GetValue().strip(), self.region.GetValue().strip() if self.region else "",
+                self.model.GetValue().strip() if self.model else "")
+
+    def _refuse(self, message: str, ctrl) -> bool:
+        wx.MessageBox(message, self.GetTitle(), wx.ICON_WARNING, self)
+        ctrl.SetFocus()
+        return False
+
+    def _complete(self) -> bool:
+        key, region, _model = self._typed()
+        if not key:
+            return self._refuse(tr("Type the {service} API key first.").format(service=self.p.service),
+                                self.api_key)
+        if self.region and not region:
+            return self._refuse(tr(self.p.region_missing), self.region)
+        return True
+
+    def _check(self) -> int:
+        """Asks the service; returns the number of voices. Raises what went wrong."""
+        from . import online_tts
+        key, region, model = typed = self._typed()
+        voices = run_with_progress(self, self.p.service, tr("Testing the API key"),
+                                   lambda prog, cancel: online_tts.check_key(self.p.key, key, region, model,
+                                                                             cancel), delay=0.5)
+        if not self.p.static_voices:
+            online_tts.remember_voices(self.p.key, voices)
+        self._tested = typed
+        return len(voices)
+
+    def on_test(self, evt):
+        from .audiobook import Cancelled
+        if not self._complete():
+            return
+        try:
+            n = self._check()
+        except Cancelled:
+            self.test.SetFocus()
+            return
+        except Exception as exc:  # noqa: BLE001 - shown to the user
+            log.info("the key of %s did not pass: %s", self.p.key, exc)
+            self._refuse(f"{tr('The key could not be tested')}: {exc}", self.api_key)
+            return
+        wx.MessageBox(tr("The key works. {n} voices can be used; choose one in the Voice list after OK.").format(
+            n=n), self.GetTitle(), wx.ICON_INFORMATION, self)
+        self.test.SetFocus()
+
+    def on_ok(self, evt):
+        from .audiobook import Cancelled
+        key, _region, _model = self._typed()
+        if key:
+            if not self._complete():
+                return
+            if self._tested != self._typed():
+                try:
+                    self._check()
+                except Cancelled:
+                    self.api_key.SetFocus()
+                    return
+                except Exception as exc:  # noqa: BLE001 - shown to the user
+                    log.info("the key of %s did not pass: %s", self.p.key, exc)
+                    if wx.MessageBox(f"{tr('The key could not be tested')}: {exc}\n\n{tr('Save it anyway?')}",
+                                     self.GetTitle(), wx.YES_NO | wx.NO_DEFAULT | wx.ICON_WARNING,
+                                     self) != wx.YES:
+                        self.api_key.SetFocus()
+                        return
+        self._save()
+        self.EndModal(wx.ID_OK)
+
+    def _save(self):
+        from . import online_tts
+        key, region, model = self._typed()
+        a = self.config["audio_export"]
+        ocr_key = online_tts.OCR_KEYS.get(self.p.key)
+        if key and ocr_key and key == online_tts.unprotect(self.config["ocr"].get(ocr_key, "")):
+            key = ""                                        # the OCR key; kept in the OCR settings only
+        online_tts.set_key(self.config, self.p.key, key)
+        if self.region:
+            online_tts.set_region(self.config, self.p.key, region)
+        if self.model:
+            models = {k: v for k, v in (a.get("online_models") or {}).items() if v and k != self.p.key}
+            a["online_models"] = {**models, **({self.p.key: model} if model else {})}
+        self.config.save()
+
+
 # ----------------------------------------------------------------------
 # braille (BRF) options
 # ----------------------------------------------------------------------
@@ -2255,7 +2499,6 @@ class BrailleDialog(wx.Dialog):
             self.tables = []
             status = str(exc)
         files = [f for f, _ in self.tables]
-        labels = [f"{name} ({f})" for f, name in self.tables]
 
         s = wx.BoxSizer(wx.VERTICAL)
         nb = wx.Notebook(self)
@@ -2313,6 +2556,8 @@ class BrailleDialog(wx.Dialog):
                                  b.get("blank_paragraphs", False))
         self.verse = self._check(p, ps, "Keep line brea&ks of verses and poems",
                                  b.get("line_breaks", True))
+        self.danda = self._check(p, ps, "No space before a &danda (। and ॥)",
+                                 b.get("no_space_before_danda", True))
         self.emphasis = self._check(p, ps, "Show &emphasis (bold, italic, underline)",
                                     b.get("emphasis", False))
         p.SetSizer(ps)
@@ -2393,6 +2638,7 @@ class BrailleDialog(wx.Dialog):
         b["tables_layout"] = self._tables[self.tables_layout.GetSelection()]
         b["blank_paragraphs"] = self.blank.GetValue()
         b["line_breaks"] = self.verse.GetValue()
+        b["no_space_before_danda"] = self.danda.GetValue()
         b["emphasis"] = self.emphasis.GetValue()
         b["page_numbers"] = self._numbers[self.numbers.GetSelection()]
         b["first_page"] = self.first.GetValue()
@@ -2468,7 +2714,7 @@ class FeedbackDialog(wx.Dialog):
         body = self._report()[:1800]   # mailto links have a practical length limit
         url = f"mailto:{quote(to)}?subject={quote('Sharada Reader: ' + self.subject.GetValue())}" \
               f"&body={quote(body)}"
-        webbrowser.open(url)
+        open_url(url)
 
 
 # ----------------------------------------------------------------------
@@ -2485,11 +2731,20 @@ class PageImageFrame(wx.Frame):
         self.CreateStatusBar()
         self.SetStatusText("+ / - zoom, 0 fit width, arrows scroll, Escape closes")
         self.Bind(wx.EVT_CHAR_HOOK, self.on_key)
+        ctxmenu.bind(self, lambda: [
+            ("Zoom &in\t+", lambda: self.zoom_by(1.25)),
+            ("Zoom &out\t-", lambda: self.zoom_by(1 / 1.25)),
+            ("&Fit width\t0", self.fit_width), None,
+            ("&Close\tEsc", self.Close)])
         wx.CallAfter(self.fit_width)
 
     def fit_width(self):
         w = max(200, self.win.GetClientSize().width - 20)
         self.zoom = w / self.image.width
+        self.update()
+
+    def zoom_by(self, factor: float):
+        self.zoom = max(0.1, min(6.0, self.zoom * factor))
         self.update()
 
     def update(self):
@@ -2505,11 +2760,9 @@ class PageImageFrame(wx.Frame):
     def on_key(self, evt):
         k = evt.GetKeyCode()
         if k in (ord("+"), ord("="), wx.WXK_NUMPAD_ADD):
-            self.zoom = min(6.0, self.zoom * 1.25)
-            self.update()
+            self.zoom_by(1.25)
         elif k in (ord("-"), wx.WXK_NUMPAD_SUBTRACT):
-            self.zoom = max(0.1, self.zoom / 1.25)
-            self.update()
+            self.zoom_by(1 / 1.25)
         elif k == ord("0"):
             self.fit_width()
         elif k == wx.WXK_ESCAPE:
@@ -2829,7 +3082,7 @@ class CameraScanDialog(wx.Dialog):
             if code == self.camera_mod.NOT_ALLOWED:
                 if wx.MessageBox(error + "\n\n" + tr("Open the camera settings of Windows now?"),
                                  "Scan with camera", wx.YES_NO | wx.ICON_WARNING, self) == wx.YES:
-                    os.startfile(self.camera_mod.CAMERA_PRIVACY_PAGE)
+                    open_file(self.camera_mod.CAMERA_PRIVACY_PAGE)
             else:
                 wx.MessageBox(error, "Scan with camera", wx.ICON_WARNING, self)
             self.capture_btn.SetFocus()

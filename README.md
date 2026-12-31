@@ -11,9 +11,9 @@ and other Indian scripts. Documents can be saved as Word, RTF, HTML, text, Markd
 
 ## Highlights
 
-- **Document view (like Word)** for Word, RTF, HTML and Markdown files: real headings, lists,
-  tables and bold or italic words that NVDA reads and navigates as in Word; editing with
-  formatting.
+- **One editor for every document**: Word, RTF, HTML, Markdown, text, PDF and image files open in a
+  Windows rich edit box that NVDA reads as ordinary text, with headings, lists, tables and bold or
+  italic words; editing with formatting.
 - **Footnotes** of Word, HTML, Markdown and PDF files: announced, read with F8, next with
   Ctrl+Alt+F, all in a list with Ctrl+F8, kept when saving (real Word footnotes).
 - **Reading**: page by page, headings, lists and tables recovered; move by heading, table, list,
@@ -29,6 +29,12 @@ and other Indian scripts. Documents can be saved as Word, RTF, HTML, text, Markd
   buttons everywhere, OCR training from your own corrections.
 - **Braille**: liblouis translation (Bharati braille, UEB and about 250 tables), braille page
   layout, BRF files and Quick braille.
+- **Audio and DAISY talking books** (MP3 or WAV) with the free Windows voices or eSpeak NG, or with
+  online voices (IBM Watson, Google Gemini, Google Cloud, Microsoft Azure, Sarvam AI, ElevenLabs;
+  your own API key).
+- **Convert files** with pandoc (Word, text, RTF, LaTeX, HTML, Markdown, EPUB and more), also from
+  the File Explorer right-click menu, and **transliterate** text between Indian scripts and Roman
+  schemes (IAST, Harvard-Kyoto, ITRANS and others).
 - **Interface** in English, Kannada and Hindi.
 
 ## Converting documents to braille (BRF)
@@ -109,11 +115,14 @@ useful, but WITHOUT ANY WARRANTY; see [LICENSE](LICENSE) for details.
 
 wxPython, PyMuPDF (AGPL-3.0, compatible with the GPL-3.0), python-docx, Pillow and pywin32 (Python packages); Tesseract OCR and its
 language data (Apache 2.0, downloaded on demand); liblouis and its tables (LGPL 2.1+); the NVDA
-controller client (LGPL 2.1); Chrome's Screen AI library is used from the user's Chrome
+controller client (LGPL 2.1); pandoc (GPL 2.0 or later), a separate program that is bundled
+when the build finds it or downloaded on demand; Chrome's Screen AI library is used from the user's Chrome
 installation and is never shipped.
 
 ## ಕನ್ನಡದಲ್ಲಿ
 
 ಶಾರದಾ ರೀಡರ್ PDF, Word, ಪಠ್ಯ ಮತ್ತು ಚಿತ್ರಗಳನ್ನು ಪುಟ ಪುಟವಾಗಿ ಓದಲು ನೆರವಾಗುವ ಸುಲಭಲಭ್ಯ ತಂತ್ರಾಂಶ.
 ಸಂಸ್ಕೃತ, ಕನ್ನಡ, ಹಿಂದಿ ಸೇರಿದಂತೆ ಭಾರತೀಯ ಭಾಷೆಗಳ OCR ಮತ್ತು ಬ್ರೈಲ್ (BRF) ಸೌಲಭ್ಯಗಳಿವೆ. ಇಂಟರ್ಫೇಸ್
-ಕನ್ನಡದಲ್ಲೂ ಲಭ್ಯ: Tools → Preferences → General → Interface language.
+ಕನ್ನಡದಲ್ಲೂ ಲಭ್ಯ: Tools → Preferences → General → Interface language. pandoc ಬಳಸಿ ಕಡತಗಳನ್ನು
+ಬೇರೆ ವಿನ್ಯಾಸಕ್ಕೆ ಪರಿವರ್ತಿಸುವ (ಬಲ-ಕ್ಲಿಕ್ ಮೆನುವಿನಿಂದಲೂ) ಮತ್ತು ಪಠ್ಯವನ್ನು ಬೇರೆ ಲಿಪಿಗೆ ಲಿಪ್ಯಂತರಿಸುವ
+ಸೌಲಭ್ಯಗಳೂ ಇವೆ.
