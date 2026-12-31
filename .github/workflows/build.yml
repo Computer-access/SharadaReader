@@ -17,44 +17,6 @@ permissions:
   contents: write
 
 jobs:
-  probe:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          install: mingw-w64-x86_64-gcc
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Build the C core and the Python environment
-        shell: cmd
-        env:
-          SHARADA_NOPAUSE: "1"
-        run: |
-          for /f "delims=" %%M in ('msys2 -c "cygpath -w /mingw64/bin"') do set "PATH=%%M;%PATH%"
-          call build.cmd
-          if not exist data\liblouis\liblouis.dll ( echo liblouis was not downloaded & exit /b 1 )
-          set /p LOUIS=<data\liblouis\VERSION.txt
-          echo liblouis %LOUIS% in data\liblouis
-
-      - name: Random commands (temporary)
-        shell: cmd
-        timeout-minutes: 14
-        continue-on-error: true
-        env:
-          PYTHONIOENCODING: utf-8
-        run: |
-          .venv\Scripts\python tools\view_probe.py
-          .venv\Scripts\python tools\gui_fuzz.py 3
-          .venv\Scripts\python tools\gui_fuzz.py 4
-          exit /b 0
-
   windows:
     runs-on: windows-latest
     steps:
@@ -119,7 +81,6 @@ jobs:
         run: |
           for /f "delims=" %%M in ('msys2 -c "cygpath -w /mingw64/bin"') do set "PATH=%%M;%PATH%"
           call test.cmd
-          if errorlevel 1 ( type test_output.txt & exit /b 1 )
 
       - name: NSIS
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
