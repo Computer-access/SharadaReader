@@ -179,6 +179,9 @@ _SPECIAL_IN: dict[str, list[int]] = {
     "ൺ": [0x23, VIRAMA], "ൻ": [0x28, VIRAMA], "ർ": [0x30, VIRAMA],
     "ൽ": [0x32, VIRAMA], "ൾ": [0x33, VIRAMA], "ൿ": [0x15, VIRAMA],
     "ൔ": [0x2E, VIRAMA], "ൕ": [0x2F, VIRAMA], "ൖ": [0x34, VIRAMA],
+    "\u0D4E": [0x30, VIRAMA],                 # Malayalam dot reph
+    "\u0CDE": [0x34],                        # Kannada ೞ (Unicode calls it FA)
+    "\u0CF1": [VISARGA], "\u0CF2": [VISARGA],  # Kannada jihvamuliya, upadhmaniya
     "ಀ": [],                                 # Kannada sign spacing candrabindu: dropped
 }
 _DANDA = {"।", "॥"}
@@ -389,6 +392,10 @@ def _roman_to_items(text: str, scheme: str) -> list:
                 hit = (size, val)
                 break
         if hit is None:
+            if (scheme == "iso" and low[i] == ":" and low[i + 1:i + 2] in ("i", "u")
+                    and i and low[i - 1] == "a" and not consonant):
+                i += 1                          # ISO "a:i": the two vowels stay apart
+                continue
             if consonant:
                 out.append(VIRAMA)
                 consonant = False
@@ -473,10 +480,13 @@ def _items_to_roman(items: list, scheme: str) -> str:
         elif x == NUKTA:
             pass
         else:
+            inherent = pending
             if pending:
                 out.append("a")
                 pending = False
             if x in vowels:
+                if inherent and scheme == "iso" and x in (V_I, V_U):
+                    out.append(":")     # ISO 15919: "a:i" is ಅಇ (प्रउग pra:uga), "ai" is ಐ
                 out.append(vowels[x])
             elif x in sc["marks"]:
                 out.append(sc["marks"][x])

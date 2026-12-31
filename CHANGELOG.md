@@ -31,6 +31,11 @@ Versions follow [semantic versioning](https://semver.org); dates are release bui
 - The voices of an online service are remembered; they need not be loaded again every time.
 
 ### Fixed
+- **Convert file into LaTeX**: a text in an Indian script now names a font that has its letters
+  (Nirmala UI, or the font for Indian scripts in Preferences); XeLaTeX left those words out before.
+- **Transliterate**: the old Kannada letter ೞ, the Kannada jihvamuliya and upadhmaniya signs and the
+  Malayalam dot reph were left in their own script. In ISO 15919 two vowels side by side are written
+  with a colon as the standard says (प्रउग, pra:uga) and read back as they were.
 - The Applications key and Shift+F10 in the document text opened only the small menu of the text box
   (copy, paste); the menu of Sharada Reader came with the mouse alone.
 - **An online voice that stopped half way lost everything it had read** (no internet, or the free

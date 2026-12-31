@@ -347,6 +347,23 @@ def _rtf_indic_font(path: Path, font: str):
         path.write_text(head + sep + rest, "latin-1")
 
 
+# fontspec's name of each script (it picks the font's rules for joining the letters)
+_FONTSPEC = {"devanagari": "Devanagari", "kannada": "Kannada", "telugu": "Telugu",
+             "tamil": "Tamil", "malayalam": "Malayalam", "bengali": "Bengali",
+             "gujarati": "Gujarati", "gurmukhi": "Gurmukhi", "oriya": "Oriya"}
+
+
+def _tex_font_args(tex: str, font: str) -> list[str]:
+    """Arguments that give a LaTeX file with Indian-script text a font that has the letters:
+    LaTeX's own font has none, so XeLaTeX made pages with the Indian words missing. [] when
+    the text needs none."""
+    from .translit import detect
+    script = _FONTSPEC.get(detect(tex) or "")
+    if not script:
+        return []
+    return ["-V", f"mainfont={font}", "-V", f"mainfontoptions=Script={script}"]
+
+
 def _transliterate_tree(node, target: str, source: str, digits: bool):
     """Transliterate the words of a pandoc JSON tree in place (code and raw text stay)."""
     from .translit import transliterate
@@ -485,21 +502,30 @@ def convert(src: str, fmt: str, dest: str | None = None, config=None, pandoc: st
                 tree = json.loads(run.run(["-f", read_as, "-t", "json", inp]).decode("utf-8"))
                 step("Transliterating")
                 _transliterate_tree(tree, translit_to, translit_from or "auto", translit_digits)
-                step("Writing " + destp.name)
-                run.run(["-f", "json", "-t", writer, *args, "-o", str(tmp_out)],
-                        json.dumps(tree, ensure_ascii=False).encode("utf-8"))
+                data = json.dumps(tree, ensure_ascii=False).encode("utf-8")
+                source = ["-f", "json"]
             else:
-                step("Writing " + destp.name)
-                run.run(["-f", read_as, "-t", writer, *args, "-o", str(tmp_out), inp])
-            if not tmp_out.is_file():
-                raise ConvertError("Pandoc wrote no file.")
+                data, source = None, ["-f", read_as, inp]
+            step("Writing " + destp.name)
+
+            def write(*more):
+                run.run([*source, "-t", writer, *args, *more, "-o", str(tmp_out)], data)
+                if not tmp_out.is_file():
+                    raise ConvertError("Pandoc wrote no file.")
+
+            write()
+            font = ((config or {}).get("export", {}) if hasattr(config, "get") else {}
+                    ).get("complex_script_font") or "Nirmala UI"
             if key == "txt":                        # Windows line ends, like Save as text
                 text = tmp_out.read_bytes().decode("utf-8", "replace")
                 tmp_out.write_bytes(text.replace("\r\n", "\n").replace("\n", "\r\n")
                                     .encode("utf-8"))
             if key == "rtf":
-                ex = (config or {}).get("export", {}) if hasattr(config, "get") else {}
-                _rtf_indic_font(tmp_out, ex.get("complex_script_font") or "Nirmala UI")
+                _rtf_indic_font(tmp_out, font)
+            if key == "tex":
+                more = _tex_font_args(tmp_out.read_text("utf-8", "replace"), font)
+                if more:
+                    write(*more)
             os.replace(tmp_out, destp)
         finally:
             if tmp_out.exists():
