@@ -3255,6 +3255,39 @@ class BlankLineTests(unittest.TestCase):
         view.render(blocks)
         self.assertEqual(view.value(), "First paragraph.\n\n\nLine one\nline two\n\nLast paragraph.")
 
+    def test_last_line_keeps_what_it_is(self):
+        """The last list item of a page stayed no list item, and a centred last line not centred,
+        when the page was changed; two tables one below the other became one."""
+        view = self._view()
+        view.plain_lines = False
+        table = [["a", "b"], ["1", "2"]]
+        for want in ([Block(PARAGRAPH, "text"), Block(LIST_ITEM, "one", flags=8), Block(LIST_ITEM, "two", flags=8)],
+                     [Block(PARAGRAPH, "text"), Block(PARAGRAPH, "in the middle", align="c")],
+                     [Block(TABLE, rows=table), Block(TABLE, rows=table), Block(PARAGRAPH, "end")]):
+            for look in (None, "dark", "system"):
+                if look is None:
+                    view.render(want)
+                else:
+                    view.config["view"]["theme"] = look
+                    view.apply_theme()
+                view.ctrl.MarkDirty()
+                back, _ = view.to_blocks()
+                self.assertEqual([(b.kind, b.text, b.rows, b.align, b.flags) for b in back],
+                                 [(b.kind, b.text, b.rows, b.align, b.flags) for b in want])
+
+    def test_enter_in_a_list(self):
+        view = self._view()
+        view.plain_lines = False
+        view.render([Block(LIST_ITEM, "one", flags=8), Block(PARAGRAPH, "last", align="c")])
+        view.set_caret(len("1. one"))
+        self.assertEqual(view.handle_enter(), "bullet")
+        view.ctrl.WriteText("two")
+        self.assertEqual(view.handle_enter(), "bullet")
+        self.assertEqual(view.handle_enter(), "List ended")
+        back, _ = view.to_blocks()
+        self.assertEqual([(b.kind, b.text, b.align) for b in back],
+                         [(LIST_ITEM, "one", "l"), (LIST_ITEM, "two", "l"), (PARAGRAPH, "last", "c")])
+
 
 class LongTextTests(unittest.TestCase):
     """Texts with very long paragraphs open quickly: they are shown in pages of the usual size,

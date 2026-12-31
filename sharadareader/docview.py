@@ -382,8 +382,9 @@ function offsetOf(segs, container, offset) {
   }
   return segs.length ? segs[segs.length - 1][1] + segs[segs.length - 1][0].data.length : 0;
 }
-function select(start, len, scroll) {
-  const f = flat(), a = locate(f.segs, start), b = locate(f.segs, start + len);
+function select(start, len, scroll, f) {
+  f = f || flat();
+  const a = locate(f.segs, start), b = locate(f.segs, start + len);
   const r = document.createRange();
   r.setStart(a[0], a[1]);
   r.setEnd(b[0], b[1]);
@@ -402,9 +403,22 @@ function selection() {
 }
 function replace(items) {          // [[start, length, text], ...] from the end backwards
   items.sort((x, y) => y[0] - x[0]);
-  let n = 0;
+  let n = 0, f = null;
   for (const [s, l, t] of items) {
-    select(s, l, false);
+    // what stands before a change keeps its place, so the text is gone through once, and again
+    // only when the page was built anew there: a long document took minutes otherwise
+    if (f) {
+      try {
+        const a = locate(f.segs, s), b = locate(f.segs, s + l), r = document.createRange();
+        r.setStart(a[0], a[1]);
+        r.setEnd(b[0], b[1]);
+        if (!doc.contains(a[0]) || !doc.contains(b[0]) ||
+            a[0].data.slice(0, a[1]).replace(/\u00a0/g, ' ') !== f.text.slice(s - a[1], s) ||
+            r.toString().replace(/\u00a0/g, ' ') !== f.text.slice(s, s + l)) f = null;
+      } catch (e) { f = null; }
+    }
+    f = f || flat();
+    select(s, l, false, f);
     document.execCommand('insertText', false, t);
     n++;
   }

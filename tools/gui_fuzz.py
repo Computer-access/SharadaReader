@@ -53,7 +53,7 @@ def make(kind, n):
             elif k < .4: d.add_paragraph(sent(4), style="List Bullet")
             elif k < .6: d.add_paragraph("")
             else:
-                q = d.add_paragraph(sent(8)); q.add_run(" bold").bold = True; q.add_run(" end\nnext")
+                q = d.add_paragraph(sent(8)); q.alignment = rnd.choice([None, None, 1, 2]); q.add_run(" bold").bold = True; q.add_run(" end\nnext")
         d.save(str(p))
     elif kind == "rtf":
         blocks = importers.load_document(str(make("docx", n + 1000)), cfg)
@@ -78,7 +78,7 @@ class Grab(logging.Handler):
 logging.getLogger().addHandler(Grab())
 
 def sig(b):
-    return (b.kind, tuple(map(tuple, b.rows)) if b.rows else b.text, b.gap, b.flags & 15, b.level, [list(r) for r in b.valid_runs()] if b.valid_runs() else None)
+    return (b.kind, tuple(map(tuple, b.rows)) if b.rows else b.text, b.gap, b.flags & 15, b.level, b.align if b.kind != TABLE else "", [list(r) for r in b.valid_runs()] if b.valid_runs() else None)
 
 def check(what):
     f = frame
@@ -97,6 +97,23 @@ def check(what):
                     break
         if len(a) != len(b) and f.doc.kind != "txt":
             errors.append(f"{what}: {len(a)} blocks, read back {len(b)} ({f.doc.kind})")
+
+def again(what):
+    """After changes: the page read back, shown and read back once more is the same."""
+    f = frame
+    if f.doc and not f.doc_mode and not f.view.placeholder and f.view.is_modified():
+        one, _ = f.view.to_blocks()
+        a = [sig(x) for x in one]
+        caret = f.view.caret()
+        f.sync_page(); f.render_current(caret)
+        two, _ = f.view.to_blocks()
+        b = [sig(x) for x in two]
+        for i, (x, y) in enumerate(zip(a, b)):
+            if x != y and i:
+                errors.append(f"{what}: changes not kept ({f.doc.kind})\n  first {x}\n  then  {y}"); break
+        else:
+            if len(a) != len(b):
+                errors.append(f"{what}: {len(a)} blocks then {len(b)} ({f.doc.kind})\n {a[-3:]}\n {b[-3:]}")
 
 def step():
     f = frame
@@ -141,6 +158,7 @@ def step():
             f.find_state.text, f.find_state.replace, f.find_state.all_pages = "lines", "LINES", True; f.replace_all()
         elif op == "save":
             f.sync_page()
+            f.render_current(0)
             flat = [sig(b) for p in f.doc.pages for b in p.blocks or []]
             fmt = {"txt": "src-txt", "md": "src-md", "rtf": "src-rtf"}.get(f.doc.kind, "docx")
             out = T / ("out" + {"src-txt": ".txt", "src-md": ".md", "src-rtf": ".rtf", "docx": ".docx"}[fmt])
@@ -173,6 +191,7 @@ def run():
             try:
                 trail.append(step())
                 check(f"{kind} after {trail[-4:]}")
+                if rnd.random() < .4: again(f"{kind} after {trail[-4:]}")
             except Exception:
                 errors.append(f"{kind} {trail[-4:]} " + traceback.format_exc()[-700:])
             wx.Yield()

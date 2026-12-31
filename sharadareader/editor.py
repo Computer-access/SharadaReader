@@ -220,10 +220,19 @@ class PageView:
                 child.SetBackgroundColour(desk)
                 child.SetForegroundColour(fg.ChangeLightness(140 if light else 75))
         self.parent.Refresh()
-        self.ctrl.SetDefaultStyle(self._attr(Block()))
+        self._plain_typing()
         if self.ctrl.GetLastPosition() > 0:
             self.ctrl.SetStyle(0, self.ctrl.GetLastPosition(), wx.TextAttr(fg, bg))
         self.ctrl.Refresh()
+
+    def _plain_typing(self):
+        """Text put in from now on is ordinary text. Only its letters: wx gives the default
+        style to the last paragraph of the control as well, and with an indent and an alignment
+        in it the last list item of every page became a paragraph ("4. text") and a centred last
+        line went to the left once the page was changed."""
+        fg, bg = self.colours()
+        self.ctrl.SetDefaultStyle(wx.TextAttr())         # forgets the block written last
+        self.ctrl.SetDefaultStyle(wx.TextAttr(fg, bg, self._font(self.base_size)))
 
     def _font(self, size: int, bold=False, italic=False, underline=False) -> wx.Font:
         info = wx.FontInfo(size).FaceName(self.config["view"].get("font_face", "Segoe UI"))
@@ -276,6 +285,7 @@ class PageView:
             pos = 0
             continued: list[tuple[int, int]] = []     # lines that continue a paragraph
             inline: list[tuple[int, int, int]] = []    # (start, end, flags) of bold... words
+            tables: list[tuple[int, int]] = []         # first rows of tables below another table
             numbers = list_numbers(self.blocks)
             for i, b in enumerate(self.blocks):
                 text = block_display_text(b, self.plain_lines, numbers[i])
@@ -298,6 +308,8 @@ class PageView:
                         if flags != (b.flags & (BOLD | ITALIC | UNDERLINE)):
                             inline.append((at, at + n, flags))
                         at += n
+                if b.kind == TABLE and i and not b.gap and self.blocks[i - 1].kind == TABLE:
+                    tables.append((pos, pos + len(text.split("\n", 1)[0])))
                 if i < len(self.blocks) - 1:
                     text += "\n"
                 c.SetDefaultStyle(self._attr(b))
@@ -305,8 +317,13 @@ class PageView:
                 end = pos + len(text.rstrip("\n"))
                 self.spans.append((pos, end, i))
                 pos += len(text)
-            c.SetDefaultStyle(self._attr(Block()))
-            value = c.GetValue() if continued or inline else ""
+            self._plain_typing()
+            value = c.GetValue() if continued or inline or tables else ""
+            if tables:                       # a table right below another one is not its next row
+                mark = wx.TextAttr()
+                mark.SetRightIndent(CONTINUATION_INDENT)
+                for s0, e0 in tables:
+                    c.SetStyle(self.to_ctrl(s0, value), self.to_ctrl(e0, value), mark)
             if continued:
                 mark = wx.TextAttr()
                 mark.SetRightIndent(CONTINUATION_INDENT)
@@ -453,6 +470,8 @@ class PageView:
                 spans[-1] = (s0, start + len(line), bi)
                 continue
             if "\t" in line and not line.startswith(BULLET):
+                if rows and attr.HasRightIndent() and attr.GetRightIndent() > 0:
+                    flush_table(start - 1)           # the first row of another table
                 if not rows:
                     row_start, table_gap = start, gap
                 rows.append(line.split("\t"))
@@ -618,8 +637,7 @@ class PageView:
         if line.startswith("•"):
             if not line.lstrip("•").strip():              # empty item: end the list
                 self.ctrl.Replace(self.to_ctrl(s, value), self.to_ctrl(e, value), "")
-                self.ctrl.SetDefaultStyle(self._attr(Block()))
-                self.dirty = True
+                self._apply(s, s, self._list_attr(False))
                 return "List ended"
             if a > s + 1:
                 self.ctrl.WriteText("\n" + BULLET)
@@ -631,7 +649,6 @@ class PageView:
             if not line[number.end():].strip():           # empty item: end the list
                 self.ctrl.Replace(self.to_ctrl(s, value), self.to_ctrl(e, value), "")
                 self._apply(s, s, self._list_attr(False))
-                self.ctrl.SetDefaultStyle(self._attr(Block()))
                 return "List ended"
             if a >= s + number.end():
                 self.ctrl.WriteText(f"\n{int(number.group(1)) + 1}. ")
@@ -641,7 +658,6 @@ class PageView:
         if a == e and e > s and self._is_heading_at(s):
             self.ctrl.WriteText("\n")
             normal = self._attr(Block())
-            self.ctrl.SetDefaultStyle(normal)
             pos = self.ctrl.GetInsertionPoint()
             self.ctrl.SetStyle(pos, pos, normal)
             self.dirty = True
